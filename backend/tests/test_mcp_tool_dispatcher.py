@@ -1623,6 +1623,74 @@ class TestHackerNewsSearch:
         assert results[0].success is True
         assert "url='https://example.com/story'" in results[0].parameters
 
+    def test_live_feed_title_is_the_search_text(self, dispatcher: MCPToolDispatcher):
+        """2026-12-03: the panel sends the title as web_search_queries[0];
+        the whole "Tell me more…" sentence matched no story on Algolia."""
+        seen: dict = {}
+
+        async def fake_call(session, name, arguments):
+            seen.update(arguments)
+            return json.dumps({
+                "query": arguments["query"], "result_text": "x", "result_count": 1, "is_miss": False,
+            }), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            dispatcher.dispatch(
+                tools_to_call = ["hacker_news_search"],
+                instruction   = 'Tell me more about this Hacker News story: "Introducing MiniMax M4"',
+                context       = {
+                    "web_search_queries": ["Introducing MiniMax M4"],
+                    "hn_story_url": "https://example.com/m4",
+                },
+            )
+        assert seen == {"query": "Introducing MiniMax M4", "url": "https://example.com/m4"}
+
+    def test_miss_carries_a_plain_reason_for_the_model(self, dispatcher: MCPToolDispatcher):
+        async def fake_call(session, name, arguments):
+            return json.dumps({
+                "query": arguments["query"], "result_text": "", "result_count": 0, "is_miss": True,
+            }), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["hacker_news_search"],
+                instruction   = "hacker news discussion of some obscure topic",
+                context       = {},
+            )
+        assert results[0].success is False
+        assert results[0].result.startswith("ERROR: no Hacker News story matched")
+        assert "do not say you will search" in results[0].result
+
+    @pytest.mark.parametrize("instruction, expected", [
+        ('Tell me more about this Hacker News story: "Introducing MiniMax M4"', "Introducing MiniMax M4"),
+        ("Tell me more about this Hacker News story: “How Far Behind Are Open-Weight Models?”",
+         "How Far Behind Are Open-Weight Models"),
+        ("What is Hacker News saying about MiniMax M4", "MiniMax M4"),
+        ("what are people on HN saying about rust?", "rust"),
+        ("search hacker news for open-weight models", "open-weight models"),
+        ("what's the latest on hacker news about rust", "rust"),
+        ("hacker news stories about local LLMs", "local LLMs"),
+        ("any hacker news threads on SQLite", "SQLite"),
+        ("find posts about Zig on hackernews", "posts about Zig"),
+        ("what's on hacker news", ""),
+        ("what's on hacker news today?", ""),
+        ("what's new on HN right now", ""),
+        ("anything about rust today on hacker news", "rust today"),
+        ("MiniMax M4 on HN", "MiniMax M4"),
+    ])
+    def test_derive_hacker_news_query_strips_framing(
+        self, dispatcher: MCPToolDispatcher, instruction: str, expected: str
+    ):
+        assert dispatcher._derive_hacker_news_query(instruction, {}) == expected
+
+    def test_derive_hacker_news_query_keeps_words_containing_hn(
+        self, dispatcher: MCPToolDispatcher
+    ):
+        """Whole-word only: "John" and "HNSW" are left alone."""
+        assert dispatcher._derive_hacker_news_query(
+            "hacker news on John Carmack and HNSW indexes", {}
+        ) == "John Carmack and HNSW indexes"
+
     def test_no_hn_story_url_omits_url_argument(self, dispatcher: MCPToolDispatcher):
         async def fake_call(session, name, arguments):
             assert "url" not in arguments

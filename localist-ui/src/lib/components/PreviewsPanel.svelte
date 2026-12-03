@@ -132,9 +132,11 @@
   // Same pattern as handleAskAboutArticle — the instruction names "Hacker
   // News" explicitly so Planner's P3-hacker-news gate fires (it runs ahead
   // of P3-news precisely because "hacker news" contains the bare word
-  // "news", see planner.py), and hn_story_url pins hacker_news_search to
-  // this one already-known story rather than trusting the title text alone
-  // to find it again among similarly-titled submissions.
+  // "news", see planner.py). The title is the search text
+  // (web_search_queries) — the whole instruction matched no story, since
+  // Hacker News search needs every word to match — and hn_story_url pins
+  // hacker_news_search to this one already-known story among
+  // similarly-titled submissions.
   async function handleAskAboutHackerNewsStory(story: HackerNewsStory): Promise<void> {
     if ($tasksStore.finalizing) return;
 
@@ -165,7 +167,7 @@
 
     await submitTask(
       instruction,
-      { hn_story_url: story.url },
+      { web_search_queries: [story.title], hn_story_url: story.url },
       task_id,
       conversationId,
       conversationTitle

@@ -142,7 +142,11 @@ async def hacker_news_search(query: str, url: str | None = None) -> dict:
         contract as every other per-item enrichment in this codebase (e.g.
         github_watch.py's per-repo release lookup).
     """
-    params = {"query": query, "tags": "story", "hitsPerPage": _HN_SEARCH_COUNT}
+    # An empty query ("what's on hacker news", once the dispatcher strips
+    # the framing) means today's front page — Algolia's front_page tag.
+    # Without it an empty query returns the most popular stories of all time.
+    tags = "story" if query.strip() else "front_page"
+    params = {"query": query, "tags": tags, "hitsPerPage": _HN_SEARCH_COUNT}
 
     try:
         async with httpx.AsyncClient(timeout=10) as client:

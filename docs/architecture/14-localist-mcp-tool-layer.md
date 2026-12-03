@@ -1458,6 +1458,44 @@ routing (`tools_fired=["hacker_news_search"]`), real Algolia results (genuine `n
 links), URL-pinning locking onto the exact clicked story rather than a similarly-titled one, and — after
 the comment fix — real quoted commentary replacing the earlier fabricated paraphrase.
 
+#### 14.13.1 Search Text Is the Topic, Not the Whole Sentence (2026-12-03)
+
+**The bug.** "Tell me more" on a Live Feed Hacker News story had found nothing every time it ran since
+at least 2026-11-11 (every logged `hacker_news_search` dispatch: `succeeded=0`). The dispatcher used
+`_derive_initial_query`, so Algolia got the whole instruction — `Tell me more about this Hacker News
+story: "Introducing MiniMax M4"`. Algolia only returns stories containing every query word, so that
+gets 0 hits, while the bare title gets the exact story. The call itself was fine (HTTP 200), which is
+why nothing looked broken in the logs. The URL pin couldn't help because it filters hits, and there
+were none. A miss went to the model as a failure with an empty reason, and it answered "I will search
+for the specific Hacker News story…". Typed questions had the same problem ("What is Hacker News saying
+about MiniMax M4" → 0 hits; "MiniMax M4" → 13).
+
+**The fix.**
+- **Panel:** `PreviewsPanel.svelte` sends the story title as `context.web_search_queries[0]` next to
+  `hn_story_url` — the same shape the News Brief's "Tell me more" already used (§14.10).
+- **Query derivation:** `MCPToolDispatcher._derive_hacker_news_query()` uses
+  `web_search_queries[0]` when present. Otherwise it removes a leading slash command, the Hacker News
+  framing (`_HACKER_NEWS_FRAMING_RES`: "tell me more about this Hacker News story:", "what is/are
+  (people on) HN saying about", "search hacker news for", "hacker news stories/threads about", "on
+  hacker news", then any bare mention), leading filler, and quotes and edge punctuation. It mirrors
+  `_derive_wikipedia_query` (§14.21.2). The name alternation matches the Planner's
+  `_HACKER_NEWS_KEYWORDS`; whole-word, so "John" and "HNSW" are kept.
+- **Empty query = today's front page:** when nothing is left ("what's on hacker news today?"),
+  `hacker_news_search` uses Algolia's `front_page` tag instead of `story`. An empty query with `story`
+  returns the most popular stories of all time.
+- **Honest miss:** a miss now carries a plain `[TOOL FAILED]` reason: no story matched, say nothing was
+  found, don't describe a story or its comments, and don't say you will search.
+
+**Tests.** `TestHackerNewsSearch` (`test_mcp_tool_dispatcher.py`): the title is the search text with the
+pin, the miss reason, 15 framing-strip cases, and whole-word safety. `TestHackerNewsSearchSuccess`
+(`test_mcp_server.py`): `story` vs `front_page` tags.
+
+**Live (2026-12-03, real Algolia, dispatcher derivation + MCP tool function, no chat run).** Both stories
+that failed in the desktop app that morning now return 1 pinned hit with top comments. Without the
+panel's title (an older UI build) the derived query still finds 2 hits. "What is Hacker News saying
+about MiniMax M4" → 5 hits; "search hacker news for open-weight models" → 5; "what's on hacker news
+today?" → today's front page; a nonsense topic → an honest miss.
+
 ### 14.14 Backend Log Readability — MCP-Client and `httpcore` DEBUG Noise Suppressed (2026-07-30)
 
 User running the backend with `LOCALIST_LOG_LEVEL=DEBUG` reported the output unreadable: every MCP

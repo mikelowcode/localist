@@ -405,6 +405,46 @@ _WIKIPEDIA_LEADING_FILLER_RE = re.compile(
     re.IGNORECASE,
 )
 
+# hacker_news_search query derivation (§14.13) — Algolia's HN search only
+# returns stories containing every query word, so a whole sentence ("Tell
+# me more about this Hacker News story: ...", "what is hacker news saying
+# about X") matched nothing — every "Tell me more" click from the Live Feed
+# failed this way until 2026-12-03. Strip the Hacker News framing so the
+# search is for the topic alone. Applied in order; the last pattern removes
+# any leftover bare mention. The name alternation mirrors planner.py's
+# _HACKER_NEWS_KEYWORDS.
+_HN_NAME = r"(?:hacker\s*news|hn|y\s*combinator)"
+_HACKER_NEWS_FRAMING_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        rf"\btell me (?:more )?about (?:this|that|the) {_HN_NAME} "
+        r"(?:story|post|thread|article|discussion|link)\b\s*:?", re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\bwhat(?:'s|\s+is|\s+are|\s+does|\s+do|\s+did)?\s+(?:people\s+on\s+|folks\s+on\s+)?"
+        rf"{_HN_NAME}(?:'s)?\s+(?:saying|say|said|says|think|thinking|thinks)"
+        r"(?:\s+about|\s+on|\s+of|\s+regarding)?\b", re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\b(?:search|check|look (?:up|on|at|in)|browse|scan) (?:on )?{_HN_NAME}"
+        r"(?: for| about| on)?\b", re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\b{_HN_NAME}(?:'s)? (?:stories|story|posts?|threads?|discussions?|articles?|"
+        r"comments?|submissions?|links?)(?: about| on| for| regarding| of)?\b", re.IGNORECASE,
+    ),
+    re.compile(rf"\b(?:on|from|in|via|at|over at) {_HN_NAME}\b", re.IGNORECASE),
+    re.compile(rf"\b(?:the )?{_HN_NAME}(?:'s)?\b", re.IGNORECASE),
+)
+# Each filler word ends in whitespace or at the end of the text, so a
+# leftover "what's" or "today" alone strips to "" (the front page).
+_HACKER_NEWS_LEADING_FILLER_RE = re.compile(
+    r"^(?:(?:please|can you|could you|show me|give me|get me|find|look up|"
+    r"tell me more about|tell me about|tell me|what's|what is|what are|"
+    r"is there|are there|any|anything|the latest|latest|new|top|"
+    r"about|on|regarding|today|right now|now|currently|this week)(?:\s+|$))+",
+    re.IGNORECASE,
+)
+
 # wikipedia_read body cap in the prompt — the tool already caps at 6000;
 # a little above web_search enrichment's _ENRICH_EXCERPT_CHARS since the
 # user asked for Wikipedia specifically.
@@ -2367,9 +2407,15 @@ class MCPToolDispatcher:
         context["hn_story_url"], when supplied (the Live Feed panel's
         "Ask about this" button on a Hacker News story), pins the result to
         that one already-known story — same caller-supplied-pin convention
-        as news_search's context["news_article_url"].
+        as news_search's context["news_article_url"]. The panel also sends
+        the story title as context["web_search_queries"][0], which is the
+        search text (see _derive_hacker_news_query).
+
+        A miss (no matching story) is a failed result with a plain reason,
+        so the [TOOL FAILED] slot tells the model nothing was found rather
+        than handing it an empty failure it narrated as "I will search…".
         """
-        query = self._derive_initial_query(instruction, context)
+        query = self._derive_hacker_news_query(instruction, context)
         story_url = context.get("hn_story_url") or None
         params_str = f"query={query!r}" if not story_url else f"query={query!r}, url={story_url!r}"
 
@@ -2423,7 +2469,11 @@ class MCPToolDispatcher:
             return ToolResult(
                 tool_name  = "hacker_news_search",
                 parameters = params_str,
-                result     = "",
+                result     = (
+                    "ERROR: no Hacker News story matched this search. Say that "
+                    "nothing was found on Hacker News; do not describe the story, "
+                    "its points or its comments, and do not say you will search."
+                ),
                 success    = False,
             )
 
@@ -2437,6 +2487,28 @@ class MCPToolDispatcher:
     # -----------------------------------------------------------------------
     # wikipedia_search — served by localist-mcp (§14.21)
     # -----------------------------------------------------------------------
+
+    @staticmethod
+    def _derive_hacker_news_query(instruction: str, context: dict[str, Any]) -> str:
+        """
+        The text to search Hacker News for. context["web_search_queries"][0]
+        wins when a caller supplies one (the Live Feed panel sends the story
+        title); otherwise the instruction minus a leading slash command,
+        every Hacker News framing phrase, leading filler and edge
+        punctuation. Returns "" when nothing is left ("what's on hacker
+        news"), which hacker_news_search treats as "today's front page".
+        """
+        raw_queries: list[str] = context.get("web_search_queries") or []
+        explicit = (raw_queries[0] if raw_queries else "").strip()
+        if explicit:
+            return explicit[:200]
+
+        text = _LEADING_SLASH_COMMAND_RE.sub(" ", instruction)
+        for pattern in _HACKER_NEWS_FRAMING_RES:
+            text = pattern.sub(" ", text)
+        text = re.sub(r"\s+", " ", text).strip(" \t\n,.;:!?-—\"'“”")
+        text = _HACKER_NEWS_LEADING_FILLER_RE.sub("", text).strip(" ,.;:!?-—\"'“”")
+        return text[:200]
 
     @staticmethod
     def _derive_wikipedia_query(instruction: str, context: dict[str, Any]) -> str:

@@ -1214,6 +1214,19 @@ class TestHackerNewsSearchSuccess:
 
         assert "[https://news.ycombinator.com/item?id=999]" in result["result_text"]
 
+    def test_query_searches_stories(self):
+        get = AsyncMock(return_value=_hn_search_response([]))
+        with patch.object(httpx.AsyncClient, "get", get):
+            asyncio.run(hacker_news.hacker_news_search("rust"))
+        assert get.call_args.kwargs["params"]["tags"] == "story"
+
+    def test_empty_query_means_todays_front_page(self):
+        """An empty query alone returns the most popular stories of all time."""
+        get = AsyncMock(return_value=_hn_search_response([]))
+        with patch.object(httpx.AsyncClient, "get", get):
+            asyncio.run(hacker_news.hacker_news_search("  "))
+        assert get.call_args.kwargs["params"]["tags"] == "front_page"
+
     def test_no_hits_is_miss(self):
         response = _hn_search_response([])
         with patch.object(httpx.AsyncClient, "get", AsyncMock(return_value=response)):
