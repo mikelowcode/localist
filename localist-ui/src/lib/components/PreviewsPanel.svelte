@@ -136,7 +136,9 @@
   // (web_search_queries) — the whole instruction matched no story, since
   // Hacker News search needs every word to match — and hn_story_url pins
   // hacker_news_search to this one already-known story among
-  // similarly-titled submissions.
+  // similarly-titled submissions. hn_story_id (the story's Hacker News id)
+  // is read directly first, so a story renamed since the feed's last
+  // refresh is still found; the title search is only the fallback.
   async function handleAskAboutHackerNewsStory(story: HackerNewsStory): Promise<void> {
     if ($tasksStore.finalizing) return;
 
@@ -167,7 +169,7 @@
 
     await submitTask(
       instruction,
-      { web_search_queries: [story.title], hn_story_url: story.url },
+      { web_search_queries: [story.title], hn_story_url: story.url, hn_story_id: story.key },
       task_id,
       conversationId,
       conversationTitle

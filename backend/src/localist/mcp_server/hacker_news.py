@@ -78,11 +78,27 @@ async def fetch_top_comments(object_id: str, count: int = _HN_TOP_COMMENT_COUNT)
     contains this into a never-raise contract itself (a comment-fetch
     failure degrades to no comments, not a failed search).
     """
+    return _top_comments(await _fetch_item(object_id), count)
+
+
+async def _fetch_item(object_id: str) -> dict:
+    """One item (story + its whole comment tree) from Algolia's item API.
+    Raises on any transport/HTTP failure (404 for an unknown id)."""
     async with httpx.AsyncClient(timeout=10) as client:
         resp = await client.get(_HN_ALGOLIA_ITEM_ENDPOINT.format(object_id))
         resp.raise_for_status()
-        data = resp.json()
+        return resp.json()
 
+
+def _count_comments(item: dict) -> int:
+    """Live comments anywhere under `item` (deleted ones have no author)."""
+    return sum(
+        (1 if child.get("author") else 0) + _count_comments(child)
+        for child in item.get("children") or []
+    )
+
+
+def _top_comments(data: dict, count: int = _HN_TOP_COMMENT_COUNT) -> list[dict]:
     comments: list[dict] = []
     for child in data.get("children") or []:
         text = child.get("text")
@@ -95,7 +111,64 @@ async def fetch_top_comments(object_id: str, count: int = _HN_TOP_COMMENT_COUNT)
     return comments
 
 
-async def hacker_news_search(query: str, url: str | None = None) -> dict:
+def _comment_block(comments: list[dict]) -> str:
+    lines = "\n".join(
+        f"• {c['author']}: {search_format.truncate_summary(c['text'], _HN_COMMENT_CHARS)}"
+        for c in comments
+    )
+    return f"Top comments:\n{lines}"
+
+
+async def hacker_news_story(story_id: str) -> dict | None:
+    """
+    One known story by its Hacker News id, via Algolia's item API: the
+    story's current title, link and points, its comment count, and its top
+    comments — no search. The Live Feed's "Tell me more" uses this
+    (2026-12-03): Hacker News often renames popular stories, and the feed
+    keeps the title from its last refresh, so a search by that title can
+    miss the clicked story and find a different submission instead.
+
+    Returns the hacker_news_search() dict shape, or None when the id can't
+    be read as a story (network/HTTP error, 404, a comment or job id) — the
+    caller then falls back to the title search. Never raises.
+    """
+    try:
+        item = await _fetch_item(story_id)
+    except Exception as exc:
+        logger.warning("hacker_news_story: lookup failed for id=%r: %s", story_id, exc)
+        return None
+    if item.get("type") != "story" or not item.get("title"):
+        logger.warning("hacker_news_story: id=%r is not a story (type=%r).", story_id, item.get("type"))
+        return None
+
+    hn_url = f"{_HN_ITEM_URL_BASE}{item.get('id') or story_id}"
+    extra_bits = []
+    if item.get("points") is not None:
+        extra_bits.append(f"{item['points']} points")
+    extra_bits.append(f"{_count_comments(item)} comments")
+    extra = " · ".join(extra_bits)
+    comments = _top_comments(item)
+    if comments:
+        extra = f"{extra}\n{_comment_block(comments)}"
+
+    result_text = search_format.format_results(
+        [search_format.SearchResult(
+            title   = item["title"],
+            summary = _clean_comment_text(item.get("text") or ""),
+            url     = item.get("url") or hn_url,
+            source  = "Hacker News",
+            extra   = extra,
+        )],
+        per_result_budget=_HN_SUMMARY_CHARS,
+    )
+    logger.info(
+        "hacker_news_story: complete for id=%r comments=%d result_chars=%d.",
+        story_id, len(comments), len(result_text),
+    )
+    return {"query": f"story {story_id}", "result_text": result_text, "result_count": 1, "is_miss": False}
+
+
+async def hacker_news_search(query: str, url: str | None = None, story_id: str | None = None) -> dict:
     """
     Run one search query via Algolia's HN Search API, restricted to
     stories (tags=story) — comments/polls/jobs are out of scope here.
@@ -111,6 +184,10 @@ async def hacker_news_search(query: str, url: str | None = None) -> dict:
             submissions. If none of the returned hits match, falls back to
             the normal unfiltered top-5 behavior — same caller-supplied-pin
             convention as news_search()'s own `url` parameter.
+    story_id : optional — the story's Hacker News id (the Live Feed knows
+            it). Tried first via hacker_news_story(), which reads that exact
+            story with no search; the query/url search below only runs when
+            that lookup fails.
 
     When `url` pins to exactly one story, that story's top
     _HN_TOP_COMMENT_COUNT direct comments (real text, via
@@ -142,6 +219,11 @@ async def hacker_news_search(query: str, url: str | None = None) -> dict:
         contract as every other per-item enrichment in this codebase (e.g.
         github_watch.py's per-repo release lookup).
     """
+    if story_id:
+        story = await hacker_news_story(story_id)
+        if story is not None:
+            return story
+
     # An empty query ("what's on hacker news", once the dispatcher strips
     # the framing) means today's front page — Algolia's front_page tag.
     # Without it an empty query returns the most popular stories of all time.
@@ -201,11 +283,7 @@ async def hacker_news_search(query: str, url: str | None = None) -> dict:
                         object_id, exc,
                     )
             if comments:
-                comment_block = "\n".join(
-                    f"• {c['author']}: {search_format.truncate_summary(c['text'], _HN_COMMENT_CHARS)}"
-                    for c in comments
-                )
-                comment_block = f"Top comments:\n{comment_block}"
+                comment_block = _comment_block(comments)
                 extra = f"{extra}\n{comment_block}" if extra else comment_block
 
         results.append(search_format.SearchResult(

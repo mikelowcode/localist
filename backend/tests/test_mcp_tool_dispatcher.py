@@ -1645,6 +1645,32 @@ class TestHackerNewsSearch:
             )
         assert seen == {"query": "Introducing MiniMax M4", "url": "https://example.com/m4"}
 
+    @pytest.mark.parametrize("raw, expected", [
+        ("50747624", "50747624"),
+        (50747624, "50747624"),
+        ("not-an-id", None),
+        ("", None),
+    ])
+    def test_hn_story_id_is_passed_through_when_numeric(
+        self, dispatcher: MCPToolDispatcher, raw, expected
+    ):
+        seen: dict = {}
+
+        async def fake_call(session, name, arguments):
+            seen.update(arguments)
+            return json.dumps({
+                "query": arguments["query"], "result_text": "x", "result_count": 1, "is_miss": False,
+            }), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["hacker_news_search"],
+                instruction   = 'Tell me more about this Hacker News story: "Story"',
+                context       = {"web_search_queries": ["Story"], "hn_story_id": raw},
+            )
+        assert seen.get("story_id") == expected
+        assert ("story_id=" in results[0].parameters) == (expected is not None)
+
     def test_miss_carries_a_plain_reason_for_the_model(self, dispatcher: MCPToolDispatcher):
         async def fake_call(session, name, arguments):
             return json.dumps({

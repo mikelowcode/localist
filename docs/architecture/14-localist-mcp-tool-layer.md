@@ -1496,6 +1496,37 @@ panel's title (an older UI build) the derived query still finds 2 hits. "What is
 about MiniMax M4" → 5 hits; "search hacker news for open-weight models" → 5; "what's on hacker news
 today?" → today's front page; a nonsense topic → an honest miss.
 
+#### 14.13.2 "Tell me more" Reads the Story by Its ID (2026-12-03)
+
+**Why.** Testing the v0.1.9 draft right after §14.13.1, the title search worked but found the wrong story.
+The clicked story (`50747624`, a GitHub link, 320 points) had been renamed on Hacker News since the
+Live Feed cached it as "Introducing MiniMax M4". A different submission with that title (a blog post, 4
+points, 0 comments) was the only hit. The URL pin didn't match it, so the model got that post as an
+unpinned result, with no comments. Hacker News often renames popular stories, and the feed keeps the
+title from its last refresh, so title search can't fully fix this.
+
+**The fix.**
+- **Panel:** `PreviewsPanel.svelte` also sends `context.hn_story_id` — the story's Hacker News id,
+  which the feed already stores as its `key`.
+- **Dispatcher:** `_run_hacker_news_search()` passes it as the tool's `story_id` argument when it is
+  all digits (anything else, e.g. the feed's `_error` key, is ignored) and adds it to the step's
+  parameters.
+- **Tool:** `hacker_news_search(query, url=None, story_id=None)` tries `hacker_news_story(story_id)`
+  first. It reads Algolia's item API (`/api/v1/items/{id}`) once and returns the story's current title,
+  link (or the discussion page for a self-post, with its body), points, the count of live comments in
+  the whole tree, and the top 3 comments — in the same result shape as a pinned search. It returns None
+  (never raises) on a network/HTTP error, a 404, or an id that isn't a story; the query/url search
+  then runs as before. `fetch_top_comments()` now shares `_fetch_item()`/`_top_comments()` with it.
+
+**Tests.** `TestHackerNewsStoryById` (`test_mcp_server.py`, 5): direct read with no search call, a
+renamed title, nested and deleted comments counted correctly, self-post body and URL, 404 falling back
+to the title search, a comment id rejected, a network error returning None. `TestHackerNewsSearch`
+(`test_mcp_tool_dispatcher.py`): `hn_story_id` passed through only when numeric. 2434 → 2443.
+
+**Live (2026-12-03, real Algolia).** `story_id="50747624"` with the stale title returned the renamed
+story, 325 points, 107 comments and its top 3 comments in one request. An unknown id (404) fell back to
+the title search. The in-process FastMCP tool listing shows `query`, `url` and `story_id`.
+
 ### 14.14 Backend Log Readability — MCP-Client and `httpcore` DEBUG Noise Suppressed (2026-07-30)
 
 User running the backend with `LOCALIST_LOG_LEVEL=DEBUG` reported the output unreadable: every MCP

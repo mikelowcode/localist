@@ -1273,6 +1273,76 @@ class TestHackerNewsSearchErrors:
                 asyncio.run(hacker_news.hacker_news_search("q"))
 
 
+class TestHackerNewsStoryById:
+    """story_id (2026-12-03): the Live Feed's "Tell me more" reads the clicked
+    story by its id, so a story renamed since the feed's last refresh is
+    still found; the title search is only the fallback."""
+
+    _ITEM = {
+        "id": 50747624, "type": "story", "points": 320,
+        "title": "MiniMax-M4, an open-weight MoE model",  # renamed since the feed cached it
+        "url": "https://github.com/MiniMax-AI/MiniMax-M4", "text": None,
+        "children": [
+            {"author": "alice", "text": "<p>Great &amp; open</p>",
+             "children": [{"author": "bob", "text": "agreed", "children": []}]},
+            {"author": None, "text": None, "children": []},  # deleted
+            {"author": "carol", "text": "Benchmarks?", "children": []},
+        ],
+    }
+
+    @staticmethod
+    def _item_response(data: dict, object_id: str = "50747624", status_code: int = 200) -> httpx.Response:
+        request = httpx.Request("GET", hacker_news._HN_ALGOLIA_ITEM_ENDPOINT.format(object_id))
+        return httpx.Response(status_code, json=data, request=request)
+
+    def test_reads_the_story_directly_without_searching(self):
+        get = AsyncMock(return_value=self._item_response(self._ITEM))
+        with patch.object(httpx.AsyncClient, "get", get):
+            result = asyncio.run(hacker_news.hacker_news_search(
+                "Introducing MiniMax M4", url="https://github.com/MiniMax-AI/MiniMax-M4",
+                story_id="50747624",
+            ))
+
+        assert get.call_count == 1
+        assert get.call_args.args[0].endswith("/items/50747624")
+        assert result["is_miss"] is False and result["result_count"] == 1
+        text = result["result_text"]
+        assert text.startswith("• MiniMax-M4, an open-weight MoE model — Hacker News\n")
+        assert "[https://github.com/MiniMax-AI/MiniMax-M4]" in text
+        assert "320 points · 3 comments" in text  # nested reply counted, deleted one not
+        assert "Top comments:\n• alice: Great & open\n• carol: Benchmarks?" in text
+
+    def test_self_post_uses_discussion_url_and_body(self):
+        item = {"id": 7, "type": "story", "points": 5, "title": "Ask HN: Why?",
+                "url": None, "text": "<p>Body &gt; text</p>", "children": []}
+        with patch.object(httpx.AsyncClient, "get", AsyncMock(return_value=self._item_response(item, "7"))):
+            result = asyncio.run(hacker_news.hacker_news_story("7"))
+        assert "[https://news.ycombinator.com/item?id=7]" in result["result_text"]
+        assert "Body > text" in result["result_text"]
+        assert "5 points · 0 comments" in result["result_text"]
+
+    def test_unknown_id_falls_back_to_the_title_search(self):
+        not_found = self._item_response({}, "1", status_code=404)
+        hits = [{"objectID": "9", "title": "Introducing MiniMax M4",
+                 "url": "https://www.minimax.io/blog/m4", "points": 4, "num_comments": 0}]
+        get = AsyncMock(side_effect=[not_found, _hn_search_response(hits)])
+        with patch.object(httpx.AsyncClient, "get", get):
+            result = asyncio.run(hacker_news.hacker_news_search("Introducing MiniMax M4", story_id="1"))
+        assert get.call_count == 2
+        assert get.call_args.kwargs["params"]["query"] == "Introducing MiniMax M4"
+        assert result["result_count"] == 1
+        assert "4 points · 0 comments" in result["result_text"]
+
+    def test_a_comment_id_is_not_a_story(self):
+        comment = {"id": 2, "type": "comment", "author": "x", "text": "hi", "children": []}
+        with patch.object(httpx.AsyncClient, "get", AsyncMock(return_value=self._item_response(comment, "2"))):
+            assert asyncio.run(hacker_news.hacker_news_story("2")) is None
+
+    def test_network_error_returns_none(self):
+        with patch.object(httpx.AsyncClient, "get", AsyncMock(side_effect=httpx.ConnectError("refused"))):
+            assert asyncio.run(hacker_news.hacker_news_story("3")) is None
+
+
 class TestCleanCommentText:
     def test_strips_tags_and_unescapes_entities(self):
         raw = "&gt; quoted bit<p>Actual reply &amp; more &quot;text&quot;.</p>"

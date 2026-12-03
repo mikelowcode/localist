@@ -2417,7 +2417,17 @@ class MCPToolDispatcher:
         """
         query = self._derive_hacker_news_query(instruction, context)
         story_url = context.get("hn_story_url") or None
-        params_str = f"query={query!r}" if not story_url else f"query={query!r}, url={story_url!r}"
+        # context["hn_story_id"] (2026-12-03): the Live Feed story's Hacker
+        # News id. The tool reads that exact story first, so a story renamed
+        # since the feed's last refresh is still found; the title search is
+        # the fallback. Digits only — anything else is ignored.
+        story_id = str(context.get("hn_story_id") or "").strip()
+        story_id = story_id if story_id.isdigit() else None
+        params_str = f"query={query!r}"
+        if story_url:
+            params_str += f", url={story_url!r}"
+        if story_id:
+            params_str += f", story_id={story_id!r}"
 
         if session is None:
             return ToolResult(
@@ -2430,6 +2440,8 @@ class MCPToolDispatcher:
         tool_args: dict[str, Any] = {"query": query}
         if story_url:
             tool_args["url"] = story_url
+        if story_id:
+            tool_args["story_id"] = story_id
 
         try:
             text, is_error = await self._call_mcp_tool(

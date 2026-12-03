@@ -277,9 +277,9 @@ async def github_release(owner: str, repo: str, tag: str | None = None) -> dict:
 
 
 @mcp.tool()
-async def hacker_news_search(query: str, url: str | None = None) -> dict:
-    """Search Hacker News stories via Algolia's HN Search API. Pass url to pin the result to one already-known story."""
-    return await _hacker_news.hacker_news_search(query, url)
+async def hacker_news_search(query: str, url: str | None = None, story_id: str | None = None) -> dict:
+    """Search Hacker News stories via Algolia's HN Search API. Pass story_id to read one known story directly (falls back to the search if that fails), or url to pin the search result to one already-known story."""
+    return await _hacker_news.hacker_news_search(query, url, story_id)
 
 
 @mcp.tool()
