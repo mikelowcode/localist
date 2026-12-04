@@ -46,6 +46,18 @@ Output: `dist/localist-backend/` and `dist/localist-mcp/` — onedir builds
 easier to diagnose than in a single self-extracting executable; Phase C
 can revisit onefile for final distribution if needed).
 
+## Libraries left out on purpose
+
+Both specs share an `UNUSED_EXCLUDES` list (`cryptography`, `jwt`, `rich`,
+`pygments`, `setuptools`, `pkg_resources`, `_distutils_hack`, `pytest`,
+`_pytest`). PyInstaller's static analysis reaches them through optional
+or build/test-only imports, but nothing Localist runs imports them — the
+spec comment says where each one comes from. Leaving them out saves about
+33 MB across both sidecars. The release workflow's "Check excluded
+modules" step fails the build if a new dependency brings any of them back;
+if a real feature ever needs one, take it off the list in both specs and in
+that step.
+
 ## Bundling into Localist.app: restore the symlinks
 
 Tauri copies `dist/localist-backend/` and `dist/localist-mcp/` into the

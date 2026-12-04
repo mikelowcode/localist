@@ -12,6 +12,23 @@
 # Build: pyinstaller localist-mcp.spec  (from backend/packaging/)
 # Run:   ./dist/localist-mcp/localist-mcp
 
+# Never imported by Localist at runtime, but reachable by PyInstaller's
+# static analysis (app-size Phase 2, 2026-12-04):
+#  - cryptography (~11.5 MB): only requests'/urllib3's optional pyOpenSSL
+#    path (try/except ImportError) and PyJWT, which only mcp's OAuth
+#    client extension uses. Python's own ssl (libcrypto.3.dylib) is
+#    separate and stays.
+#  - pygments / rich: rich is only mcp's optional pretty log handler (it
+#    falls back to logging.StreamHandler); pygments comes in through the
+#    [dev] extra's pytest.
+#  - setuptools / pkg_resources / _distutils_hack / pytest: build and test
+#    tools only.
+# CI fails the build if any of these come back ("Check excluded modules").
+UNUSED_EXCLUDES = [
+    'cryptography', 'jwt', 'rich', 'pygments',
+    'setuptools', 'pkg_resources', '_distutils_hack', 'pytest', '_pytest',
+]
+
 block_cipher = None
 
 a = Analysis(
@@ -26,7 +43,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=UNUSED_EXCLUDES,
     noarchive=False,
     cipher=block_cipher,
 )

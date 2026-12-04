@@ -62,6 +62,30 @@ jobs:
               || { echo "::error::localist-backend unexpectedly bundles $m"; exit 1; }
           done
 
+      - name: Check excluded modules
+        # The specs' UNUSED_EXCLUDES keep these out (~33 MB across both
+        # sidecars). A new dependency can quietly pull them back in, so
+        # check both the bundle folders and each sidecar's Python archive.
+        run: |
+          source backend/.venv-packaging/bin/activate
+          python - <<'EOF'
+          import os, sys
+          from PyInstaller.archive.readers import CArchiveReader
+          banned = {'cryptography', 'jwt', 'rich', 'pygments', 'setuptools',
+                    'pkg_resources', '_distutils_hack', 'pytest', '_pytest'}
+          bad = []
+          for name in ('localist-backend', 'localist-mcp'):
+              root = f'backend/packaging/dist/{name}'
+              bad += [f'{name}/_internal/{d}' for d in os.listdir(f'{root}/_internal')
+                      if d in banned]
+              pyz = CArchiveReader(f'{root}/{name}').open_embedded_archive('PYZ.pyz')
+              bad += sorted({f'{name} PYZ: {m.split(".")[0]}' for m in pyz.toc
+                             if m.split('.')[0] in banned})
+          for b in bad:
+              print(f'::error::excluded module is bundled again: {b}')
+          sys.exit(1 if bad else 0)
+          EOF
+
       - name: Smoke-test sidecars
         run: |
           backend/packaging/dist/localist-backend/localist-backend &
