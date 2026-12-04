@@ -1,5 +1,11 @@
 ## 22. Local OCR Service (Apple Vision + pypdfium2)
 
+> **2026-12-04 (v0.1.9):** chat image uploads now go to `read_image`, which
+> adds what the image shows (Apple Vision labels, QR/barcodes, a face count)
+> and a short description by an Ollama vision model to the text. Images with
+> no text are no longer rejected. PDFs and WikiAgent ingest are unchanged. See
+> §22.16; §22.10's limitation no longer applies to chat uploads.
+
 ### 22.1 Overview
 
 Chat uploads accept images (incl. HEIC) and PDFs, extracted to plain text at
@@ -121,7 +127,8 @@ result, or removes it cleanly on failure. The pill template branches on
 `f.extracting` to show a pulsing dot (reusing the existing global
 `.dot`/`.dot-pulse` classes, already used for the assistant "planning…"
 status) and "Extracting text…" instead of the normal icon/tokens/remove
-layout.
+layout. Since §22.16 the pill says "Reading image…" for images and keeps
+"Extracting text…" for PDFs.
 
 ### 22.6 Configuration
 
@@ -132,6 +139,10 @@ New in `backend/.env.example`, alongside the existing MCP-server block:
   `backend/`, with uploads further sandboxed under `chat_uploads/`.
 - `LOCALIST_OCR_MAX_PDF_PAGES` — page cap for the rasterize+OCR fallback
   path only. Default 20.
+
+Added with §22.16: `LOCALIST_IMAGE_DESCRIPTION_MODEL` — which Ollama vision
+model describes chat-upload images (blank = automatic, a local model; `off`;
+or a model name). Set from Settings → General → Image Understanding.
 
 New in `backend/pyproject.toml`'s `[ocr]` extra: `pyobjc-framework-Vision`,
 `pyobjc-framework-Quartz`, `pypdfium2` (originally `PyMuPDF` — replaced
@@ -231,6 +242,13 @@ app was already running live under an active session at the time, so it was
 deliberately not driven or restarted programmatically.
 
 ### 22.10 Known Limitation: Text Extraction Only, No General Image Understanding
+
+> **Superseded for chat uploads, 2026-12-04 (§22.16).** `read_image` now
+> describes and labels images, so a textless photo like the poster below is
+> read instead of rejected. `ocr_extract`, and so PDFs and WikiAgent's raw
+> image ingest, still extract text only. The scoping pass this section asked
+> for is §22.16; it describes at upload time rather than routing images to the
+> chat model, which keeps §22.8's backend independence.
 
 This service does OCR — literal text recognition — not image captioning or
 description. Live-reported by Michael (2026-08-01): uploading a photo/poster
@@ -548,3 +566,118 @@ starts from `/`, so it isn't affected. The smoke-test script and
 lxml, pypdfium2 and pyobjc from the Python bundle. Apple Vision and PDFKit
 would be called directly, and both ship with macOS. The estimate is about
 40–50 MB, so whether it's worth the effort is an open decision.
+
+### 22.16 Image understanding for chat uploads: `read_image` (2026-12-04)
+
+**Problem.** §22.10: an image upload was OCR only. A photo with no text was
+rejected, and one with text gave the chat model the words but nothing about
+what the picture showed. User-requested for v0.1.9, with both parts: more of
+Apple Vision's on-device analysis, and a description by a vision model.
+
+**Design.** Same shape as the rest of §22: the image is read once, at upload
+time, into plain text that goes into `[SESSION FILES]` like any upload. So it
+works with every chat backend (oMLX, Ollama, OpenRouter), and nothing
+downstream changes. The cost is that the chat model sees only the summary:
+it can't answer about a detail the description left out. Sending the image
+with every message was considered and not chosen: much more work, and only
+for backends whose models accept images (§22.8's reasons still apply).
+
+**New localist-mcp tool `read_image(path, mime_type, describe_model="",
+ollama_url="")`** (`mcp_server/main.py`; images only, PDFs are refused with a
+pointer to `ocr_extract`):
+
+1. **Apple Vision analysis** (`ocr.analyze_image`): one
+   `VNImageRequestHandler`, four requests, each run on its own
+   `performRequests` call so one failing doesn't lose the others (it raises
+   only if all four fail):
+   - text (`VNRecognizeTextRequest`, as `ocr_extract`);
+   - labels (`VNClassifyImageRequest`; confidence ≥ 0.5, top 8 — the
+     taxonomy is hierarchical, so a zebra gives "animal, mammal, ungulates,
+     zebra");
+   - QR/barcode payloads (`VNDetectBarcodesRequest`, de-duplicated);
+   - a face count (`VNDetectFaceRectanglesRequest`).
+
+   The first classification on a Mac took 57 s (one-time model setup by
+   macOS); after that each analysis takes well under a second.
+2. **Description** (`ocr_ollama.describe_image`), when `describe_model` is
+   given: the image is re-encoded with ImageIO (pyobjc Quartz, already in the
+   bundle with Vision) to JPEG, or PNG for a PNG, longest side ≤ 1,024 px, EXIF
+   orientation applied — Ollama can't read HEIC. Sent to `/api/chat` with a
+   fixed "describe this for someone who can't see it, factually" prompt,
+   `think: false`, `keep_alive: "1m"`, 120 s timeout. The backend passes the
+   model and Ollama URL because localist-mcp doesn't read `.env`.
+3. **Output** (`ocr.format_image_analysis`): "Description (by model):",
+   then labels, QR codes and barcodes, faces, and "Text in the image:" (or
+   "none found"). If the description fails, a one-line "Description: not
+   available (reason)" takes its place and Apple's results still come back. If
+   Apple Vision fails, the description alone is enough. It's an error only
+   when both come back empty.
+4. **Off Apple Silicon, or without the Vision bindings:** the description
+   plus, when `LOCALIST_OLLAMA_VISION_MODEL` is set, §22.12's Ollama
+   transcription for the text.
+
+`read_image` is an `async` tool that does its work in a worker thread
+(`asyncio.to_thread`). FastMCP runs plain `def` tools on its event loop, so a
+local model's minute-long description would otherwise stall every other
+localist-mcp tool call. Measured: a `read_file` sent mid-description
+answered in 0.5 s.
+
+**Which model** (`backend/src/localist/image_model.py`),
+`LOCALIST_IMAGE_DESCRIPTION_MODEL`, read fresh per upload:
+
+- **unset (automatic, the default):** a local model, so photos stay on the
+  Mac — the hybrid local model, then the pinned Ollama chat model, then the
+  first other local model Ollama serves. Never a cloud model. None found
+  (or Ollama not running) → Apple Vision only.
+- **`off`:** Apple Vision only.
+- **a model name:** that model; a `-cloud` model sends the image to Ollama
+  Cloud.
+
+A model qualifies only if `/api/show` reports both `vision` and
+`completion`: an image-embedding model (`embeddinggemma-2` on the dev Mac)
+reports `vision` but can't write. A new key rather than reusing
+`LOCALIST_OLLAMA_VISION_MODEL`, which names §22.12's transcription fallback
+and is read by localist-mcp, where `off` would be taken as a model name.
+
+**Backend.** `POST /chat/files` sends images to `read_image` (PDFs still to
+`ocr_extract`) with `image_describe_model` and `ollama_url` in the dispatch
+context (`MCPToolDispatcher._run_ocr_extract` serves both tools). With no
+settings loaded, no description is asked for. `GET/PUT /settings/image-model`
+returns the saved choice, what automatic picks now, the vision models split
+local/cloud, an Ollama error if any, and whether Apple Vision is available.
+PUT accepts `""`, `off`, or a served vision model (400 otherwise, 502 if
+Ollama can't be reached to check).
+
+**UI.** Settings → General → Image Understanding (§7.35): one picker
+(Automatic — shows the model it picked; Off; On this Mac; Ollama Cloud), a
+warning when a cloud model is in use, and a note when no local model can read
+images. The chat pill says "Reading image…" for images (§22.5).
+
+**Measured** on the dev Mac (M-series, Ollama local + cloud):
+
+| Image | Model | Time | Result |
+|---|---|---|---|
+| Zebra photo (HEIC) | `gemma4:12b-mlx` (automatic) | 7.8 s | Accurate paragraph + 4 labels at 98% |
+| Generated QR code | `gemma4:31b-cloud` | 0.7 s | Description + decoded URL |
+| One line of text | off | 0.1 s | The text |
+
+A chat turn on `gemma4:31b-cloud` answered which way the zebra faced from the
+summary alone.
+
+**Packaged build.** Nothing new to bundle: ImageIO comes from pyobjc Quartz,
+already present for Vision. Verified on a frozen `localist-sidecar` from an
+empty folder: smoke test passes (backend process loads 0 OCR libraries);
+HEIC, PNG and JPEG uploads described and analyzed with automatic (local) and
+cloud models; a chat turn summarized all four images, including the decoded
+QR link. The first local build failed every Vision import with "dynamic
+module does not define module export function (PyInit__coregraphics)": a
+stale file in PyInstaller's binary cache from a newer pyobjc, whose
+`_CoreGraphics.so` is the same path as `_coregraphics.so` on macOS's
+case-insensitive disk. `pyinstaller --clean` fixed it, and the build docs now
+use it. CI isn't affected (empty cache). The ImportError text is now included
+in the "Vision unavailable" message, which said "not installed" and hid this.
+
+**Not changed.** `ocr_extract` (PDFs, WikiAgent raw image ingest); the
+session-file token budget (a described image is about 100–200 tokens).
+Commits 119ff61 (Apple analysis), b6f87af (description), 0f7983a (upload
+wiring + Settings).

@@ -50,8 +50,18 @@ pip install -e ".[dev,packaging,ocr]"    # base + [ocr] + pytest/pre-commit + py
 ```bash
 cd backend/packaging
 source ../.venv-packaging/bin/activate
-pyinstaller localist-sidecar.spec
+pyinstaller -y --clean localist-sidecar.spec
 ```
+
+`--clean` empties PyInstaller's cache of processed binaries
+(`~/Library/Application Support/pyinstaller/`). Without it, a build can reuse
+a cached file from a different pyobjc version: pyobjc 12.2.2 names Quartz's
+module `_coregraphics.so` and newer versions `_CoreGraphics.so`, the same path
+on macOS's case-insensitive disk. A stale copy fails only at the first image
+upload ("dynamic module does not define module export function
+(PyInit__coregraphics)"), not at startup or in the smoke test; seen
+2026-12-04 after a fresh-venv build on the same Mac. CI starts with an empty
+cache.
 
 Output: `dist/localist-sidecar/` — a onedir build (not onefile:
 near-instant startup, and a missing-module error is far easier to diagnose

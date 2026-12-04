@@ -20,7 +20,8 @@ see §22.15.
 This is where `file_op`, `url_fetch`, `web_search`, `generate_chart`
 (§14.8), `news_search` (§14.9), `github_search`/`github_read` (§14.11),
 `github_release` (§14.12), and `ollama_web_search`/`ollama_web_fetch`
-(§14.15/§14.16) actually execute.
+(§14.15/§14.16), and the upload-time `ocr_extract`/`read_image` (§22,
+§22.16) actually execute.
 `MCPToolDispatcher` (`backend/mcp_tool_dispatcher.py`) is the client —
 `controller_agent.py`'s `_execute_plan()` constructs one per dispatch call
 (the same single seam `ToolDispatcher` used to occupy) and calls it over
@@ -59,6 +60,8 @@ brought this document back in sync.
 | `github_release` | `mcp_server/github.py` | `(owner: str, repo: str, tag: str \| None = None) -> dict` | `{owner, repo, tag_name, name, body, published_at, html_url, truncated}` — see §14.12 |
 | `ollama_web_search` | `mcp_server/ollama_web_search.py` | `(query: str) -> dict` | `{query, result_text, result_count}` — Ollama Cloud second provider behind `web_search`, see §14.15 |
 | `ollama_web_fetch` | `mcp_server/ollama_web_fetch.py` | `(url: str) -> dict` | `{url, title, author, date_published, cleaned_text, word_count, fetch_duration_ms}` — normalized to `fetch_url`'s own shape, see §14.16 |
+| `ocr_extract` | `mcp_server/ocr.py`, `ocr_ollama.py` | `(path: str, mime_type: str, max_pdf_pages: int \| None = None) -> str` | Extracted text of an uploaded PDF or image. Never planner-routed: called by `POST /chat/files` (PDFs) and WikiAgent raw ingest — see §22 |
+| `read_image` | `mcp_server/ocr.py`, `ocr_ollama.py` | `async (path: str, mime_type: str, describe_model: str = "", ollama_url: str = "") -> str` | Plain-text summary of an uploaded image: a vision model's description, Apple Vision labels, QR/barcodes, faces and text. Never planner-routed: called by `POST /chat/files` for images. Runs in a worker thread so a slow description doesn't block other tools — see §22.16 |
 
 **`file_op` sandboxing:** every path is resolved against a sandbox root
 and rejected if the resolved absolute path escapes it — same check

@@ -208,7 +208,7 @@ def _vision_handler(data: bytes):
             "ERROR: Apple Vision OCR is unavailable — pyobjc-framework-Vision "
             "is not installed. Install the backend's [ocr] extra "
             "(pip install -e \".[ocr]\"), or set LOCALIST_OLLAMA_VISION_MODEL "
-            "to OCR images with an Ollama vision model instead."
+            f"to OCR images with an Ollama vision model instead. ({exc})"
         ) from exc
 
     ns_data = NSData.dataWithBytes_length_(data, len(data))

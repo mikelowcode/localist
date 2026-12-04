@@ -16,7 +16,7 @@ already exist:
 ```bash
 cd backend/packaging
 source ../.venv-packaging/bin/activate   # see backend/packaging/README.md
-pyinstaller localist-sidecar.spec
+pyinstaller -y --clean localist-sidecar.spec   # --clean: see backend/packaging/README.md
 ```
 
 ## Why not Tauri's sidecar/`externalBin` mechanism

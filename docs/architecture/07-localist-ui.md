@@ -1672,3 +1672,34 @@ what the setting does for the user in a sentence or two.
 - The GitHub-related backend tests pass.
 - Not yet checked in a browser: tab switching, the remembered tab, and the banner's OpenRouter-key
   link opening Advanced.
+
+### 7.35 Settings → Image Understanding, and "Reading image…" (2026-12-04)
+
+For v0.1.9, images attached to a chat are described and labelled at upload (§22.16). One new card
+and one changed status line (`localist-ui/src/routes/settings/+page.svelte`,
+`src/lib/components/ChatPanel.svelte`).
+
+**Card.** On the **General** tab, right after Hybrid Inference (before Assistant Name). It reads
+`GET /settings/image-model` once the backend is up and stays hidden until it answers, like the
+Wikipedia card.
+- One picker, "Describe images with":
+  - **Automatic — a model on this Mac**, which shows the model it picks now in brackets;
+  - **Off — Apple's analysis only**;
+  - an **On this Mac** group and an **Ollama Cloud — sends the image to Ollama** group, listing only
+    models that can both see images and write text.
+  - A saved model Ollama no longer serves shows as "(not found)", with a warning that images get
+    Apple's analysis only until it's back.
+- A change saves at once (`PUT /settings/image-model`), optimistically, and snaps back on a failed
+  save; "Saved — applies to the next image you attach."
+- Hints: a warning when the model in use is a cloud model (images go to Ollama Cloud); a note that a
+  local model takes a few seconds and unloads a minute later; a note when no local model can read
+  images; a note when Apple's analysis isn't available (not Apple silicon); Ollama's reachability
+  error.
+- No `id` is in `ADVANCED_ANCHORS`, so `#image-model` opens General.
+
+**Chat pill.** The placeholder pill shown while an upload is read says **Reading image…** for images
+and keeps **Extracting text…** for PDFs (§22.5).
+
+**Verified.** `npm run check` (0 errors). The endpoints behind the card were exercised end to end
+against a source backend in a throwaway data folder (§22.16). The card itself has not yet been
+checked in the desktop app.
