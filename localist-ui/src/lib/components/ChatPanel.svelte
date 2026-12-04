@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { get } from 'svelte/store';
   import { apiUrl } from '$lib/api';
   import { tasksStore, submitTask, markDiffApplied } from '$lib/stores/tasks';
@@ -28,6 +28,15 @@
     // routed via POST /chat/files) is still in flight — unlike a text
     // upload's near-instant UTF-8 decode, this has real wall-clock latency.
     extracting?: boolean;
+    // When reading started (Date.now()), for the pill's seconds counter.
+    startedAt?: number;
+    // Set for a few seconds after reading finishes, so the pill shows a
+    // clear "Ready" before settling into the normal pill.
+    ready?: boolean;
+    // Image uploads only (§22.16): the model that described the image, or
+    // why there's no description. Both unset = Apple Vision only.
+    describedBy?: string | null;
+    descriptionError?: string | null;
     // Absolute path to the stable server-side copy POST /chat/files persists
     // (see main.py's attach_chat_file) — present for uploads, absent for
     // wiki_pin attachments. Lets ingestAttachedFile() reuse the same
@@ -37,6 +46,41 @@
   let attachedFiles: AttachedFile[] = [];
   let fileInputEl: HTMLInputElement;
   let attachError: string | null = null;
+
+  // While an image/PDF is still being read, sending is blocked: a message
+  // sent now would reach the model before the attachment does, and it would
+  // answer as if nothing were attached. Not queued — the user sends it once
+  // the pill says Ready. `now` ticks once a second only while something is
+  // being read, for the pill's counter.
+  const READY_FLASH_MS = 4000;
+  const SLOW_READ_HINT_S = 10;
+  $: readingFiles = attachedFiles.filter(f => f.extracting);
+  $: reading = readingFiles.length > 0;
+  let now = Date.now();
+  let readingTimer: ReturnType<typeof setInterval> | null = null;
+  $: if (reading && !readingTimer) {
+    now = Date.now();
+    readingTimer = setInterval(() => (now = Date.now()), 1000);
+  } else if (!reading && readingTimer) {
+    clearInterval(readingTimer);
+    readingTimer = null;
+  }
+  onDestroy(() => {
+    if (readingTimer) clearInterval(readingTimer);
+  });
+  $: readingSeconds = (f: AttachedFile) => Math.max(0, Math.floor((now - (f.startedAt ?? now)) / 1000));
+  $: readingHint = reading
+    ? `Reading ${readingFiles.map(f => f.filename).join(', ')} — you can send when ${readingFiles.length > 1 ? 'they are' : 'it is'} ready.`
+    : '';
+
+  const isImageFile = (filename: string) => OCR_EXTENSIONS.has(extOf(filename)) && extOf(filename) !== '.pdf';
+
+  function pillTitle(f: AttachedFile): string {
+    if (f.describedBy) return `${f.filename} — described by ${f.describedBy}, plus Apple Vision`;
+    if (f.descriptionError) return `${f.filename} — no description (${f.descriptionError}); Apple Vision only`;
+    if (isImageFile(f.filename) && f.source !== 'wiki_pin') return `${f.filename} — read with Apple Vision (no description model)`;
+    return f.filename;
+  }
 
   // Wiki page pin picker — lists $wikiFiles (already loaded for the Sidebar).
   let showWikiPicker = false;
@@ -99,7 +143,7 @@
     // feedback until the response comes back.
     const isOcrUpload = OCR_EXTENSIONS.has(ext);
     if (isOcrUpload) {
-      attachedFiles = [...attachedFiles, { filename: file.name, tokenEstimate: 0, extracting: true }];
+      attachedFiles = [...attachedFiles, { filename: file.name, tokenEstimate: 0, extracting: true, startedAt: Date.now() }];
     }
 
     const form = new FormData();
@@ -118,9 +162,20 @@
       if (isOcrUpload) {
         attachedFiles = attachedFiles.map(f =>
           f.filename === file.name && f.extracting
-            ? { filename: body.filename, tokenEstimate: body.token_estimate, path: body.path }
+            ? {
+                filename: body.filename,
+                tokenEstimate: body.token_estimate,
+                path: body.path,
+                ready: true,
+                describedBy: body.described_by ?? null,
+                descriptionError: body.description_error ?? null
+              }
             : f
         );
+        const readyName = body.filename;
+        setTimeout(() => {
+          attachedFiles = attachedFiles.map(f => (f.filename === readyName && f.ready ? { ...f, ready: false } : f));
+        }, READY_FLASH_MS);
       } else {
         attachedFiles = [...attachedFiles, { filename: body.filename, tokenEstimate: body.token_estimate, path: body.path }];
       }
@@ -276,7 +331,7 @@
 
   async function handleSubmit() {
     const text = instruction.trim();
-    if (!text || submitting || $tasksStore.finalizing) return;
+    if (!text || submitting || $tasksStore.finalizing || reading) return;
 
     instruction = '';
     await submitInstruction(text, {});
@@ -640,9 +695,13 @@
       <button
         class="send-btn"
         on:click={handleSubmit}
-        disabled={!instruction.trim() || $tasksStore.finalizing}
+        disabled={!instruction.trim() || $tasksStore.finalizing || reading}
         aria-label="Send message"
-        title={$tasksStore.finalizing ? 'Saving previous turn — send available shortly' : 'Send (Enter)'}
+        title={reading
+          ? readingHint
+          : $tasksStore.finalizing
+            ? 'Saving previous turn — send available shortly'
+            : 'Send (Enter)'}
       >
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <line x1="22" y1="2" x2="11" y2="13"/>
@@ -653,15 +712,33 @@
     {#if attachedFiles.length > 0 || attachError}
       <div class="attached-files">
         {#each attachedFiles as f (f.filename)}
-          <span class="file-pill" class:file-pill-extracting={f.extracting}>
+          <span
+            class="file-pill"
+            class:file-pill-extracting={f.extracting}
+            class:file-pill-ready={f.ready}
+            title={f.extracting ? undefined : pillTitle(f)}
+          >
             {#if f.extracting}
               <span class="dot dot-success dot-pulse" aria-hidden="true" />
               <span class="file-pill-name" title={f.filename}>{f.filename}</span>
-              <span class="file-pill-status">{extOf(f.filename) === '.pdf' ? 'Extracting text…' : 'Reading image…'}</span>
+              <span class="file-pill-status">
+                {extOf(f.filename) === '.pdf' ? 'Extracting text…' : 'Reading image…'}
+                {readingSeconds(f)} s
+              </span>
             {:else}
-              {#if f.source === 'wiki_pin'}
+              {#if f.ready}
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12"/>
+                </svg>
+              {:else if f.source === 'wiki_pin'}
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
+                </svg>
+              {:else if isImageFile(f.filename)}
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+                  <circle cx="8.5" cy="8.5" r="1.5"/>
+                  <polyline points="21 15 16 10 5 21"/>
                 </svg>
               {:else}
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -669,8 +746,12 @@
                   <line x1="5" y1="12" x2="19" y2="12"/>
                 </svg>
               {/if}
-              <span class="file-pill-name" title={f.filename}>{f.filename}</span>
-              <span class="file-pill-tokens">~{f.tokenEstimate.toLocaleString()}t</span>
+              <span class="file-pill-name">{f.filename}</span>
+              {#if f.ready}
+                <span class="file-pill-status file-pill-status-ready">Ready</span>
+              {:else}
+                <span class="file-pill-tokens">~{f.tokenEstimate.toLocaleString()}t</span>
+              {/if}
               {#if f.path}
                 <button
                   class="file-pill-ingest"
@@ -703,9 +784,18 @@
         {/if}
       </div>
     {/if}
-    <p class="input-hint">
-      <kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for new line
-    </p>
+    {#if reading}
+      <p class="input-hint input-hint-reading" role="status">
+        {readingHint}
+        {#if readingFiles.some(f => readingSeconds(f) >= SLOW_READ_HINT_S)}
+          The first image can take up to a minute while the model loads.
+        {/if}
+      </p>
+    {:else}
+      <p class="input-hint">
+        <kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for new line
+      </p>
+    {/if}
     <input
       bind:this={fileInputEl}
       type="file"
@@ -975,6 +1065,10 @@
     text-align: right;
   }
 
+  .input-hint-reading {
+    color: var(--text-secondary);
+  }
+
   .input-hint kbd {
     font-family: var(--font-mono);
     font-size: 10px;
@@ -1113,6 +1207,17 @@
 
   .file-pill-extracting {
     opacity: 0.85;
+  }
+
+  .file-pill-ready {
+    border-color: var(--success);
+    color: var(--success);
+    background: var(--success-dim);
+  }
+
+  .file-pill-status-ready {
+    font-style: normal;
+    color: var(--success);
   }
 
   .file-pill-status {

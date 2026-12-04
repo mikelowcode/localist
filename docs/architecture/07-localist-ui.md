@@ -1700,6 +1700,26 @@ Wikipedia card.
 **Chat pill.** The placeholder pill shown while an upload is read says **Reading image…** for images
 and keeps **Extracting text…** for PDFs (§22.5).
 
-**Verified.** `npm run check` (0 errors). The endpoints behind the card were exercised end to end
-against a source backend in a throwaway data folder (§22.16). The card itself has not yet been
-checked in the desktop app.
+**Waiting for a read, and a clear "done"** (added after the first DMG test, 2026-12-04). The user
+found that the pill just disappeared into the normal pill when reading finished, and that a message
+sent while an image was still being read reached the model first, so it answered "please share the
+image".
+- **Send is blocked** while any attachment is being read: the Send button is disabled, Enter does
+  nothing, and the typed text stays. The "Enter to send" hint is replaced by "Reading <file> — you
+  can send when it is ready." After 10 s it adds "The first image can take up to a minute while the
+  model loads." Not queued: the user sends once it's ready. A failed read removes the pill, which
+  lifts the block.
+- **Seconds counter** on the reading pill ("Reading image… 12 s"), ticking only while something is
+  being read.
+- **Ready:** on success the pill shows a check mark and "Ready" in the success colour for 4 s, then
+  the normal pill.
+- Image pills get an image icon instead of "+". The pill's tooltip says what read it: "described by
+  <model>, plus Apple Vision", "no description (<reason>); Apple Vision only", or "read with Apple
+  Vision (no description model)". `POST /chat/files` returns `described_by` and
+  `description_error` for images, taken from the first line of `read_image`'s output.
+
+**Verified.** `npm run check` (0 errors) and `npm run build`. The endpoints behind the card were
+exercised end to end against a source backend in a throwaway data folder (§22.16). The user tested
+image uploads in the v0.1.9 draft DMG (accurate local description; the first image took about a
+minute, the second much less). The card and the waiting/Ready pill changes have not been clicked
+through yet (no browser automation on the dev Mac).

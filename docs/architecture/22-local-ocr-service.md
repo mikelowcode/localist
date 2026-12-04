@@ -651,7 +651,8 @@ Ollama can't be reached to check).
 **UI.** Settings → General → Image Understanding (§7.35): one picker
 (Automatic — shows the model it picked; Off; On this Mac; Ollama Cloud), a
 warning when a cloud model is in use, and a note when no local model can read
-images. The chat pill says "Reading image…" for images (§22.5).
+images. The chat pill says "Reading image…" for images (§22.5), with a seconds counter;
+sending is blocked until the read finishes, then the pill shows "Ready" (§7.35).
 
 **Measured** on the dev Mac (M-series, Ollama local + cloud):
 

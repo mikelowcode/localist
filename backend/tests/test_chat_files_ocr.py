@@ -229,3 +229,34 @@ class TestImageDescribeModel:
         mock_resolve.assert_called_once_with(
             "http://x", preferred=["gemma4:12b-mlx", "other:7b"],
         )
+
+
+class TestImageDescriptionInfo:
+    """Image uploads report which model described them, or why none did,
+    for the chat pill's tooltip (§22.16, §7.35)."""
+
+    def _post(self, client, name, mime, result):
+        with patch.object(MCPToolDispatcher, "dispatch", _ok_dispatch(result, "read_image" if mime.startswith("image/") else "ocr_extract")):
+            resp = client.post("/chat/files", files={"file": (name, b"fake bytes", mime)})
+        assert resp.status_code == 200
+        return resp.json()
+
+    def test_described(self, client):
+        body = self._post(client, "a.jpg", "image/jpeg",
+                          "Description (by gemma4:12b-mlx):\nA zebra.\n\nText in the image: none found")
+        assert body["described_by"] == "gemma4:12b-mlx"
+        assert body["description_error"] is None
+
+    def test_description_failed(self, client):
+        body = self._post(client, "a.png", "image/png",
+                          "Description: not available (cannot reach Ollama at http://localhost:11434)\n\nText in the image:\nHi there")
+        assert body["described_by"] is None
+        assert body["description_error"] == "cannot reach Ollama at http://localhost:11434"
+
+    def test_no_description_asked(self, client):
+        body = self._post(client, "a.png", "image/png", "Text in the image:\nHi there")
+        assert body["described_by"] is None and body["description_error"] is None
+
+    def test_pdf_has_no_description_fields(self, client):
+        body = self._post(client, "a.pdf", "application/pdf", "Description (by x):\nlooks like one")
+        assert "described_by" not in body and "description_error" not in body

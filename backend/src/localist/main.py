@@ -3676,6 +3676,24 @@ async def _extract_text_via_ocr(filename: str, raw: bytes, mime_type: str) -> st
     return result.result
 
 
+def _image_description_info(summary: str) -> dict:
+    """
+    What read_image's output says about the description (§22.16), for the
+    chat pill's tooltip: {"described_by": model or None,
+    "description_error": reason or None}. Both None means no description
+    was asked for (off, or no model available). Read from the first line,
+    which format_image_analysis() always writes in one of these two forms.
+    """
+    first = summary.split("\n", 1)[0]
+    ok = re.match(r"Description \(by (.+)\):$", first)
+    if ok:
+        return {"described_by": ok.group(1), "description_error": None}
+    failed = re.match(r"Description: not available \((.*)\)$", first)
+    if failed:
+        return {"described_by": None, "description_error": failed.group(1)}
+    return {"described_by": None, "description_error": None}
+
+
 def _image_describe_model(settings: Settings) -> str:
     """
     The vision model that describes an uploaded image, or "" for Apple
@@ -3711,7 +3729,8 @@ async def attach_chat_file(file: UploadFile = File(...)):
     panel. Removed by DELETE /chat/files/{filename} (detach_chat_file), same
     as the session_files cache entry it accompanies.
 
-    Returns 200 + {filename, token_estimate, path} on success.
+    Returns 200 + {filename, token_estimate, path} on success, plus
+    {described_by, description_error} for images (_image_description_info).
     Returns 400 + {detail} on rejection (type, size, or budget).
     Returns 422 on encoding failure (binary/non-UTF-8 text file) or OCR
     failure (unsupported/unreadable image or PDF, or nothing found in an
@@ -3739,11 +3758,14 @@ async def attach_chat_file(file: UploadFile = File(...)):
     stable_path = _ocr_upload_root() / stable_name
     stable_path.write_bytes(raw)
 
-    return {
+    response = {
         "filename":       file.filename,
         "token_estimate": len(content) // 4,
         "path":           str(stable_path),
     }
+    if ext in _OCR_MIME_BY_EXTENSION and _OCR_MIME_BY_EXTENSION[ext].startswith("image/"):
+        response.update(_image_description_info(content))
+    return response
 
 
 @app.delete("/chat/files/{filename}")
