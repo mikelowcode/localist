@@ -12,6 +12,12 @@ Audited 2026-08-30 by inspecting each installed package's own metadata
 resolved dependency tree — not just the top-level `package.json` entries.
 Updated 2026-09-12: `pymupdf` replaced by `pypdfium2` (see below).
 
+This lists dependencies, which is more than the desktop app ships. Since
+2026-12-04 the packaged app's sidecar leaves out `cryptography`, `PyJWT`,
+`Pygments`, `rich`, `setuptools` and `pytest`, which are installed but never
+run (`backend/packaging/localist-sidecar.spec`, architecture §22.15). They
+stay listed here because they are still dependencies of the source install.
+
 ## Backend / `localist-mcp` (Python)
 
 All direct and transitive dependencies are permissively licensed

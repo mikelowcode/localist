@@ -154,12 +154,16 @@ just source-tree development):
 ```bash
 cd ~/Projects/lora-app-demo/backend/packaging
 source ../.venv-packaging/bin/activate
-pyinstaller -y localist-backend.spec
-pyinstaller -y localist-mcp.spec
+pyinstaller -y localist-sidecar.spec   # one program for both services (§22.15)
 deactivate
 
 cd ~/Projects/lora-app-demo/localist-ui
 npm run tauri:build
+
+cd ~/Projects/lora-app-demo
+APP=localist-ui/src-tauri/target/release/bundle/macos/Localist.app
+scripts/relink_sidecar_symlinks.sh "$APP"   # before re-signing (§22.15)
+scripts/smoke_test_sidecar.sh "$APP/Contents/Resources/localist-sidecar/localist-sidecar"
 ```
 
 Then re-sign and rebuild the DMG per §25's sibling doc

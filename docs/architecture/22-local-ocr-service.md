@@ -427,6 +427,10 @@ A bare `[ocr]` install failed every image-only PDF with `No module named 'PIL'`.
     localist-mcp is missing any OCR module or localist-backend contains one.
   - Size: localist-mcp went from 58M to 82M; localist-backend is unchanged at
     54M.
+  - **Superseded 2026-12-04 (§22.15):** both services now ship as one program,
+    `localist-sidecar.spec`. The backend-build exclusion and the "backend
+    contains an OCR module" check are gone; a smoke test now checks that the
+    backend *process* never loads the OCR libraries.
 - **Fallback.** New `ocr._vision_available()` (an `importlib.util.find_spec`
   check that doesn't import anything) and `_use_ollama_for_image_ocr()` in
   `mcp_server/main.py`. On Apple Silicon, image OCR falls back to the §22.12
@@ -447,3 +451,100 @@ sandboxed upload root, passed `ocr_extract` over MCP SSE for:
 The image-only PDF failed before the Pillow fix and passed after it. New tests:
 `TestOcrExtractVisionMissingFallback` in `tests/test_mcp_server.py`. Full
 suite: 1628 passed.
+
+### 22.15 One sidecar for both services; a smaller desktop app (2026-12-04)
+
+**Problem.** The packaged app took 189 MB on disk, and almost none of it was
+Localist's own code: about 0.67 MB (compressed) across both sidecars. The rest
+was the bundled Python runtime and libraries, with three kinds of waste:
+
+- **Two copies of everything shared.** localist-backend and localist-mcp were
+  separate PyInstaller builds, each with its own Python, pydantic_core, mcp,
+  fastapi, OpenSSL and so on: about 59 MB counted twice.
+- **Symlinks turned into copies.** Tauri's `bundle.resources` copy follows
+  symlinks. A link to a file became a full second copy, so the 6.4 MB Python
+  binary was stored three times in each sidecar and Pillow's `.dylibs` twice
+  in localist-mcp. A link to a folder was dropped, so `Python.framework` lost
+  `Versions/Current` and `Resources`.
+- **Libraries nothing runs.** PyInstaller's static analysis reached
+  `cryptography` (11.5 MB per sidecar), `pygments`, `setuptools` and pytest
+  through optional or build-only imports. `cryptography` came in only through
+  requests'/urllib3's optional pyOpenSSL path (try/except) and PyJWT, which
+  only mcp's OAuth client extension uses. `rich` is only mcp's optional log
+  handler, with a built-in fallback.
+
+**Fix**, in three steps (commits 2686e2b, 2fb927e, 1db22f9, all in v0.1.9):
+
+1. **Restore symlinks.** `scripts/relink_sidecar_symlinks.sh <app>` recreates
+   every symlink from `backend/packaging/dist/` inside the built `.app`. It
+   replaces a copy only when it's byte-identical to the link's target, and
+   stops on anything else. The release workflow runs it after `tauri build`
+   and before the ad-hoc re-sign, so the signature covers the final bundle.
+   `scripts/report_app_size.sh` prints the size breakdown and the bytes still
+   stored more than once.
+2. **Leave out unused libraries.** The spec's `UNUSED_EXCLUDES` lists
+   `cryptography`, `jwt`, `rich`, `pygments`, `setuptools`, `pkg_resources`,
+   `_distutils_hack`, `pytest` and `_pytest`. That also drops what only those
+   packages pulled in: Pillow's font module (`_imagingft`, freetype, harfbuzz),
+   which OCR never uses, and stdlib modules (`site`, `pydoc`, `curses`) that no
+   bundled module imports. Python's own `ssl` (`libcrypto.3.dylib`) is separate
+   and stays. A new workflow step, "Check excluded modules", fails the build if
+   any of them come back, checking both the bundle folder and the PYZ archive.
+3. **One sidecar program.** `localist-sidecar.spec` replaces
+   `localist-backend.spec` and `localist-mcp.spec` with one build of
+   `packaging/run_sidecar.py`, which runs either service:
+   `localist-sidecar backend` (8001) or `localist-sidecar mcp` (8003).
+   - `run_backend.py` and `run_mcp_server.py` do their work inside `main()`,
+     so each process imports only its own service.
+   - The Tauri shell bundles the one folder and starts it twice, with the
+     service as the argument (`spawn_sidecar` in `src-tauri/src/lib.rs`). Log
+     labels and files (`backend.log`, `mcp.log`, §7.30) are unchanged.
+   - Activity Monitor now shows both processes as `localist-sidecar`.
+
+**What this changes from §22.14.** The OCR libraries are now in the bundle
+both processes share. §22.14's rule that the *backend build* excludes them no
+longer applies, because there is no separate backend build. What matters is
+that the *backend process* never loads them, and it doesn't: every import of
+Vision, pypdfium2 and Pillow in `backend/src/localist/` is deferred.
+`scripts/smoke_test_sidecar.sh` now enforces this. It starts both services in
+a throwaway folder, waits for `/health` on both, and fails if `lsof` shows any
+OCR library loaded in the backend process. CI runs it on `dist/` and again
+inside the relinked `.app`. "Check OCR bundling" now checks that the single
+bundle contains the OCR modules.
+
+**Testing pitfall found along the way.** The backend's settings also read
+`.env` from the current directory (`SettingsConfigDict(env_file=".env")` in
+`main.py`). A frozen sidecar started from `backend/` therefore picks up the dev
+`backend/.env`, whose `LOCALIST_MEMORY_DB`/`LOCALIST_WIKI_DIR`/
+`LOCALIST_RAW_DIR` point at the real data, even with `LOCALIST_BACKEND_ROOT`
+set. One test chat reached the real database this way. The packaged app
+starts from `/`, so it isn't affected. The smoke-test script and
+`backend/packaging/README.md` now run frozen builds from an empty folder.
+
+**Result.** Measured with `report_app_size.sh` on fresh builds:
+
+| Step | App size |
+|---|---|
+| Before | 189 MB |
+| Symlinks restored | 154 MB |
+| Unused libraries left out | 114 MB |
+| One sidecar | 77 MB, no duplicate files |
+
+**Verification.** Done on the frozen sidecar, isolated in a scratch folder:
+
+- `ocr_extract` on a PNG and on an image-only PDF (the Pillow path).
+- `fetch_url`, `read_file`/`write_file`, `hacker_news_search` and
+  `wikipedia_search`.
+- Chat round trips, including one routed through `hacker_news_search` to the
+  mcp service.
+- The backend process loaded 0 OCR libraries. The mcp process loaded 11 after
+  an OCR call, which shows the check can see them.
+- Launching the built app started both services with the right arguments,
+  and quitting stopped both and freed the ports.
+- `codesign --verify --deep --strict` passes after the re-sign.
+- Full suite: 2443 passed.
+
+**Next (not started).** Rewriting localist-mcp in Rust would remove Pillow,
+lxml, pypdfium2 and pyobjc from the Python bundle. Apple Vision and PDFKit
+would be called directly, and both ship with macOS. The estimate is about
+40–50 MB, so whether it's worth the effort is an open decision.

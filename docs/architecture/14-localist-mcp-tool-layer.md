@@ -10,6 +10,13 @@ logging. It exposes tools over **MCP's SSE transport** (`GET /sse`,
 `POST /messages/`, both mounted from `FastMCP.sse_app()`) plus a plain
 `GET /health` returning `{"status": "ok"}`.
 
+In the packaged desktop app, localist-mcp and the backend are one frozen
+program, `localist-sidecar`, started once per service (`localist-sidecar mcp`
+here, `localist-sidecar backend` for the backend). They are still separate
+processes on separate ports, and nothing about the MCP interface changed.
+Since 2026-12-04 the shared bundle stores Python and its libraries once;
+see §22.15.
+
 This is where `file_op`, `url_fetch`, `web_search`, `generate_chart`
 (§14.8), `news_search` (§14.9), `github_search`/`github_read` (§14.11),
 `github_release` (§14.12), and `ollama_web_search`/`ollama_web_fetch`
@@ -1817,8 +1824,8 @@ honest error, not a new failure mode. A resolved result adds a `via` key to `fet
 `_format_fetch_result_text()` renders it as a `Via:` line between `Source:` and `Words:`, and
 omits the line when absent, so every other fetch's text is byte-identical. UI sources come only
 from corpus documents (`conversational_agent.py`), so `via` affects only what the model reads.
-`msn_resolve` is statically imported, so the PyInstaller `localist-mcp.spec` bundles it with no
-`hiddenimports` change.
+`msn_resolve` is statically imported, so the PyInstaller `localist-mcp.spec` (now
+`localist-sidecar.spec`, §22.15) bundles it with no `hiddenimports` change.
 
 **Test coverage.** `test_mcp_tool_dispatcher.py`: both-tier failure composition, unreachable-MCP
 skips composition, thin fallback treated as failure, `Via:` line rendered only when present;

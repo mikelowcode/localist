@@ -108,11 +108,10 @@ search rather than mixing two models' embeddings. Run Re-embed Memory again and 
 
 `./start_localist.sh` runs from source and is the recommended way to use every feature, including
 local OCR (Vision/pypdfium2, Apple Silicon only). A native `Localist.app` is also buildable — a Tauri
-shell that spawns two PyInstaller-frozen, base-only builds of the backend and localist-mcp (no
-Vision/pypdfium2 bundled, so OCR isn't available from the packaged app — Ollama-served embeddings and
-keyword-only retrieval are unaffected either way, on both source and packaged installs). See
-`backend/packaging/README.md` (build the two frozen services) then `localist-ui/src-tauri/README.md`
-(build the `.app`). No first-run config UX yet — a fresh build defaults to the unreachable `omlx`
+shell that runs one PyInstaller-frozen program, `localist-sidecar`, twice: once as the backend and
+once as localist-mcp. Local OCR is bundled, but `[chart]` (matplotlib) is not, so `generate_chart`
+isn't available from the packaged app. See `backend/packaging/README.md` (build the frozen sidecar)
+then `localist-ui/src-tauri/README.md` (build the `.app`). No first-run config UX yet — a fresh build defaults to the unreachable `omlx`
 runtime backend, same as an unconfigured source install.
 
 The packaged app writes its logs to `~/Library/Logs/Localist/` (Settings → Advanced → Logs → **Show logs**).
