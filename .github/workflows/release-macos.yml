@@ -1,10 +1,10 @@
 name: Release macOS app
 
-# Builds the two PyInstaller sidecars (localist-backend, localist-mcp) and
-# the Tauri .app/.dmg, then attaches the DMG to a GitHub Release. Runs on
-# an Apple Silicon runner to match the arm64-only sidecar builds — see
-# backend/packaging/README.md and localist-ui/src-tauri/README.md for what
-# this automates locally.
+# Builds the PyInstaller sidecar (localist-sidecar, which runs both the
+# backend and localist-mcp) and the Tauri .app/.dmg, then attaches the
+# DMG to a GitHub Release. Runs on an Apple Silicon runner to match the
+# arm64-only sidecar build — see backend/packaging/README.md and
+# localist-ui/src-tauri/README.md for what this automates locally.
 #
 # Unsigned build (no Apple Developer ID cert available) — see README.md's
 # "Native macOS app" section for the Gatekeeper workaround end users need.
@@ -36,36 +36,33 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build PyInstaller sidecars (base + [ocr])
+      - name: Build PyInstaller sidecar (base + [ocr])
         working-directory: backend
-        # [ocr] is for localist-mcp's ocr_extract (Apple Vision + pypdfium2 +
-        # Pillow); localist-backend.spec excludes those modules explicitly.
+        # One program for both services (localist-sidecar backend|mcp), so
+        # Python and its libraries ship once. [ocr] is for localist-mcp's
+        # ocr_extract (Apple Vision + pypdfium2 + Pillow); the backend
+        # process never loads it (checked by the smoke test).
         # See backend/packaging/README.md.
         run: |
           python3 -m venv .venv-packaging
           source .venv-packaging/bin/activate
           pip install -e ".[dev,packaging,ocr]"
           cd packaging
-          pyinstaller -y localist-backend.spec
-          pyinstaller -y localist-mcp.spec
+          pyinstaller -y localist-sidecar.spec
 
       - name: Check OCR bundling
         # A missing [ocr] install or a lost hiddenimport otherwise still
         # builds and starts fine, and only fails at the first image upload.
         run: |
           for m in Vision objc pypdfium2 pypdfium2_raw PIL; do
-            test -d "backend/packaging/dist/localist-mcp/_internal/$m" \
-              || { echo "::error::localist-mcp is missing OCR module $m"; exit 1; }
-          done
-          for m in Vision pypdfium2 PIL; do
-            test ! -e "backend/packaging/dist/localist-backend/_internal/$m" \
-              || { echo "::error::localist-backend unexpectedly bundles $m"; exit 1; }
+            test -d "backend/packaging/dist/localist-sidecar/_internal/$m" \
+              || { echo "::error::localist-sidecar is missing OCR module $m"; exit 1; }
           done
 
       - name: Check excluded modules
-        # The specs' UNUSED_EXCLUDES keep these out (~33 MB across both
-        # sidecars). A new dependency can quietly pull them back in, so
-        # check both the bundle folders and each sidecar's Python archive.
+        # The spec's UNUSED_EXCLUDES keeps these out (~33 MB). A new
+        # dependency can quietly pull them back in, so check both the
+        # bundle folder and the sidecar's Python archive.
         run: |
           source backend/.venv-packaging/bin/activate
           python - <<'EOF'
@@ -74,7 +71,7 @@ jobs:
           banned = {'cryptography', 'jwt', 'rich', 'pygments', 'setuptools',
                     'pkg_resources', '_distutils_hack', 'pytest', '_pytest'}
           bad = []
-          for name in ('localist-backend', 'localist-mcp'):
+          for name in ('localist-sidecar',):
               root = f'backend/packaging/dist/{name}'
               bad += [f'{name}/_internal/{d}' for d in os.listdir(f'{root}/_internal')
                       if d in banned]
@@ -86,18 +83,10 @@ jobs:
           sys.exit(1 if bad else 0)
           EOF
 
-      - name: Smoke-test sidecars
-        run: |
-          backend/packaging/dist/localist-backend/localist-backend &
-          BPID=$!
-          sleep 6
-          kill -0 $BPID
-          kill $BPID
-          backend/packaging/dist/localist-mcp/localist-mcp &
-          MPID=$!
-          sleep 6
-          kill -0 $MPID
-          kill $MPID
+      - name: Smoke-test sidecar
+        # Starts both services, waits for /health on 8001 and 8003, and
+        # checks the backend process has no OCR libraries loaded.
+        run: scripts/smoke_test_sidecar.sh backend/packaging/dist/localist-sidecar/localist-sidecar
 
       - name: Install frontend dependencies
         working-directory: localist-ui
@@ -108,24 +97,18 @@ jobs:
         run: npm run tauri:build
 
       - name: Restore sidecar symlinks
-        # Tauri's resource copy follows symlinks, so the sidecars arrive in
-        # the .app with the Python binary stored three times each and
-        # Pillow's image libraries twice (~35 MB). This puts the symlinks
-        # from backend/packaging/dist back, and must run before re-signing.
+        # Tauri's resource copy follows symlinks, so the sidecar arrives in
+        # the .app with the Python binary stored three times and Pillow's
+        # image libraries twice. This puts the symlinks from
+        # backend/packaging/dist back, and must run before re-signing.
         run: |
           APP=$(find localist-ui/src-tauri/target/release/bundle/macos -name "*.app" -maxdepth 1 | head -1)
           scripts/report_app_size.sh "$APP"
           scripts/relink_sidecar_symlinks.sh "$APP"
           scripts/report_app_size.sh "$APP"
-          # The earlier smoke test ran the sidecars from dist/; run them
-          # again from inside the .app so a broken link fails the build.
-          for s in localist-backend localist-mcp; do
-            "$APP/Contents/Resources/$s/$s" &
-            PID=$!
-            sleep 6
-            kill -0 $PID
-            kill $PID
-          done
+          # The earlier smoke test ran the sidecar from dist/; run it again
+          # from inside the .app so a broken link fails the build.
+          scripts/smoke_test_sidecar.sh "$APP/Contents/Resources/localist-sidecar/localist-sidecar"
 
       - name: Re-sign .app and rebuild DMG
         # Tauri's bundler ad-hoc-signs Localist.app before bundle.resources

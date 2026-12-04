@@ -37,8 +37,7 @@
       "debugApplicationIdSuffix": ".debug"
     },
     "resources": {
-      "../../backend/packaging/dist/localist-backend/": "localist-backend/",
-      "../../backend/packaging/dist/localist-mcp/": "localist-mcp/"
+      "../../backend/packaging/dist/localist-sidecar/": "localist-sidecar/"
     }
   }
 }

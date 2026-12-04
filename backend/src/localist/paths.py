@@ -27,7 +27,7 @@ frozen:
   not just best-effort — see wiki_agent.py's `missing = [...]` check).
   These are part of the app's own logic, never user-modified, and when
   frozen they live inside the PyInstaller bundle (sys._MEIPASS), bundled
-  via each .spec file's `datas`, not in Application Support (which starts
+  via localist-sidecar.spec's `datas`, not in Application Support (which starts
   genuinely empty for a new user — there'd be nothing there to find).
 
 Resolution order (both functions):

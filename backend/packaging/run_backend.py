@@ -9,28 +9,33 @@ single frozen process), and the real `app` object passed directly rather
 than resolved by import string, so uvicorn never needs its own import
 machinery to find `localist.main` inside the frozen bundle.
 
+Started as `localist-sidecar backend` (run_sidecar.py); everything happens
+inside main(), so importing this module loads nothing. Running this file
+directly still works too.
+
 See backend/packaging/README.md for how this gets built.
 """
 
 from __future__ import annotations
 
-import logging
 
-import uvicorn
+def main() -> None:
+    import logging
 
-from localist.log_file import install_file_logging
+    import uvicorn
 
-# Before importing the app, so an import-time failure in the frozen bundle
-# is captured too — stdout/stderr go to /dev/null here (§7.30).
-install_file_logging("backend")
+    from localist.log_file import install_file_logging
 
-try:
-    from localist.main import app
-except Exception:
-    logging.getLogger("localist-backend").exception("Backend failed to import")
-    raise
+    # Before importing the app, so an import-time failure in the frozen bundle
+    # is captured too — stdout/stderr go to /dev/null here (§7.30).
+    install_file_logging("backend")
 
-if __name__ == "__main__":
+    try:
+        from localist.main import app
+    except Exception:
+        logging.getLogger("localist-backend").exception("Backend failed to import")
+        raise
+
     uvicorn.run(
         app,
         host       = "127.0.0.1",
@@ -44,3 +49,7 @@ if __name__ == "__main__":
         log_config = None,
         access_log = False,
     )
+
+
+if __name__ == "__main__":
+    main()

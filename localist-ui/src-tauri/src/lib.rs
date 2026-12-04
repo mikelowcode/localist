@@ -1,11 +1,13 @@
-// Spawns the two frozen Localist services (localist-backend :8001,
+// Spawns the two frozen Localist services (the backend :8001 and
 // localist-mcp :8003 — see backend/packaging/) as child processes on
-// launch, kills them on quit.
+// launch, kills them on quit. Both are the same PyInstaller program,
+// localist-sidecar, started once per service (`localist-sidecar backend`,
+// `localist-sidecar mcp`) so Python and its libraries ship once.
 //
 // Not Tauri's sidecar/externalBin mechanism: that's single-binary only
 // (confirmed against Tauri's docs), and each PyInstaller build here is
 // onedir — an executable plus a large _internal/ dependency folder it
-// needs alongside it. Instead, each onedir folder is bundled whole via
+// needs alongside it. Instead, the onedir folder is bundled whole via
 // `bundle.resources` (tauri.conf.json), resolved to a real filesystem
 // path at runtime, and spawned with plain std::process::Command. Nothing
 // here is invoked from JavaScript — spawning is app-lifecycle-driven, not
@@ -40,13 +42,16 @@ struct Sidecars {
     mcp: Option<Child>,
 }
 
+// The one sidecar executable, inside its onedir folder (bundle.resources).
+const SIDECAR_EXE: &str = "localist-sidecar/localist-sidecar";
+
 fn spawn_sidecar(
     app: &tauri::AppHandle,
-    resource_relative: &str,
+    service: &str,
     label: &str,
     log_dir: Option<&Path>,
 ) -> Option<Child> {
-    let path = match app.path().resolve(resource_relative, BaseDirectory::Resource) {
+    let path = match app.path().resolve(SIDECAR_EXE, BaseDirectory::Resource) {
         Ok(p) => p,
         Err(e) => {
             log::warn!("{label}: could not resolve bundled resource path: {e}");
@@ -68,6 +73,7 @@ fn spawn_sidecar(
     // file (see log_dir above) rather than through these fds.
     let mut command = Command::new(&path);
     command
+        .arg(service)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -122,13 +128,13 @@ pub fn run() {
 
             let backend = spawn_sidecar(
                 app.handle(),
-                "localist-backend/localist-backend",
+                "backend",
                 "localist-backend",
                 logs.as_deref(),
             );
             let mcp = spawn_sidecar(
                 app.handle(),
-                "localist-mcp/localist-mcp",
+                "mcp",
                 "localist-mcp",
                 logs.as_deref(),
             );

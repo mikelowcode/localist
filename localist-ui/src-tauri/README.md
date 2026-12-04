@@ -1,9 +1,11 @@
 # Tauri shell (Phase C of native `.app` packaging)
 
 Wraps the Phase A static frontend build in a native macOS shell, and
-spawns both Phase B PyInstaller bundles (`backend/packaging/dist/
-localist-backend/`, `.../localist-mcp/`) as child processes on launch —
-killing them on quit.
+spawns the Phase B PyInstaller bundle (`backend/packaging/dist/
+localist-sidecar/`) twice on launch — `localist-sidecar backend` and
+`localist-sidecar mcp`, one child process per service — killing both on
+quit. (Until 2026-12-04 these were two separate bundles,
+`localist-backend/` and `localist-mcp/`, each with its own copy of Python.)
 
 ## Prerequisite: build the sidecars first
 
@@ -14,8 +16,7 @@ already exist:
 ```bash
 cd backend/packaging
 source ../.venv-packaging/bin/activate   # see backend/packaging/README.md
-pyinstaller localist-backend.spec
-pyinstaller localist-mcp.spec
+pyinstaller localist-sidecar.spec
 ```
 
 ## Why not Tauri's sidecar/`externalBin` mechanism
@@ -23,7 +24,7 @@ pyinstaller localist-mcp.spec
 Checked against Tauri's own docs before building this: `externalBin` is
 single-binary only. Our PyInstaller builds are onedir (an executable plus
 a large `_internal/` dependency folder it needs alongside it) — that
-doesn't fit. Instead, each onedir folder is bundled whole via the more
+doesn't fit. Instead, the onedir folder is bundled whole via the more
 general `bundle.resources` (which does support directory-structure-
 preserving folder bundling), resolved to a real path at runtime via
 `app.path().resolve(..., BaseDirectory::Resource)`, and spawned with
@@ -42,6 +43,9 @@ npx tauri build --debug   # debug — same bundling, unoptimized, faster
 ```
 
 Output: `src-tauri/target/{release,debug}/bundle/macos/Localist.app`.
+Before using or shipping it, restore the sidecar symlinks Tauri's resource
+copy loses and re-sign — see "Bundling into Localist.app" in
+`backend/packaging/README.md`.
 
 ## A real bug this caught: `RunEvent::ExitRequested` doesn't fire here
 
