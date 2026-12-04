@@ -92,9 +92,15 @@ jobs:
         working-directory: localist-ui
         run: npm ci
 
-      - name: Build Tauri app (.app + .dmg)
+      - name: Build Tauri app (.app)
         working-directory: localist-ui
-        run: npm run tauri:build
+        # .app only: the DMG is made once, after relinking and re-signing,
+        # by "Re-sign .app and rebuild DMG" below, which retries hdiutil.
+        # Tauri's own DMG step (bundle_dmg.sh) has no retry, so a transient
+        # hdiutil failure there failed the whole build (v0.1.9, 2026-12-04:
+        # "error running bundle_dmg.sh", with the .app already built), and
+        # its DMG was deleted and rebuilt anyway.
+        run: npm run tauri:build -- --bundles app
 
       - name: Restore sidecar symlinks
         # Tauri's resource copy follows symlinks, so the sidecar arrives in
@@ -119,12 +125,17 @@ jobs:
         # macOS's "is damaged and can't be opened" error on a real
         # quarantined download — not the normal, xattr-cr-fixable
         # "unidentified developer" Gatekeeper gate. Re-signing ad-hoc
-        # after resources are in place, then rebuilding the DMG from the
+        # after resources are in place, then building the DMG from the
         # corrected .app, fixes this (verified: codesign --verify passes,
         # and the fix survives a simulated quarantined copy).
         run: |
           APP=$(find localist-ui/src-tauri/target/release/bundle/macos -name "*.app" -maxdepth 1 | head -1)
-          DMG=$(find localist-ui/src-tauri/target/release/bundle/dmg -name "*.dmg" -maxdepth 1 | head -1)
+          # Same name and folder Tauri's DMG bundler used, so download links
+          # and the steps below are unchanged.
+          VERSION=$(python3 -c "import json; print(json.load(open('localist-ui/src-tauri/tauri.conf.json'))['version'])")
+          DMG_DIR=localist-ui/src-tauri/target/release/bundle/dmg
+          DMG="$DMG_DIR/Localist_${VERSION}_aarch64.dmg"
+          mkdir -p "$DMG_DIR"
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep --strict --verbose=4 "$APP"
           rm -f "$DMG"
