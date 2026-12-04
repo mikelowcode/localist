@@ -153,6 +153,7 @@ from ..paths import get_backend_root
 from dotenv import dotenv_values, load_dotenv
 load_dotenv(get_backend_root() / ".env")
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -305,20 +306,78 @@ def ocr_extract(path: str, mime_type: str, max_pdf_pages: int | None = None) -> 
 
 
 @mcp.tool()
-def read_image(path: str, mime_type: str) -> str:
-    """Analyze an uploaded image (incl. HEIC) entirely locally and return a plain-text summary: what it shows (Apple Vision labels), QR/barcode contents, a face count, and its text. Apple Silicon: Vision framework. Other platforms (or no Vision bindings): text only, via a configured Ollama vision model (LOCALIST_OLLAMA_VISION_MODEL). Images with no text are fine; an image where nothing at all is found is an error. path is resolved relative to upload_root and sandboxed."""
+async def read_image(path: str, mime_type: str, describe_model: str = "", ollama_url: str = "") -> str:
+    """Read an uploaded image (incl. HEIC) and return a plain-text summary for a chat model: a short description by an Ollama vision model (when describe_model is given), what it shows (Apple Vision labels), QR/barcode contents, a face count, and its text. If the description fails, the Apple Vision results are still returned with a note. Images with no text are fine; an image where nothing at all is found is an error. path is resolved relative to upload_root and sandboxed."""
+    # Async + worker thread: a local model can take a minute or two to
+    # describe an image, and FastMCP runs plain (sync) tools on its event
+    # loop, which would stall every other tool call meanwhile.
+    return await asyncio.to_thread(_read_image, path, mime_type, describe_model, ollama_url)
+
+
+def _read_image(path: str, mime_type: str, describe_model: str, ollama_url: str) -> str:
     if not mime_type.startswith("image/"):
         raise ValueError(f"ERROR: unsupported mime_type '{mime_type}' for read_image — use ocr_extract for PDFs")
-    if _use_ollama_for_image_ocr():
-        text = _ocr_ollama.OllamaVisionOCRProvider().extract_text(path, mime_type, None)
-        return _ocr.format_image_analysis(_ocr.ImageAnalysis(text=text))
-    analysis = _ocr.analyze_image(path, mime_type)
-    if analysis.is_empty():
+    resolved = _ocr._sandbox_resolve(path)
+    if not resolved.exists():
+        raise ValueError(f"ERROR: file not found — {resolved}")
+
+    analysis: _ocr.ImageAnalysis | None = None
+    analysis_error = ""
+    try:
+        analysis = _analyze_for_read_image(path, mime_type, bool(describe_model))
+    except ValueError as exc:
+        if not describe_model:
+            raise
+        analysis_error = str(exc).removeprefix("ERROR: ")
+
+    description = ""
+    description_error = ""
+    if describe_model:
+        try:
+            description = _ocr_ollama.describe_image(path, describe_model, ollama_url)
+        except ValueError as exc:
+            description_error = str(exc).removeprefix("ERROR: ")
+            logger.warning("read_image: description by %s failed: %s", describe_model, description_error)
+
+    if not description and (analysis is None or analysis.is_empty()):
+        reasons = [r for r in (
+            f"the description failed ({description_error})" if description_error else "",
+            f"Apple Vision analysis failed ({analysis_error})" if analysis_error else "",
+        ) if r]
         raise ValueError(
-            f"ERROR: nothing recognisable found in '{Path(path).name}' — "
-            "no text, labels, codes or faces."
+            f"ERROR: nothing recognisable found in '{resolved.name}' — "
+            + ("; ".join(reasons) if reasons else "no text, labels, codes or faces.")
         )
-    return _ocr.format_image_analysis(analysis)
+
+    return _ocr.format_image_analysis(
+        analysis,
+        description       = description,
+        description_model = describe_model,
+        description_error = description_error,
+        analysis_error    = analysis_error,
+    )
+
+
+def _analyze_for_read_image(path: str, mime_type: str, describing: bool) -> _ocr.ImageAnalysis:
+    """
+    The on-device half of read_image. Apple Silicon with Vision: the full
+    analysis. Otherwise text only, via the Ollama transcription route when
+    LOCALIST_OLLAMA_VISION_MODEL is set — a textless image is then just an
+    empty result, not an error. With neither, an empty result if a model
+    description is coming anyway, else the same actionable error
+    ocr_extract gives.
+    """
+    if not _use_ollama_for_image_ocr() and (_ocr._vision_available() or not describing):
+        return _ocr.analyze_image(path, mime_type)
+    if os.environ.get("LOCALIST_OLLAMA_VISION_MODEL") or not describing:
+        try:
+            text = _ocr_ollama.OllamaVisionOCRProvider().extract_text(path, mime_type, None)
+        except ValueError as exc:
+            if "no readable text detected" not in str(exc):
+                raise
+            text = ""
+        return _ocr.ImageAnalysis(text=text)
+    return _ocr.ImageAnalysis()
 
 
 def _use_ollama_for_image_ocr() -> bool:

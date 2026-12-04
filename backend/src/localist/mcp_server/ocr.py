@@ -411,13 +411,32 @@ def _symbology_name(symbology: str) -> str:
     return symbology.removeprefix("VNBarcodeSymbology") or symbology
 
 
-def format_image_analysis(analysis: ImageAnalysis) -> str:
+def format_image_analysis(
+    analysis:          ImageAnalysis | None,
+    *,
+    description:       str = "",
+    description_model: str = "",
+    description_error: str = "",
+    analysis_error:    str = "",
+) -> str:
     """
-    Render an ImageAnalysis as the plain-text block a chat model reads in
-    its session files. Sections with nothing in them are left out, except
-    the text section, which says so — "no text" is itself useful to the model.
+    Render read_image's results as the plain-text block a chat model reads
+    in its session files: the model's description first (or why there is
+    none), then Apple Vision's findings. Sections with nothing in them are
+    left out, except the text section, which says so — "no text" is itself
+    useful to the model. analysis is None when Apple Vision failed.
     """
     parts: list[str] = []
+    if description:
+        parts.append(f"Description (by {description_model}):\n{description}")
+    elif description_error:
+        parts.append(f"Description: not available ({description_error})")
+
+    if analysis is None:
+        if analysis_error:
+            parts.append(f"Apple Vision analysis: not available ({analysis_error})")
+        return "\n\n".join(parts)
+
     if analysis.labels:
         labels = ", ".join(f"{name} ({round(conf * 100)}%)" for name, conf in analysis.labels)
         parts.append(f"What the image shows (Apple Vision labels): {labels}")
@@ -432,7 +451,6 @@ def format_image_analysis(analysis: ImageAnalysis) -> str:
     else:
         parts.append("Text in the image: none found")
     return "\n\n".join(parts)
-
 
 class VisionOCRProvider:
     """Apple Vision/pypdfium2 implementation of OCRProvider (see ocr_provider.py)."""

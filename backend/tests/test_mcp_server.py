@@ -2274,3 +2274,94 @@ class TestReadImageTool:
             )
         assert is_error is False
         assert text == "Text in the image:\nText read by Ollama"
+
+
+class TestReadImageDescription:
+    """read_image with describe_model: the description leads, a failed
+    description becomes a note, and Apple Vision failing is survivable when
+    a description came back."""
+
+    def _call(self, tmp_path: Path, *, vision=None, describe=None, apple=True, vision_available=True,
+              args=None):
+        ocr.set_upload_root(tmp_path)
+        _write_image(tmp_path)
+        with patch.object(ocr, "_is_apple_silicon", return_value=apple), \
+             patch.object(ocr, "_vision_available", return_value=vision_available), \
+             patch.object(ocr, "_vision_handler", return_value=vision or _fake_vision()), \
+             patch.object(ocr_ollama, "describe_image", **(describe or {})) as mock_describe:
+            out = asyncio.run(_call_tool("read_image", {
+                "path": "photo.png", "mime_type": "image/png",
+                "describe_model": "gemma4:12b-mlx", **(args or {}),
+            }))
+        return out, mock_describe
+
+    def test_description_comes_first(self, tmp_path: Path):
+        (text, is_error), mock_describe = self._call(
+            tmp_path, vision=_fake_vision(labels=[("zebra", 0.98)]),
+            describe={"return_value": "A zebra in a field."},
+            args={"ollama_url": "http://localhost:12345"},
+        )
+        assert is_error is False
+        assert text.startswith("Description (by gemma4:12b-mlx):\nA zebra in a field.\n\n")
+        assert "zebra (98%)" in text
+        mock_describe.assert_called_once_with("photo.png", "gemma4:12b-mlx", "http://localhost:12345")
+
+    def test_description_alone_is_enough(self, tmp_path: Path):
+        (text, is_error), _ = self._call(tmp_path, describe={"return_value": "A blank wall."})
+        assert is_error is False
+        assert "A blank wall." in text
+        assert "Text in the image: none found" in text
+
+    def test_failed_description_becomes_a_note(self, tmp_path: Path):
+        (text, is_error), _ = self._call(
+            tmp_path, vision=_fake_vision(text=["Hello world"]),
+            describe={"side_effect": ValueError("cannot reach Ollama at http://localhost:11434")},
+        )
+        assert is_error is False
+        assert text.startswith("Description: not available (cannot reach Ollama at http://localhost:11434)")
+        assert "Hello world" in text
+
+    def test_both_empty_is_an_error_naming_the_reason(self, tmp_path: Path):
+        (text, is_error), _ = self._call(
+            tmp_path, describe={"side_effect": ValueError("m did not answer within 120s")},
+        )
+        assert is_error is True
+        assert "nothing recognisable found in 'photo.png'" in text
+        assert "the description failed (m did not answer within 120s)" in text
+
+    def test_vision_failure_survives_with_a_description(self, tmp_path: Path):
+        failing = _fake_vision(failing={"text", "classify", "barcode", "face"})
+        (text, is_error), _ = self._call(tmp_path, vision=failing, describe={"return_value": "A cat."})
+        assert is_error is False
+        assert "A cat." in text
+        assert "Apple Vision analysis: not available (Vision image analysis failed" in text
+
+    def test_without_vision_bindings_description_only(self, tmp_path: Path, monkeypatch):
+        monkeypatch.delenv("LOCALIST_OLLAMA_VISION_MODEL", raising=False)
+        (text, is_error), _ = self._call(
+            tmp_path, vision_available=False, describe={"return_value": "A dog."},
+        )
+        assert is_error is False
+        assert text == "Description (by gemma4:12b-mlx):\nA dog.\n\nText in the image: none found"
+
+    def test_off_apple_silicon_textless_image_with_transcriber(self, tmp_path: Path, monkeypatch):
+        monkeypatch.setenv("LOCALIST_OLLAMA_VISION_MODEL", "llava")
+        ocr.set_upload_root(tmp_path)
+        _write_image(tmp_path)
+        with patch.object(ocr, "_is_apple_silicon", return_value=False), \
+             patch.object(ocr_ollama.OllamaVisionOCRProvider, "extract_text",
+                          side_effect=ValueError("ERROR: no readable text detected in 'photo.png'")), \
+             patch.object(ocr_ollama, "describe_image", return_value="A sunset."):
+            text, is_error = asyncio.run(_call_tool("read_image", {
+                "path": "photo.png", "mime_type": "image/png", "describe_model": "llava",
+            }))
+        assert is_error is False
+        assert "A sunset." in text
+
+    def test_missing_file_is_an_error_even_with_a_model(self, tmp_path: Path):
+        ocr.set_upload_root(tmp_path)
+        text, is_error = asyncio.run(_call_tool("read_image", {
+            "path": "ghost.png", "mime_type": "image/png", "describe_model": "m",
+        }))
+        assert is_error is True
+        assert "file not found" in text

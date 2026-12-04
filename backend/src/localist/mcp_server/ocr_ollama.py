@@ -34,6 +34,13 @@ modules — this codebase's established convention (see ocr.py's own
 docstring). get_upload_root()/set_upload_root() are the one piece of
 shared, non-duplicated infrastructure — both OCR providers must resolve
 against the same upload_root.
+
+describe_image() (§22.16) is the one deliberate exception to the
+"transcription only" boundary above: read_image asks a vision model for a
+short factual description of an uploaded image, labelled as such in its
+output so it is never mistaken for extracted text. The model and Ollama URL
+are passed in by the caller (the backend resolves them from its settings),
+not read from this process's environment.
 """
 
 from __future__ import annotations
@@ -64,6 +71,27 @@ _TRANSCRIBE_PROMPT: str = (
 # Below this many extracted characters, treat the result as a failed
 # extraction — same threshold and rationale as ocr.py's _MIN_EXTRACTED_CHARS.
 _MIN_EXTRACTED_CHARS: int = 3
+
+# ── describe_image ───────────────────────────────────────────────────────────
+
+_DESCRIBE_PROMPT: str = (
+    "Describe this image for someone who cannot see it, in a short paragraph: "
+    "what it shows, the setting, notable details, and any visible text. "
+    "Be factual; do not guess at things you cannot see."
+)
+
+# A local model may have to load first (gemma4:12b-mlx: ~8 s warm-ish, much
+# longer from a cold disk), so allow more than the transcription route.
+_DESCRIBE_TIMEOUT: float = 120.0
+
+# Unload the model a minute after the description — an image upload is a
+# one-off, so a big vision model shouldn't sit in RAM afterwards.
+_DESCRIBE_KEEP_ALIVE: str = "1m"
+
+# Longest side sent to the model. Vision models downscale internally anyway
+# (Gemma 4 works at well under this); sending a 12-megapixel photo only
+# costs upload time and memory.
+_MAX_IMAGE_SIDE: int = 1024
 
 
 def _sandbox_resolve(rel_path: str) -> Path:
@@ -174,3 +202,115 @@ class OllamaVisionOCRProvider:
             )
 
         return text
+
+
+def describe_image(path: str, model: str, ollama_url: str = "") -> str:
+    """
+    Ask an Ollama vision model for a short description of an uploaded image
+    (sandboxed under upload_root). Returns the description text.
+
+    The image is converted to JPEG (PNG stays PNG, to keep transparency and
+    sharp screenshot text) with its longest side at most _MAX_IMAGE_SIDE —
+    Ollama can't read HEIC, and a full-size photo is wasted upload. Thinking
+    is off (a description doesn't need it and it multiplies latency) and the
+    model is unloaded a minute later.
+
+    Raises ValueError on any failure; read_image turns that into a note and
+    keeps the Apple Vision results.
+    """
+    if not model:
+        raise ValueError("ERROR: no image description model was given")
+    resolved = _sandbox_resolve(path)
+    if not resolved.exists():
+        raise ValueError(f"ERROR: file not found — {resolved}")
+
+    image = _prepare_image(resolved)
+    base_url = (ollama_url or os.environ.get("LOCALIST_OLLAMA_URL", _DEFAULT_BASE_URL)).rstrip("/")
+    endpoint = base_url + _CHAT_PATH
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role":    "user",
+                "content": _DESCRIBE_PROMPT,
+                "images":  [base64.b64encode(image).decode("ascii")],
+            },
+        ],
+        "stream":     False,
+        "think":      False,
+        "keep_alive": _DESCRIBE_KEEP_ALIVE,
+    }
+
+    try:
+        response = requests.post(
+            endpoint,
+            headers = {"Content-Type": "application/json"},
+            data    = json.dumps(payload),
+            timeout = _DESCRIBE_TIMEOUT,
+        )
+    except requests.ConnectionError as exc:
+        raise ValueError(f"cannot reach Ollama at {base_url}") from exc
+    except requests.Timeout:
+        raise ValueError(f"{model} did not answer within {_DESCRIBE_TIMEOUT:.0f}s")
+
+    if response.status_code != 200:
+        try:
+            detail = response.json().get("error", "")
+        except ValueError:
+            detail = ""
+        raise ValueError(
+            f"Ollama returned HTTP {response.status_code} for {model}"
+            + (f": {detail[:200]}" if detail else "")
+        )
+
+    try:
+        text = response.json()["message"]["content"].strip()
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"unexpected response from Ollama for {model}") from exc
+    if len(text) < _MIN_EXTRACTED_CHARS:
+        raise ValueError(f"{model} returned an empty description")
+    return text
+
+
+def _prepare_image(resolved: Path) -> bytes:
+    """
+    Decode any image macOS can read (incl. HEIC/WEBP) and re-encode it as
+    JPEG — or PNG for a PNG source — with the longest side capped at
+    _MAX_IMAGE_SIDE and EXIF orientation applied, via ImageIO (pyobjc
+    Quartz, already bundled with Vision). Without Quartz (not macOS, or no
+    [ocr] extra) the file is sent as-is if Ollama can read it.
+    """
+    data = resolved.read_bytes()
+    is_png = data[:8] == b"\x89PNG\r\n\x1a\n"
+    try:
+        import Quartz
+        from Foundation import NSData, NSMutableData
+    except ImportError:
+        if is_png or data[:3] == b"\xff\xd8\xff":
+            return data
+        raise ValueError(
+            f"'{resolved.name}' needs converting to JPEG or PNG for the "
+            "description model, which needs macOS"
+        )
+
+    source = Quartz.CGImageSourceCreateWithData(NSData.dataWithBytes_length_(data, len(data)), None)
+    if source is None or Quartz.CGImageSourceGetCount(source) < 1:
+        raise ValueError(f"'{resolved.name}' could not be decoded as an image")
+    image = Quartz.CGImageSourceCreateThumbnailAtIndex(source, 0, {
+        Quartz.kCGImageSourceCreateThumbnailFromImageAlways: True,
+        Quartz.kCGImageSourceCreateThumbnailWithTransform:   True,
+        Quartz.kCGImageSourceThumbnailMaxPixelSize:          _MAX_IMAGE_SIDE,
+    })
+    if image is None:
+        raise ValueError(f"'{resolved.name}' could not be decoded as an image")
+
+    out = NSMutableData.data()
+    dest = Quartz.CGImageDestinationCreateWithData(
+        out, "public.png" if is_png else "public.jpeg", 1, None
+    )
+    Quartz.CGImageDestinationAddImage(
+        dest, image, None if is_png else {Quartz.kCGImageDestinationLossyCompressionQuality: 0.85}
+    )
+    if not Quartz.CGImageDestinationFinalize(dest):
+        raise ValueError(f"'{resolved.name}' could not be re-encoded for the description model")
+    return bytes(out)
