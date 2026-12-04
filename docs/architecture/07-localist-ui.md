@@ -1721,5 +1721,6 @@ image".
 **Verified.** `npm run check` (0 errors) and `npm run build`. The endpoints behind the card were
 exercised end to end against a source backend in a throwaway data folder (§22.16). The user tested
 image uploads in the v0.1.9 draft DMG (accurate local description; the first image took about a
-minute, the second much less). The card and the waiting/Ready pill changes have not been clicked
-through yet (no browser automation on the dev Mac).
+minute, the second much less) and confirmed the Image Understanding card looks correct. The
+waiting/Ready pill changes (9eaac40) have not been clicked through yet (no browser automation on the
+dev Mac).
