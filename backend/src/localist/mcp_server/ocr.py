@@ -42,6 +42,7 @@ import importlib.util
 import io
 import os
 import platform
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..paths import get_backend_root
@@ -59,6 +60,13 @@ _MIN_CHARS_PER_TEXT_LAYER_PAGE: int = 20
 _MIN_EXTRACTED_CHARS: int = 3
 
 _DEFAULT_MAX_PDF_PAGES: int = 20
+
+# read_image (analyze_image) — Apple Vision's image classifier returns
+# hundreds of labels per image, most near zero; keep only confident ones.
+# Its taxonomy is hierarchical, so a zebra photo yields "animal", "mammal",
+# "ungulates" and "zebra" together — 8 leaves room for that plus scene labels.
+_LABEL_MIN_CONFIDENCE: float = 0.5
+_MAX_LABELS: int = 8
 
 # Extensions routed through ocr_extract instead of a plain UTF-8-decode/text
 # path — shared by main.py's /chat/files and /files/upload routing and by
@@ -190,16 +198,8 @@ def extract_text(path: str, mime_type: str, max_pdf_pages: int | None = None) ->
     return text
 
 
-def _ocr_image_bytes(data: bytes) -> str:
-    """
-    Run Apple Vision's VNRecognizeTextRequest against raw image bytes.
-
-    VNImageRequestHandler(imageData:) decodes via ImageIO internally, which
-    already handles HEIC/HEIF (same codec Photos/Preview use) alongside
-    PNG/JPEG/WEBP system-wide on macOS — no format-specific branching
-    needed here, HEIC support falls out of using this initializer rather
-    than assuming a specific pixel format.
-    """
+def _vision_handler(data: bytes):
+    """Import Vision and build a VNImageRequestHandler for raw image bytes."""
     try:
         import Vision
         from Foundation import NSData
@@ -212,7 +212,20 @@ def _ocr_image_bytes(data: bytes) -> str:
         ) from exc
 
     ns_data = NSData.dataWithBytes_length_(data, len(data))
-    handler = Vision.VNImageRequestHandler.alloc().initWithData_options_(ns_data, None)
+    return Vision, Vision.VNImageRequestHandler.alloc().initWithData_options_(ns_data, None)
+
+
+def _ocr_image_bytes(data: bytes) -> str:
+    """
+    Run Apple Vision's VNRecognizeTextRequest against raw image bytes.
+
+    VNImageRequestHandler(imageData:) decodes via ImageIO internally, which
+    already handles HEIC/HEIF (same codec Photos/Preview use) alongside
+    PNG/JPEG/WEBP system-wide on macOS — no format-specific branching
+    needed here, HEIC support falls out of using this initializer rather
+    than assuming a specific pixel format.
+    """
+    Vision, handler = _vision_handler(data)
 
     results: list[str] = []
     errors: list[object] = []
@@ -284,6 +297,141 @@ def _extract_pdf(resolved: Path, max_pdf_pages: int) -> str:
         return "\n\n".join(ocr_parts)
     finally:
         doc.close()
+
+
+# ── read_image: whole-image analysis (§22.16) ────────────────────────────────
+
+@dataclass
+class ImageAnalysis:
+    """What Apple Vision found in one image. Every field may be empty."""
+
+    text:   str = ""
+    labels: list[tuple[str, float]] = field(default_factory=list)  # (label, confidence)
+    codes:  list[tuple[str, str]] = field(default_factory=list)    # (symbology, payload)
+    faces:  int = 0
+
+    def is_empty(self) -> bool:
+        return (
+            len(self.text.strip()) < _MIN_EXTRACTED_CHARS
+            and not self.labels and not self.codes and not self.faces
+        )
+
+
+def analyze_image(path: str, mime_type: str) -> ImageAnalysis:
+    """
+    Analyze an uploaded image, sandboxed under upload_root: its text (as
+    extract_text), what it shows (classifier labels), QR/barcode contents and
+    how many faces it has. Unlike extract_text, an image with no text is not
+    an error — only an image where nothing at all was found is left to the
+    caller to reject (ImageAnalysis.is_empty), since a model description
+    (read_image, Phase B) can still cover it.
+
+    Raises ValueError on: unsupported platform, a non-image mime_type, a
+    missing file, missing Vision bindings, or every Vision request failing.
+    """
+    if not _is_apple_silicon():
+        raise ValueError(
+            "ERROR: image analysis requires macOS on Apple Silicon (Vision "
+            f"framework) — this platform is {platform.system()}/{platform.machine()}."
+        )
+    if not mime_type.startswith(_IMAGE_MIME_PREFIX):
+        raise ValueError(f"ERROR: unsupported mime_type '{mime_type}' for image analysis")
+
+    resolved = _sandbox_resolve(path)
+    if not resolved.exists():
+        raise ValueError(f"ERROR: file not found — {resolved}")
+    return _analyze_image_bytes(resolved.read_bytes())
+
+
+def _analyze_image_bytes(data: bytes) -> ImageAnalysis:
+    """
+    Run four Vision requests against one image: text, classification,
+    barcodes and face rectangles. Each runs on its own performRequests call
+    (the handler decodes the image once and reuses it), so one failing
+    request — e.g. the classifier on a Mac still doing its one-time model
+    setup — doesn't lose the others' results. Raises only if all four fail.
+
+    The first classification on a Mac can take about a minute while macOS
+    prepares the model; later calls take well under a second.
+    """
+    Vision, handler = _vision_handler(data)
+
+    text_req = Vision.VNRecognizeTextRequest.alloc().init()
+    text_req.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)
+    text_req.setUsesLanguageCorrection_(True)
+    classify_req = Vision.VNClassifyImageRequest.alloc().init()
+    barcode_req = Vision.VNDetectBarcodesRequest.alloc().init()
+    face_req = Vision.VNDetectFaceRectanglesRequest.alloc().init()
+
+    errors: list[str] = []
+
+    def _run(request) -> list:
+        ok, err = handler.performRequests_error_([request], None)
+        if not ok:
+            errors.append(str(err))
+            return []
+        return list(request.results() or [])
+
+    analysis = ImageAnalysis()
+
+    lines = []
+    for obs in _run(text_req):
+        candidates = obs.topCandidates_(1)
+        if candidates:
+            lines.append(str(candidates[0].string()))
+    analysis.text = "\n".join(lines)
+
+    confident = [
+        (str(obs.identifier()).replace("_", " "), float(obs.confidence()))
+        for obs in _run(classify_req)
+        if float(obs.confidence()) >= _LABEL_MIN_CONFIDENCE
+    ]
+    confident.sort(key=lambda lc: lc[1], reverse=True)
+    analysis.labels = confident[:_MAX_LABELS]
+
+    seen: set[tuple[str, str]] = set()
+    for obs in _run(barcode_req):
+        payload = obs.payloadStringValue()
+        if not payload:
+            continue
+        code = (_symbology_name(str(obs.symbology())), str(payload))
+        if code not in seen:
+            seen.add(code)
+            analysis.codes.append(code)
+
+    analysis.faces = len(_run(face_req))
+
+    if len(errors) == 4:
+        raise ValueError(f"ERROR: Vision image analysis failed — {errors[0]}")
+    return analysis
+
+
+def _symbology_name(symbology: str) -> str:
+    """'VNBarcodeSymbologyQR' -> 'QR'; 'VNBarcodeSymbologyEAN13' -> 'EAN13'."""
+    return symbology.removeprefix("VNBarcodeSymbology") or symbology
+
+
+def format_image_analysis(analysis: ImageAnalysis) -> str:
+    """
+    Render an ImageAnalysis as the plain-text block a chat model reads in
+    its session files. Sections with nothing in them are left out, except
+    the text section, which says so — "no text" is itself useful to the model.
+    """
+    parts: list[str] = []
+    if analysis.labels:
+        labels = ", ".join(f"{name} ({round(conf * 100)}%)" for name, conf in analysis.labels)
+        parts.append(f"What the image shows (Apple Vision labels): {labels}")
+    if analysis.codes:
+        codes = "\n".join(f"- {sym}: {payload}" for sym, payload in analysis.codes)
+        parts.append(f"QR codes and barcodes:\n{codes}")
+    if analysis.faces:
+        parts.append(f"Faces detected: {analysis.faces}")
+    text = analysis.text.strip()
+    if len(text) >= _MIN_EXTRACTED_CHARS:
+        parts.append(f"Text in the image:\n{text}")
+    else:
+        parts.append("Text in the image: none found")
+    return "\n\n".join(parts)
 
 
 class VisionOCRProvider:

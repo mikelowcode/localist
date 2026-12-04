@@ -32,7 +32,9 @@ uploaded images — including HEIC — and PDFs via Apple's Vision framework
 and pypdfium2, entirely independent of whichever chat inference backend is
 active; never planner-routed, called directly by backend/main.py's
 POST /chat/files at upload time — see mcp_server/ocr.py and
-docs/architecture/22-local-ocr-service.md) — over SSE transport, using
+docs/architecture/22-local-ocr-service.md), and read_image (whole-image
+analysis for chat uploads: Apple Vision labels, QR/barcodes, a face count
+and the image's text; also never planner-routed — §22.16) — over SSE transport, using
 the official `mcp` Python SDK's FastMCP. See backend/mcp_tool_dispatcher.py
 for the dispatch seam.
 
@@ -302,6 +304,23 @@ def ocr_extract(path: str, mime_type: str, max_pdf_pages: int | None = None) -> 
     return _ocr.extract_text(path, mime_type, max_pdf_pages)  # incl. PDFs off Apple Silicon: unchanged rejection
 
 
+@mcp.tool()
+def read_image(path: str, mime_type: str) -> str:
+    """Analyze an uploaded image (incl. HEIC) entirely locally and return a plain-text summary: what it shows (Apple Vision labels), QR/barcode contents, a face count, and its text. Apple Silicon: Vision framework. Other platforms (or no Vision bindings): text only, via a configured Ollama vision model (LOCALIST_OLLAMA_VISION_MODEL). Images with no text are fine; an image where nothing at all is found is an error. path is resolved relative to upload_root and sandboxed."""
+    if not mime_type.startswith("image/"):
+        raise ValueError(f"ERROR: unsupported mime_type '{mime_type}' for read_image — use ocr_extract for PDFs")
+    if _use_ollama_for_image_ocr():
+        text = _ocr_ollama.OllamaVisionOCRProvider().extract_text(path, mime_type, None)
+        return _ocr.format_image_analysis(_ocr.ImageAnalysis(text=text))
+    analysis = _ocr.analyze_image(path, mime_type)
+    if analysis.is_empty():
+        raise ValueError(
+            f"ERROR: nothing recognisable found in '{Path(path).name}' — "
+            "no text, labels, codes or faces."
+        )
+    return _ocr.format_image_analysis(analysis)
+
+
 def _use_ollama_for_image_ocr() -> bool:
     """
     Image OCR provider selection (§22.12, §22.14). Off Apple Silicon: always
@@ -330,7 +349,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title       = "Localist MCP Server",
-    description = "MCP tool server for Localist — file_op tools (read_file/write_file/append_file), fetch_url, web_search, news_search, generate_chart, github_search/github_read/github_release, hacker_news_search, ollama_web_search, ollama_web_fetch, and ocr_extract.",
+    description = "MCP tool server for Localist — file_op tools (read_file/write_file/append_file), fetch_url, web_search, news_search, generate_chart, github_search/github_read/github_release, hacker_news_search, ollama_web_search, ollama_web_fetch, ocr_extract, and read_image.",
     version     = "1.0.0",
     lifespan    = lifespan,
 )

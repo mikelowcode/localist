@@ -34,7 +34,8 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -2066,3 +2067,210 @@ class TestOcrExtractVisionMissingFallback:
             assert ocr._vision_available() is False
         with patch.object(ocr.importlib.util, "find_spec", return_value=object()):
             assert ocr._vision_available() is True
+
+
+# ---------------------------------------------------------------------------
+# read_image — whole-image analysis (§22.16)
+#
+# ocr._vision_handler is replaced with a fake Vision module whose requests
+# return canned observations, so the request wiring, filtering and
+# formatting are tested without the real framework (live-verified
+# separately against real Vision on a photo, a QR code and a text image).
+# ---------------------------------------------------------------------------
+
+
+def _text_obs(s: str):
+    return SimpleNamespace(topCandidates_=lambda n: [SimpleNamespace(string=lambda: s)])
+
+
+def _label_obs(name: str, conf: float):
+    return SimpleNamespace(identifier=lambda: name, confidence=lambda: conf)
+
+
+def _code_obs(symbology: str, payload):
+    return SimpleNamespace(symbology=lambda: symbology, payloadStringValue=lambda: payload)
+
+
+def _fake_vision(text=(), labels=(), codes=(), faces=0, failing=()):
+    """A (Vision, handler) pair. `failing` names request kinds whose
+    performRequests call reports an error: text, classify, barcode, face."""
+    vision = MagicMock()
+    results = {
+        "text": [_text_obs(t) for t in text],
+        "classify": [_label_obs(n, c) for n, c in labels],
+        "barcode": [_code_obs(s, p) for s, p in codes],
+        "face": [object()] * faces,
+    }
+    kinds = {
+        "VNRecognizeTextRequest": "text",
+        "VNClassifyImageRequest": "classify",
+        "VNDetectBarcodesRequest": "barcode",
+        "VNDetectFaceRectanglesRequest": "face",
+    }
+    for cls, kind in kinds.items():
+        req = MagicMock(name=kind)
+        req.kind = kind
+        req.results.return_value = results[kind]
+        getattr(vision, cls).alloc.return_value.init.return_value = req
+
+    def perform(requests, _err):
+        kind = requests[0].kind
+        return (False, f"{kind} failed") if kind in failing else (True, None)
+
+    handler = MagicMock()
+    handler.performRequests_error_.side_effect = perform
+    return vision, handler
+
+
+class TestAnalyzeImage:
+    def _run(self, tmp_path: Path, **fake):
+        ocr.set_upload_root(tmp_path)
+        _write_image(tmp_path)
+        with patch.object(ocr, "_is_apple_silicon", return_value=True), \
+             patch.object(ocr, "_vision_handler", return_value=_fake_vision(**fake)):
+            return ocr.analyze_image("photo.png", "image/png")
+
+    def test_collects_all_four_kinds(self, tmp_path: Path):
+        a = self._run(
+            tmp_path,
+            text=["Line one", "Line two"],
+            labels=[("zebra", 0.98), ("animal", 0.97)],
+            codes=[("VNBarcodeSymbologyQR", "https://example.com/x")],
+            faces=2,
+        )
+        assert a.text == "Line one\nLine two"
+        assert a.labels == [("zebra", 0.98), ("animal", 0.97)]
+        assert a.codes == [("QR", "https://example.com/x")]
+        assert a.faces == 2
+        assert not a.is_empty()
+
+    def test_labels_filtered_sorted_and_capped(self, tmp_path: Path):
+        labels = [("low", 0.2), ("border", 0.5)] + [(f"l{i}", 0.6 + i / 100) for i in range(10)]
+        a = self._run(tmp_path, labels=labels)
+        names = [n for n, _ in a.labels]
+        assert len(names) == ocr._MAX_LABELS
+        assert "low" not in names and "border" not in names  # border is below the top 8
+        assert names[0] == "l9"
+        assert [c for _, c in a.labels] == sorted((c for _, c in a.labels), reverse=True)
+
+    def test_label_underscores_become_spaces(self, tmp_path: Path):
+        a = self._run(tmp_path, labels=[("sports_equipment", 0.9)])
+        assert a.labels == [("sports equipment", 0.9)]
+
+    def test_duplicate_and_empty_codes_dropped(self, tmp_path: Path):
+        a = self._run(tmp_path, codes=[
+            ("VNBarcodeSymbologyQR", "same"), ("VNBarcodeSymbologyQR", "same"),
+            ("VNBarcodeSymbologyEAN13", None),
+        ])
+        assert a.codes == [("QR", "same")]
+
+    def test_one_failing_request_keeps_the_others(self, tmp_path: Path):
+        a = self._run(tmp_path, text=["Hello there"], labels=[("cat", 0.9)], failing={"classify"})
+        assert a.text == "Hello there"
+        assert a.labels == []
+
+    def test_all_requests_failing_raises(self, tmp_path: Path):
+        with pytest.raises(ValueError, match="Vision image analysis failed"):
+            self._run(tmp_path, failing={"text", "classify", "barcode", "face"})
+
+    def test_nothing_found_is_empty_not_an_error(self, tmp_path: Path):
+        assert self._run(tmp_path, text=["ab"]).is_empty()
+
+    def test_non_apple_silicon_raises(self, tmp_path: Path):
+        ocr.set_upload_root(tmp_path)
+        _write_image(tmp_path)
+        with patch.object(ocr, "_is_apple_silicon", return_value=False):
+            with pytest.raises(ValueError, match="requires macOS on Apple Silicon"):
+                ocr.analyze_image("photo.png", "image/png")
+
+    def test_pdf_mime_type_rejected(self, tmp_path: Path):
+        ocr.set_upload_root(tmp_path)
+        with patch.object(ocr, "_is_apple_silicon", return_value=True):
+            with pytest.raises(ValueError, match="unsupported mime_type"):
+                ocr.analyze_image("doc.pdf", "application/pdf")
+
+    def test_missing_file_and_traversal(self, tmp_path: Path):
+        ocr.set_upload_root(tmp_path)
+        with patch.object(ocr, "_is_apple_silicon", return_value=True):
+            with pytest.raises(ValueError, match="file not found"):
+                ocr.analyze_image("ghost.png", "image/png")
+            with pytest.raises(ValueError, match="path traversal"):
+                ocr.analyze_image("../../etc/passwd", "image/png")
+
+    def test_vision_missing_gives_install_hint(self, tmp_path: Path):
+        ocr.set_upload_root(tmp_path)
+        _write_image(tmp_path)
+        with patch.object(ocr, "_is_apple_silicon", return_value=True), \
+             patch.dict("sys.modules", {"Vision": None}):
+            with pytest.raises(ValueError, match=r'pip install -e "\.\[ocr\]"'):
+                ocr.analyze_image("photo.png", "image/png")
+
+
+class TestFormatImageAnalysis:
+    def test_full(self):
+        out = ocr.format_image_analysis(ocr.ImageAnalysis(
+            text="Hello world", labels=[("zebra", 0.984)],
+            codes=[("QR", "https://example.com")], faces=1,
+        ))
+        assert out == (
+            "What the image shows (Apple Vision labels): zebra (98%)\n\n"
+            "QR codes and barcodes:\n- QR: https://example.com\n\n"
+            "Faces detected: 1\n\n"
+            "Text in the image:\nHello world"
+        )
+
+    def test_no_text_says_so_and_skips_empty_sections(self):
+        out = ocr.format_image_analysis(ocr.ImageAnalysis(labels=[("sky", 0.7)]))
+        assert out == (
+            "What the image shows (Apple Vision labels): sky (70%)\n\n"
+            "Text in the image: none found"
+        )
+
+
+class TestReadImageTool:
+    def test_success(self, tmp_path: Path):
+        ocr.set_upload_root(tmp_path)
+        _write_image(tmp_path)
+        with patch.object(ocr, "_is_apple_silicon", return_value=True), \
+             patch.object(ocr, "_vision_available", return_value=True), \
+             patch.object(ocr, "_vision_handler", return_value=_fake_vision(labels=[("zebra", 0.98)])):
+            text, is_error = asyncio.run(
+                _call_tool("read_image", {"path": "photo.png", "mime_type": "image/png"})
+            )
+        assert is_error is False
+        assert "zebra (98%)" in text
+        assert "Text in the image: none found" in text
+
+    def test_nothing_found_is_an_error(self, tmp_path: Path):
+        ocr.set_upload_root(tmp_path)
+        _write_image(tmp_path)
+        with patch.object(ocr, "_is_apple_silicon", return_value=True), \
+             patch.object(ocr, "_vision_available", return_value=True), \
+             patch.object(ocr, "_vision_handler", return_value=_fake_vision()):
+            text, is_error = asyncio.run(
+                _call_tool("read_image", {"path": "photo.png", "mime_type": "image/png"})
+            )
+        assert is_error is True
+        assert "nothing recognisable found in 'photo.png'" in text
+
+    def test_pdf_rejected(self, tmp_path: Path):
+        ocr.set_upload_root(tmp_path)
+        text, is_error = asyncio.run(
+            _call_tool("read_image", {"path": "doc.pdf", "mime_type": "application/pdf"})
+        )
+        assert is_error is True
+        assert "use ocr_extract for PDFs" in text
+
+    def test_off_apple_silicon_uses_ollama_text(self, tmp_path: Path):
+        ocr.set_upload_root(tmp_path)
+        _write_image(tmp_path)
+        with patch.object(ocr, "_is_apple_silicon", return_value=False), \
+             patch.object(ocr_ollama.OllamaVisionOCRProvider, "extract_text",
+                          return_value="Text read by Ollama"), \
+             patch.object(ocr, "analyze_image",
+                          side_effect=AssertionError("Vision must not be used")):
+            text, is_error = asyncio.run(
+                _call_tool("read_image", {"path": "photo.png", "mime_type": "image/png"})
+            )
+        assert is_error is False
+        assert text == "Text in the image:\nText read by Ollama"
