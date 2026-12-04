@@ -83,6 +83,26 @@ jobs:
         working-directory: localist-ui
         run: npm run tauri:build
 
+      - name: Restore sidecar symlinks
+        # Tauri's resource copy follows symlinks, so the sidecars arrive in
+        # the .app with the Python binary stored three times each and
+        # Pillow's image libraries twice (~35 MB). This puts the symlinks
+        # from backend/packaging/dist back, and must run before re-signing.
+        run: |
+          APP=$(find localist-ui/src-tauri/target/release/bundle/macos -name "*.app" -maxdepth 1 | head -1)
+          scripts/report_app_size.sh "$APP"
+          scripts/relink_sidecar_symlinks.sh "$APP"
+          scripts/report_app_size.sh "$APP"
+          # The earlier smoke test ran the sidecars from dist/; run them
+          # again from inside the .app so a broken link fails the build.
+          for s in localist-backend localist-mcp; do
+            "$APP/Contents/Resources/$s/$s" &
+            PID=$!
+            sleep 6
+            kill -0 $PID
+            kill $PID
+          done
+
       - name: Re-sign .app and rebuild DMG
         # Tauri's bundler ad-hoc-signs Localist.app before bundle.resources
         # (the sidecar folders) are copied in, which invalidates the

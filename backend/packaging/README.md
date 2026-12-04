@@ -46,6 +46,28 @@ Output: `dist/localist-backend/` and `dist/localist-mcp/` — onedir builds
 easier to diagnose than in a single self-extracting executable; Phase C
 can revisit onefile for final distribution if needed).
 
+## Bundling into Localist.app: restore the symlinks
+
+Tauri copies `dist/localist-backend/` and `dist/localist-mcp/` into the
+`.app` as `bundle.resources`, and that copy follows symlinks: a link to a
+file becomes a second full copy, and a link to a folder is dropped. Left
+as is, each sidecar stores the 6.4 MB Python binary three times, and
+localist-mcp stores Pillow's image libraries twice — about 35 MB of the
+app. After `npm run tauri:build`, put the links back, then re-sign (the
+signature has to cover the final bundle):
+
+```bash
+APP=localist-ui/src-tauri/target/release/bundle/macos/Localist.app
+scripts/relink_sidecar_symlinks.sh "$APP"     # from the repo root
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$APP"
+scripts/report_app_size.sh "$APP"             # sizes + duplicate files left
+```
+
+The script only replaces a copy that is identical to what the link points
+at, and stops on anything else. The release workflow runs the same steps
+(`release-macos.yml`, "Restore sidecar symlinks").
+
 ## Run
 
 ```bash
