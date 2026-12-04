@@ -680,7 +680,9 @@ class MCPToolDispatcher:
     it already resolves real tool arguments from context when present (see
     _run_file_op below) rather than requiring a natural-language instruction
     to parse. See mcp_server/ocr.py and
-    docs/architecture/22-local-ocr-service.md.
+    docs/architecture/22-local-ocr-service.md. "read_image" works the same
+    way for image uploads (§22.16), with an optional
+    context["image_describe_model"] and context["ollama_url"].
 
     Parameters
     ----------
@@ -762,9 +764,11 @@ class MCPToolDispatcher:
                     results.append(
                         await self._run_file_op(session, connect_error, instruction, ctx)
                     )
-                elif tool_name == "ocr_extract":
+                elif tool_name in ("ocr_extract", "read_image"):
                     results.append(
-                        await self._run_ocr_extract(session, connect_error, instruction, ctx)
+                        await self._run_ocr_extract(
+                            session, connect_error, instruction, ctx, tool=tool_name,
+                        )
                     )
                 elif tool_name == "url_fetch":
                     results.append(
@@ -946,14 +950,27 @@ class MCPToolDispatcher:
         connect_error: Exception | None,
         instruction:   str,
         context:       dict[str, Any],
+        tool:          str = "ocr_extract",
     ) -> ToolResult:
+        """
+        ocr_extract, or read_image (§22.16) — the same call shape plus
+        read_image's optional describe_model and ollama_url, taken from
+        context["image_describe_model"] / context["ollama_url"].
+        """
         file_path = context.get("ocr_file_path", "")
         mime_type = context.get("ocr_mime_type", "")
         params_str = f"path={file_path!r} mime_type={mime_type!r}"
+        arguments: dict[str, Any] = {"path": file_path, "mime_type": mime_type}
+        if tool == "read_image":
+            describe_model = context.get("image_describe_model", "")
+            if describe_model:
+                arguments["describe_model"] = describe_model
+                arguments["ollama_url"] = context.get("ollama_url", "")
+                params_str += f" describe_model={describe_model!r}"
 
         if not file_path or not mime_type:
             return ToolResult(
-                tool_name  = "ocr_extract",
+                tool_name  = tool,
                 parameters = params_str,
                 result     = "ERROR: ocr_file_path and ocr_mime_type must both be provided in context",
                 success    = False,
@@ -961,7 +978,7 @@ class MCPToolDispatcher:
 
         if session is None:
             return ToolResult(
-                tool_name  = "ocr_extract",
+                tool_name  = tool,
                 parameters = params_str,
                 result     = f"ERROR: localist-mcp unreachable — {connect_error}",
                 success    = False,
@@ -969,15 +986,15 @@ class MCPToolDispatcher:
 
         try:
             text, is_error = await self._call_mcp_tool(
-                session, "ocr_extract", {"path": file_path, "mime_type": mime_type}
+                session, tool, arguments
             )
         except Exception as exc:
             logger.warning(
-                "MCPToolDispatcher: localist-mcp unreachable for ocr_extract path=%r: %s",
-                file_path, exc,
+                "MCPToolDispatcher: localist-mcp unreachable for %s path=%r: %s",
+                tool, file_path, exc,
             )
             return ToolResult(
-                tool_name  = "ocr_extract",
+                tool_name  = tool,
                 parameters = params_str,
                 result     = f"ERROR: localist-mcp unreachable — {exc}",
                 success    = False,
@@ -987,7 +1004,7 @@ class MCPToolDispatcher:
             text = _normalize_mcp_error_text(text)
 
         return ToolResult(
-            tool_name  = "ocr_extract",
+            tool_name  = tool,
             parameters = params_str,
             result     = text,
             success    = not is_error,

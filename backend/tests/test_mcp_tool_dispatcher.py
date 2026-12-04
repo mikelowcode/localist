@@ -193,6 +193,52 @@ class TestFileOpErrorPaths:
         assert results[0].success is False
 
 
+class TestReadImageRouting:
+    """read_image (§22.16) shares ocr_extract's context-driven path, plus
+    an optional describe model and Ollama URL."""
+
+    def _dispatch(self, dispatcher, context, reply=("summary", False)):
+        seen = {}
+
+        async def fake_call(session, name, arguments):
+            seen["name"], seen["arguments"] = name, arguments
+            return reply
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(tools_to_call=["read_image"], instruction="", context=context)
+        return results, seen
+
+    def test_passes_describe_model_and_url(self, dispatcher: MCPToolDispatcher):
+        results, seen = self._dispatch(dispatcher, {
+            "ocr_file_path": "img.png", "ocr_mime_type": "image/png",
+            "image_describe_model": "gemma4:12b-mlx", "ollama_url": "http://localhost:12345",
+        })
+        assert seen["name"] == "read_image"
+        assert seen["arguments"] == {
+            "path": "img.png", "mime_type": "image/png",
+            "describe_model": "gemma4:12b-mlx", "ollama_url": "http://localhost:12345",
+        }
+        assert results[0].tool_name == "read_image"
+        assert results[0].result == "summary"
+        assert results[0].success is True
+
+    def test_no_describe_model_sends_neither_argument(self, dispatcher: MCPToolDispatcher):
+        _, seen = self._dispatch(dispatcher, {
+            "ocr_file_path": "img.png", "ocr_mime_type": "image/png",
+            "image_describe_model": "", "ollama_url": "http://localhost:12345",
+        })
+        assert seen["arguments"] == {"path": "img.png", "mime_type": "image/png"}
+
+    def test_tool_error_keeps_the_tool_name(self, dispatcher: MCPToolDispatcher):
+        results, _ = self._dispatch(
+            dispatcher, {"ocr_file_path": "img.png", "ocr_mime_type": "image/png"},
+            reply=("ERROR: nothing recognisable found in 'img.png'", True),
+        )
+        assert results[0].tool_name == "read_image"
+        assert results[0].success is False
+        assert "nothing recognisable" in results[0].result
+
+
 class TestOcrExtractRouting:
     """ocr_extract is never planner-routed (see MCPToolDispatcher's class
     docstring) — always context-driven, no instruction-derivation to test."""

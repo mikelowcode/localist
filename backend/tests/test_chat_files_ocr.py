@@ -44,10 +44,10 @@ def client(tmp_path: Path, monkeypatch):
     session_files.clear()
 
 
-def _ok_dispatch(result_text: str):
+def _ok_dispatch(result_text: str, tool: str):
     def fake_dispatch(self, tools_to_call, instruction, context=None):
-        assert tools_to_call == ["ocr_extract"]
-        return [ToolResult(tool_name="ocr_extract", parameters="", result=result_text, success=True)]
+        assert tools_to_call == [tool]
+        return [ToolResult(tool_name=tool, parameters="", result=result_text, success=True)]
     return fake_dispatch
 
 
@@ -87,11 +87,12 @@ class TestTextFileUploadPath:
 
 
 class TestOcrUploadPath:
-    """Image/PDF uploads — routed through ocr_extract instead of the
-    UTF-8-decode branch. See main.py's _OCR_MIME_BY_EXTENSION."""
+    """Image/PDF uploads — routed through read_image (images) or
+    ocr_extract (PDFs) instead of the UTF-8-decode branch. See main.py's
+    _OCR_MIME_BY_EXTENSION."""
 
     def test_png_upload_success_lands_in_session_files(self, client):
-        with patch.object(MCPToolDispatcher, "dispatch", _ok_dispatch("Extracted screenshot text")):
+        with patch.object(MCPToolDispatcher, "dispatch", _ok_dispatch("Extracted screenshot text", "read_image")):
             resp = client.post("/chat/files", files={"file": ("screenshot.png", b"\x89PNG fake bytes", "image/png")})
 
         assert resp.status_code == 200
@@ -106,7 +107,7 @@ class TestOcrUploadPath:
         assert files[0].source == "upload"
 
     def test_pdf_upload_success_lands_in_session_files(self, client):
-        with patch.object(MCPToolDispatcher, "dispatch", _ok_dispatch("Extracted PDF text")):
+        with patch.object(MCPToolDispatcher, "dispatch", _ok_dispatch("Extracted PDF text", "ocr_extract")):
             resp = client.post("/chat/files", files={"file": ("report.pdf", b"%PDF-fake", "application/pdf")})
 
         assert resp.status_code == 200
@@ -114,7 +115,7 @@ class TestOcrUploadPath:
         assert files[0].filename == "report.pdf"
         assert files[0].content == "Extracted PDF text"
 
-    def test_heic_upload_routes_through_ocr(self, client):
+    def test_heic_upload_routes_through_read_image(self, client):
         calls = []
 
         def fake_dispatch(self, tools_to_call, instruction, context=None):
@@ -125,9 +126,9 @@ class TestOcrUploadPath:
             resp = client.post("/chat/files", files={"file": ("photo.heic", b"heic fake bytes", "image/heic")})
 
         assert resp.status_code == 200
-        # Confirm it actually took the OCR branch (mime_type threaded through
-        # correctly), not a lucky UTF-8 decode of the fake bytes.
-        assert calls == [["ocr_extract"]]
+        # Confirm it actually took the image branch (mime_type threaded
+        # through correctly), not a lucky UTF-8 decode of the fake bytes.
+        assert calls == [["read_image"]]
 
     def test_ocr_failure_returns_422_with_tool_detail(self, client):
         with patch.object(MCPToolDispatcher, "dispatch", _failing_dispatch("ERROR: no readable text detected")):
@@ -178,3 +179,53 @@ class TestOcrUploadPath:
             client.post("/chat/files", files={"file": ("blank.png", b"\x89PNG fake bytes", "image/png")})
 
         assert seen_paths and not seen_paths[0].exists()
+
+
+class TestImageDescribeModel:
+    """Image uploads carry the image model the settings pick (§22.16);
+    PDFs never do. With no settings loaded, no description is asked for."""
+
+    def _upload(self, client, name, mime, monkeypatch, describe="gemma4:12b-mlx", settings=True):
+        seen = {}
+
+        def fake_dispatch(self, tools_to_call, instruction, context=None):
+            seen["tools"] = tools_to_call
+            seen.update(context or {})
+            return [ToolResult(tool_name=tools_to_call[0], parameters="", result="text", success=True)]
+
+        fake_settings = MagicMock(ollama_url="http://localhost:12345") if settings else None
+        monkeypatch.setattr(main._state, "settings", fake_settings)
+        with patch.object(MCPToolDispatcher, "dispatch", fake_dispatch), \
+             patch.object(main, "_image_describe_model", return_value=describe) as mock_pick:
+            resp = client.post("/chat/files", files={"file": (name, b"fake bytes", mime)})
+        assert resp.status_code == 200
+        return seen, mock_pick
+
+    def test_image_upload_passes_model_and_url(self, client, monkeypatch):
+        seen, _ = self._upload(client, "photo.jpg", "image/jpeg", monkeypatch)
+        assert seen["tools"] == ["read_image"]
+        assert seen["image_describe_model"] == "gemma4:12b-mlx"
+        assert seen["ollama_url"] == "http://localhost:12345"
+
+    def test_pdf_upload_never_picks_a_model(self, client, monkeypatch):
+        seen, mock_pick = self._upload(client, "doc.pdf", "application/pdf", monkeypatch)
+        assert seen["tools"] == ["ocr_extract"]
+        assert "image_describe_model" not in seen
+        mock_pick.assert_not_called()
+
+    def test_no_settings_means_no_description(self, client, monkeypatch):
+        seen, mock_pick = self._upload(client, "photo.png", "image/png", monkeypatch, settings=False)
+        assert seen["tools"] == ["read_image"]
+        assert "image_describe_model" not in seen
+        mock_pick.assert_not_called()
+
+    def test_image_describe_model_prefers_hybrid_then_pinned_model(self, monkeypatch):
+        settings = MagicMock(
+            ollama_url="http://x", ollama_hybrid_local_model="gemma4:12b-mlx",
+            chat_model_ollama="other:7b",
+        )
+        with patch.object(main, "resolve_image_model", return_value="m") as mock_resolve:
+            assert main._image_describe_model(settings) == "m"
+        mock_resolve.assert_called_once_with(
+            "http://x", preferred=["gemma4:12b-mlx", "other:7b"],
+        )

@@ -284,6 +284,68 @@
     }
   }
 
+  // Image understanding (§22.16): which Ollama vision model describes
+  // images attached to a chat. "" = automatic (a model on this Mac), "off" =
+  // Apple's on-device analysis only, or a model name. Saves at once; the
+  // next upload uses it. The card stays hidden until the backend answers.
+  type ImageModelSettings = {
+    model: string;
+    resolved: string;
+    local_models: string[];
+    cloud_models: string[];
+    models_error: string | null;
+    apple_vision: boolean;
+  };
+  let imageModel: ImageModelSettings | null = null;
+  let imageModelSaving = false;
+  let imageModelError: string | null = null;
+  let imageModelSaved: string | null = null;
+
+  async function loadImageModel() {
+    try {
+      const res = await fetch(apiUrl('/api/settings/image-model'));
+      if (!res.ok) return;
+      imageModel = await res.json();
+    } catch {
+      // Card stays hidden until the backend answers.
+    }
+  }
+
+  async function saveImageModel(model: string) {
+    if (!imageModel) return;
+    const previous = imageModel;
+    imageModel = { ...imageModel, model };   // optimistic, reverted on failure
+    imageModelSaving = true;
+    imageModelError = null;
+    imageModelSaved = null;
+    try {
+      const res = await fetch(apiUrl('/api/settings/image-model'), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`);
+      imageModel = data;
+      imageModelSaved = 'Saved — applies to the next image you attach.';
+    } catch (err) {
+      imageModelError = err instanceof Error ? err.message : String(err);
+      imageModel = previous;
+    } finally {
+      imageModelSaving = false;
+    }
+  }
+
+  $: imageModelIsCloud =
+    !!imageModel?.resolved &&
+    (imageModel.cloud_models.includes(imageModel.resolved) || imageModel.resolved.endsWith('-cloud'));
+  $: imageModelMissing =
+    !!imageModel &&
+    imageModel.model !== '' &&
+    imageModel.model !== 'off' &&
+    !imageModel.local_models.includes(imageModel.model) &&
+    !imageModel.cloud_models.includes(imageModel.model);
+
   // Ollama hybrid inference (§16.37): local model until a conversation
   // passes the token cap, then the cloud model. Every change saves at once
   // (PUT /settings/ollama-hybrid); on a failed save the controls snap back
@@ -422,6 +484,7 @@
     void loadKeepAlive();
     void loadHybrid();
     void loadWikipedia();
+    void loadImageModel();
   }
 
   const fmt = (n: number | null | undefined) => (n ?? 0).toLocaleString();
@@ -1324,6 +1387,91 @@
                   Saved, but not running — check that Ollama serves both models.
                 </p>
               {/if}
+            {/if}
+          </div>
+        </section>
+      {/if}
+
+      <!-- Image understanding (§22.16) -->
+      {#if imageModel}
+        <section class="settings-card">
+          <div class="card-title">Image Understanding</div>
+          <p class="card-desc">
+            When you attach an image to a chat, Localist reads it once. Apple's on-device analysis
+            finds what's in it, any text, QR codes and faces, and a vision model writes a short
+            description. The chat model answers from that summary, so it works with every backend.
+          </p>
+          <div class="field-group">
+            <label class="field-label" for="image-model">Describe images with</label>
+            <select
+              id="image-model"
+              class="settings-input"
+              value={imageModel.model}
+              disabled={imageModelSaving}
+              on:change={(e) => saveImageModel(e.currentTarget.value)}
+            >
+              <option value="">
+                Automatic — a model on this Mac{imageModel.model === '' && imageModel.resolved
+                  ? ` (${imageModel.resolved})`
+                  : ''}
+              </option>
+              <option value="off">Off — Apple's analysis only</option>
+              {#if imageModelMissing}
+                <option value={imageModel.model}>{imageModel.model} (not found)</option>
+              {/if}
+              {#if imageModel.local_models.length}
+                <optgroup label="On this Mac">
+                  {#each imageModel.local_models as m}
+                    <option value={m}>{m}</option>
+                  {/each}
+                </optgroup>
+              {/if}
+              {#if imageModel.cloud_models.length}
+                <optgroup label="Ollama Cloud — sends the image to Ollama">
+                  {#each imageModel.cloud_models as m}
+                    <option value={m}>{m}</option>
+                  {/each}
+                </optgroup>
+              {/if}
+            </select>
+
+            {#if imageModel.model === 'off'}
+              <p class="field-hint">Images get Apple's on-device analysis only, with no description.</p>
+            {:else if imageModelIsCloud}
+              <p class="field-hint" style="color:var(--warning)">
+                Images you attach are sent to Ollama Cloud to be described. Choose a model on this Mac
+                to keep them here.
+              </p>
+            {:else if imageModel.resolved}
+              <p class="field-hint">
+                Images stay on this Mac. A local model takes a few seconds per image, and longer the
+                first time it loads; it's unloaded a minute later.
+              </p>
+            {:else if imageModel.model === '' && !imageModel.models_error}
+              <p class="field-hint">
+                No model in Ollama on this Mac can read images, so attached images get Apple's
+                analysis only. Pull a vision model in Ollama to add descriptions.
+              </p>
+            {/if}
+            {#if imageModelMissing}
+              <p class="field-hint" style="color:var(--warning)">
+                Ollama doesn't serve {imageModel.model} — images will get Apple's analysis only until
+                it's back or you choose another model.
+              </p>
+            {/if}
+            {#if !imageModel.apple_vision}
+              <p class="field-hint">
+                Apple's on-device analysis needs a Mac with Apple silicon, so only the description is
+                available here.
+              </p>
+            {/if}
+            {#if imageModel.models_error && imageModel.model !== 'off'}
+              <p class="field-hint" style="color:var(--warning)">{imageModel.models_error}</p>
+            {/if}
+            {#if imageModelError}
+              <p class="field-hint" style="color:var(--warning)">Couldn't save: {imageModelError}</p>
+            {:else if imageModelSaved}
+              <p class="card-hint">{imageModelSaved}</p>
             {/if}
           </div>
         </section>

@@ -93,7 +93,8 @@
     }
 
     // OCR (image/PDF) uploads have real wall-clock latency, unlike a text
-    // file's near-instant UTF-8 decode — show an "Extracting text…" pill
+    // file's near-instant UTF-8 decode — show a "Reading image…" (or, for a
+    // PDF, "Extracting text…") pill
     // immediately rather than leaving the attach button as the only
     // feedback until the response comes back.
     const isOcrUpload = OCR_EXTENSIONS.has(ext);
@@ -656,7 +657,7 @@
             {#if f.extracting}
               <span class="dot dot-success dot-pulse" aria-hidden="true" />
               <span class="file-pill-name" title={f.filename}>{f.filename}</span>
-              <span class="file-pill-status">Extracting text…</span>
+              <span class="file-pill-status">{extOf(f.filename) === '.pdf' ? 'Extracting text…' : 'Reading image…'}</span>
             {:else}
               {#if f.source === 'wiki_pin'}
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

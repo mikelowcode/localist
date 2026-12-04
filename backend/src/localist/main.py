@@ -176,6 +176,9 @@ from .ollama_hybrid import (
     HybridOllamaRuntimeClient, list_chat_models, validate_token_cap,
 )
 from .ollama_runtime_client import _is_cloud_model
+from .image_model import (
+    IMAGE_MODEL_ENV, IMAGE_MODEL_OFF, image_model_setting, list_vision_models, resolve_image_model,
+)
 from .ollama_runtime_client import (
     DEFAULT_KEEP_ALIVE, KEEP_ALIVE_CHOICES, OllamaRuntimeClient, normalize_keep_alive,
 )
@@ -1817,6 +1820,28 @@ class WikipediaSettingsRequest(BaseModel):
     """Payload accepted by PUT /settings/wikipedia. Omitted fields are left as they are."""
     enabled: StrictBool | None = None   # strict: "yes"/1 are rejected, not coerced
     enrich:  StrictBool | None = None
+
+
+class ImageModelResponse(BaseModel):
+    """Response body for GET/PUT /settings/image-model (§22.16, §7)."""
+    # The saved choice: "" = automatic (a local vision model), "off", or a
+    # model name.
+    model:        str
+    # The model an upload would be described with right now ("" = none,
+    # Apple Vision only) — what "automatic" currently picks.
+    resolved:     str
+    # Vision-capable models Ollama serves, for the picker.
+    local_models: list[str] = Field(default_factory=list)
+    cloud_models: list[str] = Field(default_factory=list)
+    models_error: str | None = None
+    # Whether Apple Vision's on-device analysis is available on this Mac.
+    apple_vision: bool
+
+
+class ImageModelRequest(BaseModel):
+    """Payload accepted by PUT /settings/image-model: "" (automatic),
+    "off", or a vision model Ollama serves."""
+    model: str
 
 
 class OllamaHybridResponse(BaseModel):
@@ -3613,25 +3638,32 @@ async def _extract_text_via_ocr(filename: str, raw: bytes, mime_type: str) -> st
     Write raw bytes to a temp file under the ocr_extract sandbox root
     (mcp_server.ocr.get_upload_root() — imported directly so this process
     and localist-mcp always agree on the same directory, rather than
-    duplicating LOCALIST_MCP_UPLOAD_ROOT resolution here) and OCR it via
+    duplicating LOCALIST_MCP_UPLOAD_ROOT resolution here) and read it via
     MCPToolDispatcher, cleaning the temp file up afterward regardless of
-    outcome. Raises HTTPException(422) on any OCR failure — unsupported
-    platform, unreadable file, or near-empty extraction — same status code
-    the UTF-8-decode-failure branch below already uses for binary files.
+    outcome. PDFs go to ocr_extract (text only). Images go to read_image
+    (§22.16): Apple Vision's labels, codes, faces and text, plus a short
+    description by the image model the settings pick (_image_describe_model).
+    Raises HTTPException(422) on any failure — unsupported platform,
+    unreadable file, or nothing found — same status code the
+    UTF-8-decode-failure branch below already uses for binary files.
     """
     upload_root = _ocr_upload_root()
     tmp_name = f"{uuid.uuid4().hex}{os.path.splitext(filename)[1].lower()}"
     tmp_path = upload_root / tmp_name
     tmp_path.write_bytes(raw)
 
+    context: dict = {"ocr_file_path": tmp_name, "ocr_mime_type": mime_type}
+    tool = "ocr_extract"
+    if mime_type.startswith("image/"):
+        tool = "read_image"
+        settings = _state.settings
+        if settings is not None:
+            context["image_describe_model"] = await asyncio.to_thread(_image_describe_model, settings)
+            context["ollama_url"] = settings.ollama_url
+
     try:
         dispatcher = MCPToolDispatcher(runtime=_require_runtime())
-        results = await asyncio.to_thread(
-            dispatcher.dispatch,
-            ["ocr_extract"],
-            "",
-            {"ocr_file_path": tmp_name, "ocr_mime_type": mime_type},
-        )
+        results = await asyncio.to_thread(dispatcher.dispatch, [tool], "", context)
     finally:
         tmp_path.unlink(missing_ok=True)
 
@@ -3644,16 +3676,30 @@ async def _extract_text_via_ocr(filename: str, raw: bytes, mime_type: str) -> st
     return result.result
 
 
+def _image_describe_model(settings: Settings) -> str:
+    """
+    The vision model that describes an uploaded image, or "" for Apple
+    Vision only (image_model.resolve_image_model). The automatic setting
+    prefers the hybrid local model, then the pinned Ollama chat model.
+    Blocking — run via asyncio.to_thread.
+    """
+    return resolve_image_model(
+        settings.ollama_url,
+        preferred=[settings.ollama_hybrid_local_model, settings.chat_model_ollama],
+    )
+
+
 @app.post("/chat/files")
 async def attach_chat_file(file: UploadFile = File(...)):
     """
     Upload a file into the ephemeral session file cache.
 
-    Text files are decoded as UTF-8 directly. Images (incl. HEIC) and PDFs
-    are routed through the local ocr_extract MCP tool instead — text is
-    extracted once at upload time, independent of whichever chat runtime
-    backend is active, then cached exactly like a text upload (same
-    session_files budget, no separate image cache). See
+    Text files are decoded as UTF-8 directly. PDFs are routed through the
+    local ocr_extract MCP tool, and images (incl. HEIC) through read_image
+    (Apple Vision analysis plus a vision model's description, §22.16) —
+    read once at upload time, independent of whichever chat runtime backend
+    is active, then cached exactly like a text upload (same session_files
+    budget, no separate image cache). See
     docs/architecture/22-local-ocr-service.md.
 
     Also persists a stable copy of the raw bytes under chat_uploads/ (same
@@ -3668,7 +3714,8 @@ async def attach_chat_file(file: UploadFile = File(...)):
     Returns 200 + {filename, token_estimate, path} on success.
     Returns 400 + {detail} on rejection (type, size, or budget).
     Returns 422 on encoding failure (binary/non-UTF-8 text file) or OCR
-    failure (unsupported/unreadable image or PDF).
+    failure (unsupported/unreadable image or PDF, or nothing found in an
+    image).
     """
     raw = await file.read()
     ext = os.path.splitext(file.filename or "")[1].lower()
@@ -3991,6 +4038,79 @@ async def put_wikipedia_settings(request: WikipediaSettingsRequest) -> Wikipedia
         os.environ[_WIKIPEDIA_ENV[field]] = text
         logger.info("Settings: %s=%s (Wikipedia).", _WIKIPEDIA_ENV[field], text)
     return _wikipedia_settings_response()
+
+
+# ---------------------------------------------------------------------------
+# Image understanding  (Settings → General → Image Understanding, §22.16)
+# ---------------------------------------------------------------------------
+
+def _apple_vision_available() -> bool:
+    """Apple Vision's analysis can run (localist-mcp does it; this only
+    checks the bindings are installed, without importing them here)."""
+    from .mcp_server import ocr as _ocr
+    return _ocr._is_apple_silicon() and _ocr._vision_available()
+
+
+def _image_model_response(settings: Settings) -> ImageModelResponse:
+    """Blocking (reads Ollama) — run via asyncio.to_thread."""
+    setting = image_model_setting()
+    found = list_vision_models(settings.ollama_url)
+    resolved = resolve_image_model(
+        settings.ollama_url,
+        preferred    = [settings.ollama_hybrid_local_model, settings.chat_model_ollama],
+        local_models = found["local"],
+    )
+    return ImageModelResponse(
+        model        = setting,
+        resolved     = resolved,
+        local_models = found["local"],
+        cloud_models = found["cloud"],
+        models_error = None if found["reachable"] else
+            f"Ollama isn't reachable at {settings.ollama_url} — start it to describe images.",
+        apple_vision = _apple_vision_available(),
+    )
+
+
+@app.get(
+    "/settings/image-model",
+    response_model = ImageModelResponse,
+    summary        = "Read which model describes uploaded images",
+)
+async def get_image_model() -> ImageModelResponse:
+    return await asyncio.to_thread(_image_model_response, _require_settings())
+
+
+@app.put(
+    "/settings/image-model",
+    response_model = ImageModelResponse,
+    summary        = "Choose which model describes uploaded images",
+)
+async def put_image_model(request: ImageModelRequest) -> ImageModelResponse:
+    """
+    Persist "" (automatic), "off", or a vision model Ollama serves to .env
+    and os.environ; the next upload uses it. A named model must be served
+    and report the vision capability.
+    """
+    settings = _require_settings()
+    model = request.model.strip()
+    if model.lower() == IMAGE_MODEL_OFF:
+        model = IMAGE_MODEL_OFF
+    elif model:
+        found = await asyncio.to_thread(list_vision_models, settings.ollama_url)
+        if not found["reachable"]:
+            raise HTTPException(
+                status_code = 502,
+                detail      = f"Ollama isn't reachable at {settings.ollama_url!r} — can't check the model.",
+            )
+        if model not in found["local"] + found["cloud"]:
+            raise HTTPException(
+                status_code = 400,
+                detail      = f"{model!r} isn't a vision model Ollama serves — pick one that can read images.",
+            )
+    _write_env_var(_PROJECT_ROOT, IMAGE_MODEL_ENV, model)
+    os.environ[IMAGE_MODEL_ENV] = model
+    logger.info("Settings: %s=%s (image understanding).", IMAGE_MODEL_ENV, model or "(automatic)")
+    return await asyncio.to_thread(_image_model_response, settings)
 
 
 # ---------------------------------------------------------------------------
