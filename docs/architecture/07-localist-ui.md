@@ -1722,5 +1722,6 @@ image".
 exercised end to end against a source backend in a throwaway data folder (§22.16). The user tested
 image uploads in the v0.1.9 draft DMG (accurate local description; the first image took about a
 minute, the second much less) and confirmed the Image Understanding card looks correct. The
-waiting/Ready pill changes (9eaac40) have not been clicked through yet (no browser automation on the
-dev Mac).
+waiting/Ready pill changes (9eaac40) were checked by the user in the next draft DMG: Send stays
+blocked while an image is read, the seconds counter, the "Ready" flash, and the tooltip naming the
+describing model.
