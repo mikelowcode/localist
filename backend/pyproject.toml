@@ -10,6 +10,13 @@ license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.111.0",
+    # <1.46: opentelemetry-api 1.46.0 (2026-12-04) made _logs.get_logger()'s
+    # arguments after the first keyword-only, but FastAPI's telemetry
+    # middleware (fastapi/telemetry/_asgi.py, 0.165.1, the latest) still
+    # passes them positionally — every request fails with a TypeError. Not
+    # a Localist dependency of its own; fastapi requires it. Lift the cap
+    # once a FastAPI release calls it with keywords.
+    "opentelemetry-api<1.46",
     "uvicorn[standard]>=0.29.0",
     "pydantic-settings>=2.2.0",
     "python-dotenv>=1.0.0",
