@@ -548,6 +548,12 @@ starts from `/`, so it isn't affected. The smoke-test script and
 | Unused libraries left out | 114 MB |
 | One sidecar | 77 MB, no duplicate files |
 
+These were local builds. The release build on CI measures **81.9 MB** (sidecar
+70.5 MB), the same before and after §22.16: CI installs the newest library
+versions on every run (pyobjc 13.1, where this Mac's packaging venv had 12.2),
+and they come to about 6 MB more. The README's v0.1.9 bullet says "about
+82 MB".
+
 **Verification.** Done on the frozen sidecar, isolated in a scratch folder:
 
 - `ocr_extract` on a PNG and on an image-only PDF (the Pillow path).
