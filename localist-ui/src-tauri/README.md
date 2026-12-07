@@ -77,10 +77,9 @@ it's already done.
 
 Code signing/notarization (Phase E) is a deliberate scope decision, not a
 gap: no Apple Developer ID certificate is available for this project, so
-the `.dmg`/`.app` ship unsigned. Gatekeeper flags them on first launch —
-documented for end users in the root `README.md`'s "Native macOS app"
-section (`xattr -cr`; right-click → Open does not bypass this on current
-macOS). `tauri.conf.json`'s `bundle` block has no signing identity or
+the `.dmg`/`.app` ship unsigned. Gatekeeper blocks the first launch; users
+allow it once in System Settings → Privacy & Security → **Open Anyway**, as
+documented in the root `README.md`'s "Get the Mac app" section. `tauri.conf.json`'s `bundle` block has no signing identity or
 entitlements config for the same reason.
 
 ## A real bug this caught: `tauri build`'s ad-hoc signature breaks once resources are added
@@ -93,7 +92,7 @@ a `.dmg` built from that broken signature triggers macOS's **"is damaged
 and can't be opened"** error on a real quarantined download — the harsher
 failure mode current macOS uses for an invalid signature, distinct from
 (and not fixable by) the normal "unidentified developer" gate that
-`xattr -cr` resolves. The fix is to re-sign ad-hoc *after* resources are
+Privacy & Security → **Open Anyway** gets past. The fix is to re-sign ad-hoc *after* resources are
 in place and rebuild the DMG from the corrected `.app`:
 
 ```bash
@@ -125,28 +124,28 @@ Each file rotates at 5 MB, keeping 3 old copies. The shell passes the folder to 
 ## Releasing a new version
 
 No auto-update path exists yet — every release is a fresh manual
-download/install for users (drag to Applications, `xattr -cr`, relaunch).
-To cut a new one:
+download/install for users (drag to Applications, relaunch; only the very
+first install needs **Open Anyway**). To cut a new one:
 
-1. Bump the version number in **both** `localist-ui/package.json` and
+1. Add a bullet for each user-visible change to the root `CHANGELOG.md`,
+   each one containing the exact tag, e.g. `(vX.Y.Z)` — the workflow builds
+   the release notes from those lines (see `CONTRIBUTING.md`'s "Releasing").
+2. Bump the version number in **both** `localist-ui/package.json` and
    `localist-ui/src-tauri/tauri.conf.json` (`"version"` field in each —
    they must match).
-2. Commit that bump.
-3. Tag the commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. Commit that bump.
+4. Tag the commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
    This is what triggers `.github/workflows/release-macos.yml` — pushing
    the branch alone does not.
-4. The workflow builds the sidecars, builds + re-signs the `.app`/`.dmg`,
+5. The workflow builds the sidecars, builds + re-signs the `.app`/`.dmg`,
    and creates (or updates) a **draft** release for that tag. It does not
    publish automatically.
-5. Review the draft on GitHub (download and test the DMG if in doubt),
+6. Review the draft on GitHub (download and test the DMG if in doubt),
    then click **Publish release** when satisfied.
 
 Re-running the workflow against a tag that already has a draft release
-updates that draft's assets but does **not** overwrite its title/body —
-confirmed live: a workflow body-text edit landed in the build but the
-existing draft kept its old text until the draft was deleted
-(`gh release delete vX.Y.Z --yes --cleanup-tag=false`, keeping the tag)
-and the workflow re-run (`gh workflow run release-macos.yml --ref vX.Y.Z`)
-to recreate it from scratch. Only matters if you edit the workflow's
-release body/notes between runs on the same tag — a plain rebuild (new
-commit, new tag) is unaffected.
+updates that draft's assets. `softprops/action-gh-release` alone keeps the
+draft's old title/body (seen live on 2026-11-14, when v0.1.7's draft missed
+a bullet), so the workflow's "Refresh draft release notes" step overwrites
+the notes while the release is still a draft. A published release's notes
+are left alone, so edits made by hand after publishing survive.

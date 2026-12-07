@@ -7,7 +7,8 @@ name: Release macOS app
 # localist-ui/src-tauri/README.md for what this automates locally.
 #
 # Unsigned build (no Apple Developer ID cert available) — see README.md's
-# "Native macOS app" section for the Gatekeeper workaround end users need.
+# "Get the Mac app" section for the first-launch Privacy & Security
+# "Open Anyway" step end users need.
 
 on:
   push:
@@ -171,7 +172,7 @@ jobs:
           name: Localist-macos-dmg
           path: ${{ steps.dmg.outputs.path }}
 
-      # The version's changes live in README.md, one bullet per item tagged
+      # The version's changes live in CHANGELOG.md, one bullet per item tagged
       # "(vX.Y.Z)". generate_release_notes alone only lists merged PRs —
       # there are none (work is pushed straight to the release branch), so
       # every release used to carry the same install blurb and nothing else.
@@ -184,25 +185,25 @@ jobs:
           {
             echo "## What's new in $TAG"
             echo
-            if grep -qF "($TAG)" README.md; then
-              grep -F "($TAG)" README.md | sed -e 's/^- ✅ /- /' -e "s/ (${TAG//./\\.})//"
+            if grep -qF "($TAG)" CHANGELOG.md; then
+              grep -F "($TAG)" CHANGELOG.md | sed -e 's/^- ✅ /- /' -e "s/ (${TAG//./\\.})//"
             else
-              echo "See the README's feature list for this version's changes."
+              echo "See CHANGELOG.md for this version's changes."
             fi
             echo
             echo "## Installing"
             echo
-            echo "Unsigned build — no Apple Developer ID certificate is used for this project."
-            echo "After downloading and moving the app to Applications, run this once from Terminal:"
+            echo "Unsigned build — no Apple Developer ID certificate is used for this project,"
+            echo "so macOS blocks the first launch. Drag Localist to Applications, then:"
             echo
-            echo '```'
-            echo 'xattr -cr /Applications/Localist.app'
-            echo '```'
+            echo "1. Open Localist. macOS says it's from an unidentified developer; click **Done**."
+            echo "2. Open **System Settings → Privacy & Security** and scroll down to **Security**,"
+            echo "   where it says \"Localist\" was blocked to protect your Mac."
+            echo "3. Click **Open Anyway** and enter your Mac password."
             echo
-            echo "Then launch normally. Right-click → Open does **not** bypass this on current macOS —"
-            echo "it will still say \"is damaged and can't be opened\"; \`xattr -cr\` is the actual fix."
+            echo "After that first launch, Localist opens normally."
             echo
-            echo "See the repo README's \"Native macOS app\" section for details."
+            echo "See the repo README's \"Get the Mac app\" section for details."
           } > "$NOTES"
           cat "$NOTES"
 

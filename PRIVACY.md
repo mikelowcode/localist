@@ -22,6 +22,16 @@ None of this has ever been committed to this repository — `.gitignore` has
 excluded all of it from the start of the project. This document exists to
 make that boundary explicit, not to describe a change in behavior.
 
+## Where the desktop app keeps your data
+
+The desktop app (`Localist.app`) keeps the same kinds of data as a source
+install, in your user Library instead of the repository folder:
+
+- `~/Library/Application Support/Localist/`: your wiki, documents, database,
+  generated files and its own `.env` (including API keys)
+- `~/Library/Logs/Localist/`: log files. These can include your questions and
+  the pages Localist fetched, but never API keys. They stay on your Mac.
+
 ## What can leave your machine, and when
 
 Localist only reaches the network when a tool call actually fires, and only
@@ -30,23 +40,44 @@ wiki, memory, or raw documents wholesale:
 
 - **`web_search`** (LangSearch or Brave) and **`fetch_url`** — the search
   query or the URL you asked it to fetch.
-- **`news_search`** (NewsAPI, falling back to Brave-backed `web_search`) and
-  the Daily News Brief Live Feed panel.
+- **Ollama Cloud web search and fetch**: only if you save an Ollama API key.
+  They are a fallback when the main search or page reader comes up empty, or
+  the only search provider if you set `WEB_SEARCH_PROVIDER=ollama`. Again,
+  only the query or URL.
+- **`news_search`** (NewsAPI, falling back to `web_search`) and the Daily
+  News Brief in the Live Feed: the search terms, plus the country, local-area
+  keyword and topics you chose in Settings.
 - **`github_search`** / **`github_read`** / **`github_release`** and the
-  GitHub Watch Feed Live Feed panel — public GitHub data only, read-only,
-  nothing is ever written back to GitHub.
-- **`hacker_news_search`** (Algolia's public HN Search API).
+  GitHub Watch Feed: public GitHub data only, read-only; nothing is ever
+  written back to GitHub.
+- **Hacker News**: `hacker_news_search` (Algolia's public HN Search API) and
+  the Live Feed's top stories (Hacker News' public API).
+- **Wikipedia** (Wikipedia's public API): the topic or article title being
+  looked up.
 
-**Inference** stays fully local when the active runtime backend is oMLX or a
-local Ollama daemon. It leaves your machine only if you deliberately
-configure Ollama Cloud as the active backend
-(`LOCALIST_RUNTIME_BACKEND`) — an explicit, visible config choice, not a
-default.
+**Inference** (the chat model reading your conversation and writing the
+reply) stays fully local when you use oMLX or a local Ollama model. Your
+conversation, including the memories, documents and search results added to
+the prompt, leaves your machine only when you choose a cloud model:
 
-**Embeddings** always run locally when the embedding engine is enabled (MLX
-EmbeddingGemma on Apple Silicon) or when a locally-served Ollama embedding
-model is configured — never sent to a remote service, independent of which
-chat backend is active.
+- **An Ollama Cloud model** (a model whose name ends in `-cloud`), chosen as
+  the chat model, or as the cloud half of **Hybrid Inference**, which moves a
+  conversation from your local model to the cloud model once it passes the
+  token limit you set.
+- **OpenRouter** as the runtime backend. Requests go to OpenRouter and to
+  the provider serving the model you picked. Providers of free models may use
+  prompts for training; Settings says so next to the OpenRouter key.
+
+**Images you attach** are read on your Mac by Apple's Vision framework. By
+default the short description is also written by a model on your Mac. It is
+sent to Ollama Cloud only if you choose a `-cloud` model under Settings →
+General → Image Understanding.
+
+**Embeddings** (used for memory and document search) are always computed on
+your machine, by the embedding model your oMLX or local Ollama serves, and
+never by a remote service. While OpenRouter handles chat, embeddings still
+run through local Ollama. With no embedding model at all, search uses
+keyword matching, which is entirely local.
 
 ## What a fresh clone actually contains
 
