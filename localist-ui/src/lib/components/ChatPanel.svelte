@@ -12,6 +12,8 @@
   import ChartRenderer from '$lib/components/ChartRenderer.svelte';
   import DiffBlock from '$lib/components/DiffBlock.svelte';
   import ModelStatusBanner from '$lib/components/ModelStatusBanner.svelte';
+  import MessageAttachments from '$lib/components/MessageAttachments.svelte';
+  import { type MessageAttachment, attachmentUrl, attachmentsOf } from '$lib/utils/attachments';
   import { OCR_EXTENSIONS, extOf } from '$lib/utils/ocr';
 
   let instruction = '';
@@ -42,6 +44,11 @@
     // wiki_pin attachments. Lets ingestAttachedFile() reuse the same
     // raw_path-based WikiAgent pipeline files.ts's ingestFile() uses.
     path?: string;
+    // Images/PDFs only (backend §11.10): the copy kept under its own id, so
+    // the message it is sent with can show it. `sent` is set once it has
+    // gone out with a message; it is then shown there and not sent again.
+    attachment?: MessageAttachment;
+    sent?: boolean;
   }
   let attachedFiles: AttachedFile[] = [];
   let fileInputEl: HTMLInputElement;
@@ -168,7 +175,8 @@
                 path: body.path,
                 ready: true,
                 describedBy: body.described_by ?? null,
-                descriptionError: body.description_error ?? null
+                descriptionError: body.description_error ?? null,
+                attachment: attachmentFrom(body)
               }
             : f
         );
@@ -185,6 +193,20 @@
       }
       attachError = 'Could not reach the server. Is the backend running?';
     }
+  }
+
+  // The kept copy's details from POST /chat/files, or undefined when the
+  // upload has none (text files, or the copy couldn't be written).
+  function attachmentFrom(body: Record<string, unknown>): MessageAttachment | undefined {
+    if (typeof body.attachment_id !== 'string') return undefined;
+    if (body.kind !== 'image' && body.kind !== 'pdf') return undefined;
+    return {
+      id:         body.attachment_id,
+      filename:   String(body.filename ?? ''),
+      mime_type:  String(body.mime_type ?? ''),
+      kind:       body.kind,
+      size_bytes: Number(body.size_bytes ?? 0),
+    };
   }
 
   // Ingests an attached file into the wiki via the same raw_path-based
@@ -204,8 +226,13 @@
   }
 
   async function removeAttachedFile(filename: string) {
+    // An image/PDF not yet sent: also delete its kept copy. Once sent it
+    // belongs to the message (the backend refuses to delete it anyway).
+    const f = attachedFiles.find(x => x.filename === filename);
+    const unsentId = f?.attachment && !f.sent ? f.attachment.id : null;
+    const query = unsentId ? `?attachment_id=${encodeURIComponent(unsentId)}` : '';
     try {
-      await fetch(apiUrl(`/api/chat/files/${encodeURIComponent(filename)}`), { method: 'DELETE' });
+      await fetch(apiUrl(`/api/chat/files/${encodeURIComponent(filename)}${query}`), { method: 'DELETE' });
     } catch {
       // Best-effort — backend cache may already be clear on restart
     }
@@ -304,9 +331,25 @@
       isFirstTurnOfConversation.set(false);
     }
 
+    // Images/PDFs attached since the last message go out with this one
+    // (§11.10). The model still sees every attachment's text, as before.
+    const toSend = attachedFiles.flatMap(f => (f.attachment && !f.sent ? [f.attachment] : []));
+    if (toSend.length > 0) {
+      const sentIds = new Set(toSend.map(a => a.id));
+      attachedFiles = attachedFiles.map(f =>
+        f.attachment && sentIds.has(f.attachment.id) ? { ...f, sent: true } : f
+      );
+    }
+
     chatHistoryStore.update((turns) => [
       ...turns,
-      { role: 'user', content: text, task_id, timestamp: now }
+      {
+        role: 'user',
+        content: text,
+        task_id,
+        timestamp: now,
+        ...(toSend.length > 0 ? { metadata: { attachments: toSend } } : {})
+      }
     ]);
     await scrollToBottom();
 
@@ -324,7 +367,7 @@
     ]);
     await scrollToBottom();
 
-    await submitTask(text, context, task_id, conversationId, conversationTitle);
+    await submitTask(text, context, task_id, conversationId, conversationTitle, toSend.map(a => a.id));
 
     submitting = false;
   }
@@ -603,6 +646,9 @@
                 </span>
               {/if}
             {:else}
+              {#if attachmentsOf(turn.metadata).length > 0}
+                <MessageAttachments attachments={attachmentsOf(turn.metadata)} />
+              {/if}
               {turn.content}
             {/if}
           </div>
@@ -734,6 +780,8 @@
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
                 </svg>
+              {:else if f.attachment?.kind === 'image'}
+                <img class="file-pill-thumb" src={attachmentUrl(f.attachment.id)} alt="" aria-hidden="true" />
               {:else if isImageFile(f.filename)}
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
@@ -1191,6 +1239,14 @@
     font-family: var(--font-mono);
     color: var(--text-secondary);
     max-width: 280px;
+  }
+
+  .file-pill-thumb {
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+    object-fit: cover;
+    flex-shrink: 0;
   }
 
   .file-pill-name {

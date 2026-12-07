@@ -15,6 +15,7 @@
  */
 
 import { writable, get, type Writable } from 'svelte/store';
+import type { MessageAttachment } from '$lib/utils/attachments';
 import { apiUrl } from '$lib/api';
 
 export interface PendingDiff {
@@ -41,6 +42,8 @@ export interface EpisodeTurn {
       };
     };
     pending_diffs?: PendingDiff[];
+    // Images/PDFs sent with a user message (backend §11.10).
+    attachments?: MessageAttachment[];
     workflow_id?: string;
     workflow_steps?: {
       tool_name: string;

@@ -52,6 +52,7 @@ from pathlib import Path
 
 import requests
 
+from .image_codec import reencode_image
 from .ocr import get_upload_root
 
 _DEFAULT_BASE_URL: str = "http://localhost:11434"
@@ -277,14 +278,14 @@ def _prepare_image(resolved: Path) -> bytes:
     Decode any image macOS can read (incl. HEIC/WEBP) and re-encode it as
     JPEG — or PNG for a PNG source — with the longest side capped at
     _MAX_IMAGE_SIDE and EXIF orientation applied, via ImageIO (pyobjc
-    Quartz, already bundled with Vision). Without Quartz (not macOS, or no
-    [ocr] extra) the file is sent as-is if Ollama can read it.
+    Quartz, already bundled with Vision; see image_codec.reencode_image).
+    Without Quartz (not macOS, or no [ocr] extra) the file is sent as-is if
+    Ollama can read it.
     """
     data = resolved.read_bytes()
     is_png = data[:8] == b"\x89PNG\r\n\x1a\n"
     try:
-        import Quartz
-        from Foundation import NSData, NSMutableData
+        return reencode_image(data, max_side=_MAX_IMAGE_SIDE, as_png=is_png, name=resolved.name)
     except ImportError:
         if is_png or data[:3] == b"\xff\xd8\xff":
             return data
@@ -292,25 +293,3 @@ def _prepare_image(resolved: Path) -> bytes:
             f"'{resolved.name}' needs converting to JPEG or PNG for the "
             "description model, which needs macOS"
         )
-
-    source = Quartz.CGImageSourceCreateWithData(NSData.dataWithBytes_length_(data, len(data)), None)
-    if source is None or Quartz.CGImageSourceGetCount(source) < 1:
-        raise ValueError(f"'{resolved.name}' could not be decoded as an image")
-    image = Quartz.CGImageSourceCreateThumbnailAtIndex(source, 0, {
-        Quartz.kCGImageSourceCreateThumbnailFromImageAlways: True,
-        Quartz.kCGImageSourceCreateThumbnailWithTransform:   True,
-        Quartz.kCGImageSourceThumbnailMaxPixelSize:          _MAX_IMAGE_SIDE,
-    })
-    if image is None:
-        raise ValueError(f"'{resolved.name}' could not be decoded as an image")
-
-    out = NSMutableData.data()
-    dest = Quartz.CGImageDestinationCreateWithData(
-        out, "public.png" if is_png else "public.jpeg", 1, None
-    )
-    Quartz.CGImageDestinationAddImage(
-        dest, image, None if is_png else {Quartz.kCGImageDestinationLossyCompressionQuality: 0.85}
-    )
-    if not Quartz.CGImageDestinationFinalize(dest):
-        raise ValueError(f"'{resolved.name}' could not be re-encoded for the description model")
-    return bytes(out)

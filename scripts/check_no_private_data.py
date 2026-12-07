@@ -22,6 +22,11 @@ _DENIED_DIR_PREFIXES = (
     "backend/generated_files/",
 )
 
+# Directory names whose contents are runtime/personal data wherever they sit
+# (chat_uploads/ holds the user's attached photos and PDFs; its root moves
+# with LOCALIST_MCP_UPLOAD_ROOT, so it is matched at any depth).
+_DENIED_DIR_NAMES = ("chat_uploads",)
+
 # Exact paths that are never meant to be committed.
 _DENIED_EXACT_PATHS = {
     "sessions-log.md",
@@ -49,6 +54,10 @@ def is_denied(path_str: str) -> str | None:
     for prefix in _DENIED_DIR_PREFIXES:
         if path_str == prefix.rstrip("/") or path_str.startswith(prefix):
             return f"lives under {prefix!r}, a runtime/personal-data directory"
+
+    for name in _DENIED_DIR_NAMES:
+        if name in path.parts[:-1]:
+            return f"lives under a {name}/ directory, which holds personal data"
 
     if basename == ".env" or basename.startswith(".env."):
         return "looks like an env file (secrets/config)"

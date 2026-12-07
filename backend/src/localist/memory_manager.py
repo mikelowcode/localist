@@ -141,6 +141,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import bm25
+from . import chat_attachments
 from . import content_safety
 from . import wiki_maintenance_log
 from .paths import get_backend_root
@@ -2614,18 +2615,48 @@ class MemoryManager:
         The chat_turns_ad trigger keeps chat_turns_fts in sync automatically.
         Returns the number of turns deleted (0 if the conversation_id didn't
         exist — callers surface that as a 404).
+
+        The images/PDFs those turns were sent with (§11.10) are removed from
+        chat_uploads/attachments/ after the commit, best effort.
         """
         with self._lock:
             conn = self._connect()
             try:
+                attachment_ids = self._attachment_ids_where(
+                    conn, "conversation_id = ?", (conversation_id,),
+                )
                 deleted = conn.execute(
                     "DELETE FROM chat_turns WHERE conversation_id = ?",
                     (conversation_id,),
                 ).rowcount
                 conn.commit()
-                return deleted
             finally:
                 conn.close()
+        chat_attachments.remove_attachments(attachment_ids)
+        return deleted
+
+    @staticmethod
+    def _attachment_ids_where(
+        conn: sqlite3.Connection, where: str, params: tuple[Any, ...],
+    ) -> list[str]:
+        """Attachment ids in the metadata of the chat_turns matching `where`."""
+        rows = conn.execute(
+            f"SELECT metadata_json FROM chat_turns WHERE ({where}) "
+            "AND metadata_json LIKE '%\"attachments\"%'",
+            params,
+        ).fetchall()
+        ids: list[str] = []
+        for row in rows:
+            ids.extend(chat_attachments.attachment_ids_in_metadata(row[0]))
+        return ids
+
+    def referenced_attachment_ids(self) -> set[str]:
+        """Every attachment id some chat turn still refers to (§11.10)."""
+        conn = self._connect()
+        try:
+            return set(self._attachment_ids_where(conn, "1 = 1", ()))
+        finally:
+            conn.close()
 
     # -----------------------------------------------------------------------
     # Retention settings  (Settings tab)
@@ -2991,7 +3022,7 @@ class MemoryManager:
         finite doesn't force the other's.
 
         chat_turns rows are deleted outright (no lifecycle column exists on
-        that table); episodes are marked status='retracted' rather than
+        that table), along with the images/PDFs they were sent with (§11.10); episodes are marked status='retracted' rather than
         deleted, matching the existing approve/reject/retract lifecycle so
         expired episodes stay reversible (Episodes UI's "Reactivate" button)
         and are automatically excluded from every status='active' retrieval
@@ -3009,12 +3040,16 @@ class MemoryManager:
 
         chat_turns_deleted = 0
         episodes_retracted = 0
+        expired_attachment_ids: list[str] = []
 
         with self._lock:
             conn = self._connect()
             try:
                 if chat_preset is not None and chat_preset != "forever":
                     chat_cutoff = time.time() - _RETENTION_PRESET_SECONDS[chat_preset]
+                    expired_attachment_ids = self._attachment_ids_where(
+                        conn, "created_at < ?", (chat_cutoff,),
+                    )
                     chat_turns_deleted = conn.execute(
                         "DELETE FROM chat_turns WHERE created_at < ?", (chat_cutoff,)
                     ).rowcount
@@ -3037,12 +3072,15 @@ class MemoryManager:
                     "chat_turns_deleted=%d episodes_retracted=%d.",
                     chat_preset, episode_preset, chat_turns_deleted, episodes_retracted,
                 )
-                return {
-                    "chat_turns_deleted": chat_turns_deleted,
-                    "episodes_retracted": episodes_retracted,
-                }
             finally:
                 conn.close()
+
+        # Images/PDFs sent with the deleted turns (§11.10), after the commit.
+        chat_attachments.remove_attachments(expired_attachment_ids)
+        return {
+            "chat_turns_deleted": chat_turns_deleted,
+            "episodes_retracted": episodes_retracted,
+        }
 
     # -----------------------------------------------------------------------
     # Daily News Brief — preferences and same-day cache

@@ -116,6 +116,9 @@ backend/tests/output/
 backend/wiki/
 backend/raw/
 backend/generated_files/
+# Chat attachments (photos, PDFs) a user uploads in a source install — at
+# any depth, since LOCALIST_MCP_UPLOAD_ROOT can move the root.
+chat_uploads/
 
 # auditlog-core scope doc — kept local-only by design, never goes to the
 # public repo. Local reference copy only.

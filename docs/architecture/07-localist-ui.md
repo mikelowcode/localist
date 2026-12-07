@@ -1725,3 +1725,54 @@ minute, the second much less) and confirmed the Image Understanding card looks c
 waiting/Ready pill changes (9eaac40) were checked by the user in the next draft DMG: Send stays
 blocked while an image is read, the seconds counter, the "Ready" flash, and the tooltip naming the
 describing model.
+
+### 7.36 Images and PDFs in the Message, with a Full-Size View (2026-12-07)
+
+For v0.1.9, an image or PDF you attach appears in your message bubble and stays there when you come
+back to the conversation (storage, linking and cleanup: §11.10).
+
+**Shared component** `src/lib/components/MessageAttachments.svelte`, with helpers in
+`src/lib/utils/attachments.ts` (`MessageAttachment`, `attachmentUrl`, `attachmentsOf`,
+`formatBytes`). Used by the chat's user bubbles and the Episodes detail pane, so both look and
+behave the same.
+- **Images:** thumbnails 160 px high (up to 260 px wide), rounded, `object-fit: cover`, `alt` = file
+  name.
+- **PDFs:** a card with a document icon, the file name (ellipsis when long) and "PDF · size". No page
+  count (§11.10).
+- A file that fails to load (removed from disk) shows as a card saying "No longer available".
+- URLs go through `apiUrl('/api/chat/attachments/<id>')`, so dev (Vite proxy) and the desktop app
+  (Tauri) both work. Styling uses theme variables only, so light and dark both work.
+
+**Full-size view.** Clicking a thumbnail or PDF card opens a floating window over the whole app: a
+dark backdrop, a title bar with the file name and a close button, and the whole image (uncropped,
+shrunk to fit the window), or the PDF in the browser's PDF viewer in a taller window. Esc, the close
+button or a click on the backdrop closes it.
+- The user chose this over expanding the image inside the chat, or no expanding at all: a thumbnail
+  is cropped and 160 px tall, a bubble is at most 680 px wide, and a PDF card has no other way to
+  show the document.
+- **The overlay is moved to `<body>`** (a small `portal` action). Left inside the message, it was
+  boxed into the bubble: each chat turn's `.fade-in` animation (`app.css`, `animation-fill-mode:
+  both`) leaves a `transform` on the turn, and a transformed ancestor becomes the containing block of
+  a `position: fixed` child. Found in the user's visual check.
+
+**Chat panel** (`ChatPanel.svelte`).
+- Each attached file keeps its `attachment` (`{id, filename, mime_type, kind, size_bytes}`, from
+  `POST /chat/files`) and a `sent` flag.
+- On send, the attachments not yet sent go with the message: their ids to `submitTask()` (new
+  `attachment_ids` argument, sent in the JSON body), and their entries onto the live user turn as
+  `metadata.attachments`, so the thumbnails appear at once, not only after a reload. They are then
+  marked `sent` and not sent again; the model still sees every attachment's text, as before.
+- Detaching an unsent image or PDF passes `?attachment_id=` so its kept copy is deleted (§11.10).
+- Image pills under the input show a 16 px thumbnail instead of the image icon.
+- Reloaded conversations need no change: `routes/conversation/[id]/+page.svelte` already carries
+  `metadata` through.
+
+**Episodes** (`EpisodeDetailPane.svelte`): a user turn with attachments shows the same thumbnails
+and cards above its text. Types: `Task['metadata']` (`stores/tasks.ts`) and
+`EpisodeTurn['metadata']` (`stores/episodeBrowser.ts`) gain `attachments?`.
+
+**Verified.** `npm run check` (0 errors). The user checked in Chrome against the dev stack:
+thumbnails and the PDF card in the bubble, still there after reopening the conversation, the
+two-message test (only the first message has the images), Episodes, and the full-size view after the
+fix ("a vast improvement"). Still to check in the v0.1.9 DMG: HEIC served as is and the PDF view in
+WebKit; if the PDF won't open there, the card becomes non-clickable.

@@ -7,6 +7,9 @@ into the chat interface. Uploaded files are injected into every subsequent promp
 for the duration of the session via the `[SESSION FILES]` slot (Slot SF — see §3.2).
 They are not wiki documents: no ingestion, no embedding, no graph indexing, no
 persistence across backend restarts.
+(Since 2026-12-07, images and PDFs are also kept with the message they were
+sent with, for display only — §11.10. Their text still lives only in this
+session cache.)
 
 This feature bypasses the Planner routing ladder entirely. File content reaches
 the model as literal prompt text, not as retrieved corpus context.
@@ -208,3 +211,86 @@ defaulted and `wiki_pin`, including the pin-specific oversized-page message),
 class in `tests/test_prompt_builder.py` covering the "(from the vault)"
 labeling.
 
+
+### 11.10 Images and PDFs Kept with the Message (2026-12-07)
+
+For v0.1.9, an image or PDF attached to a chat is shown in the message it was sent with, and stays
+there after a restart (UI: §7.36). The session file cache itself is unchanged: the model still sees
+every attachment's text through Slot SF, for the session only (§11.1). What's new is a copy of the
+file, kept with the conversation.
+
+**Storage** (`backend/src/localist/chat_attachments.py`). `POST /chat/files` still reads the upload
+into the session cache and still writes the by-name copy used for wiki ingest. For images and PDFs it
+also keeps a copy under a random id (`uuid4().hex`, 32 lowercase hex characters):
+
+| File | Contents |
+|---|---|
+| `chat_uploads/attachments/<id><ext>` | The file as uploaded |
+| `chat_uploads/attachments/<id>.json` | `{filename, mime_type, kind, size_bytes, ext}` |
+| `chat_uploads/attachments/<id>.preview.jpg` | HEIC only, when Quartz is available |
+
+- `chat_uploads/` is under `LOCALIST_MCP_UPLOAD_ROOT` (default: the backend folder; in the desktop
+  app, `~/Library/Application Support/Localist/`). It is git-ignored at any depth and refused by
+  `scripts/check_no_private_data.py`, so a source install can't commit someone's photos.
+- The response adds `attachment_id`, `mime_type`, `kind` (`"image"` or `"pdf"`) and `size_bytes`.
+  Text files get no id. If the copy can't be written, the upload still succeeds, without an id.
+- Ids fix two old problems: two uploads with the same name overwrote each other's by-name copy, and
+  detaching deleted it.
+- **HEIC.** Only WebKit displays HEIC. When `import Quartz` works (a source install with `[ocr]`,
+  which is how the dev UI runs in Chrome), the upload also writes a JPEG copy, longest side 2048 px,
+  through `mcp_server/image_codec.reencode_image()`. That helper is the ImageIO code moved out of
+  `ocr_ollama._prepare_image()`, which now calls it. The packaged backend is built without `[ocr]`
+  (Quartz ships only in the sidecar, §22.15), so it skips the copy and serves the HEIC itself; the
+  desktop app's WebKit view displays it natively. No new dependency.
+
+**Linking.** `TaskRequest.attachment_ids: list[str]` (at most 50). In both `POST /task` and
+`POST /task/stream`, the user turn's `metadata_json` gets
+`{"attachments": [{"id", "filename", "mime_type", "kind", "size_bytes"}]}`
+(`chat_attachments.entries_for_turn`). An id is kept only if it matches `^[0-9a-f]{32}$`, its info
+file exists and names a known extension, and its file exists; unknown, malformed and repeated ids
+are dropped with a warning, never an error. The ids are not put in `context`, so they never reach the
+planner or the agents. No schema change: `chat_turns.metadata_json` already existed (§12.9); the
+schema stays at v21.
+
+The frontend sends only the attachments added since the previous message (§7.36), so each image
+belongs to exactly one message. Messages sent before this change stay text-only: there's no reliable
+way to tell which old message a file belonged to.
+
+**Serving.** `GET /chat/attachments/{id}` returns the file inline with its stored MIME type, or the
+JPEG copy for a HEIC that has one. The path is built only from the validated id and a known
+extension, so it can't leave `chat_uploads/attachments/`; anything else is a 404.
+`Cache-Control: private, max-age=31536000, immutable`, since an id's content never changes.
+
+**Cleanup.** Removal is best effort everywhere: a file that can't be deleted is logged and never
+fails the operation it belongs to.
+
+- **Deleting a conversation** (`MemoryManager.delete_conversation`) and **Data Retention**
+  (`sweep_expired_memory`, chat history preset) collect the attachment ids from the turns they delete,
+  then remove those files after the commit (`chat_attachments.remove_attachments`).
+- **Startup sweep** (`main.py` lifespan, after the retention sweep):
+  - `sweep_orphans` removes attachments no turn refers to (`MemoryManager.referenced_attachment_ids`)
+    once all their files are more than 24 hours old: uploads attached and never sent, or left by a
+    failed removal.
+  - `sweep_stale_uploads` removes files directly in `chat_uploads/` that are more than 24 hours old:
+    the by-name copies (normally removed on detach, but the list of attached files is lost on
+    restart, so they used to stay for good) and any OCR temp file a crash left. Subfolders and hidden
+    files are left alone.
+  - Logged as `Chat attachment sweep at startup — removed=N stale_upload_copies=N`.
+- **Detaching** before sending: `DELETE /chat/files/{filename}?attachment_id=<id>` also removes the
+  kept copy, unless a turn already refers to the id (then it belongs to that message and stays).
+
+**PDFs** get a file card with name and size. No page count: only the sidecar can open PDFs
+(pypdfium2 is in `[ocr]`) and `ocr_extract` returns text only. A possible follow-up.
+
+**Tests.** `backend/tests/test_chat_attachments.py` (48 tests): upload ids and kinds, same-name
+uploads, detach keeping or removing the copy, HEIC copy with and without Quartz, metadata on the
+user turn in both task paths, malformed/unknown/traversal ids, serving, conversation delete,
+retention, both startup sweeps (including the 24-hour limit), and removal failures. Suite: 2552
+passed.
+
+**Live check** (dev stack, throwaway conversation; 2026-12-07). A JPEG and a PDF sent in one message
+and a HEIC in the next were saved on the right turns and served with the right types (HEIC as its
+JPEG copy); the reply described the image. After a restart every file still loaded and the sweep
+removed nothing. Detaching an unsent image removed its files; a sent one stayed. The user checked
+the chat and Episodes in the browser and deleted both test chats; their files were gone. The
+desktop app (HEIC without a copy, PDF in WebKit) is checked with the v0.1.9 DMG.

@@ -157,6 +157,7 @@ from .conversational_agent import ConversationalAgent
 from . import github_watch
 from . import hacker_news
 from . import log_file
+from . import chat_attachments
 from .mcp_server.ocr import get_upload_root as _ocr_upload_root
 from .mcp_server.ocr import OCR_MIME_BY_EXTENSION as _OCR_MIME_BY_EXTENSION
 from .mcp_server.file_ops import write_file as _write_generated_file
@@ -1087,6 +1088,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception as exc:
         logger.warning("Retention sweep failed at startup (non-fatal): %s", exc)
 
+    # Chat attachments no message refers to and older than 24 h — attached
+    # but never sent, or left behind by a failed removal — plus the by-name
+    # upload copies older than 24 h, which outlive a restart (§11.10).
+    try:
+        referenced = await asyncio.to_thread(memory_manager.referenced_attachment_ids)
+        orphans = await asyncio.to_thread(chat_attachments.sweep_orphans, referenced)
+        stale = await asyncio.to_thread(chat_attachments.sweep_stale_uploads)
+        logger.info(
+            "Chat attachment sweep at startup — removed=%d stale_upload_copies=%d", orphans, stale,
+        )
+    except Exception as exc:
+        logger.warning("Chat attachment sweep failed at startup (non-fatal): %s", exc)
+
     # -- Store resolved paths in state so endpoints can inject them ----------
 
     _state.wiki_dir      = wiki_dir
@@ -1185,6 +1199,9 @@ class TaskRequest(BaseModel):
     metadata:           dict[str, Any]   = Field(default_factory=dict)
     conversation_id:    str              = Field(..., min_length=1)
     conversation_title: str | None       = Field(default=None)
+    # Images/PDFs sent with this message (§11.10): ids from POST /chat/files.
+    # Recorded on the user turn only; never passed to the planner or agents.
+    attachment_ids:     list[str]        = Field(default_factory=list, max_length=50)
 
 
 class TaskResponse(BaseModel):
@@ -2093,6 +2110,22 @@ def _persist_chat_turn(
         logger.warning("Failed to persist chat turn (role=%s, task_id=%s).", role, task_id, exc_info=True)
 
 
+def _user_turn_metadata(attachment_ids: list[str]) -> dict[str, Any] | None:
+    """
+    The user turn's metadata: {"attachments": [...]} for the images/PDFs sent
+    with the message (chat_attachments.entries_for_turn drops unknown ids),
+    or None when there are none. Never raises.
+    """
+    if not attachment_ids:
+        return None
+    try:
+        entries = chat_attachments.entries_for_turn(attachment_ids)
+    except Exception:
+        logger.warning("Could not look up the message's attachments.", exc_info=True)
+        return None
+    return {"attachments": entries} if entries else None
+
+
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
@@ -2121,6 +2154,7 @@ async def post_task(request: TaskRequest) -> TaskResponse:
 
     _persist_chat_turn(
         "user", request.instruction, request.task_id, request.conversation_id,
+        metadata           = _user_turn_metadata(request.attachment_ids),
         conversation_title = request.conversation_title,
     )
 
@@ -2181,6 +2215,7 @@ async def post_task_stream(request: TaskRequest) -> StreamingResponse:
         _stream_task(
             controller, runtime, task_dict, request.task_id,
             request.conversation_id, request.conversation_title,
+            attachment_ids = request.attachment_ids,
         ),
         media_type = "text/event-stream",
         headers    = {
@@ -3729,8 +3764,14 @@ async def attach_chat_file(file: UploadFile = File(...)):
     panel. Removed by DELETE /chat/files/{filename} (detach_chat_file), same
     as the session_files cache entry it accompanies.
 
+    Images and PDFs are also kept under their own id in
+    chat_uploads/attachments/ (chat_attachments.save_attachment, §11.10), so
+    they can be shown in the message they are sent with: two uploads with the
+    same name get separate copies, and detaching doesn't touch them.
+
     Returns 200 + {filename, token_estimate, path} on success, plus
-    {described_by, description_error} for images (_image_description_info).
+    {described_by, description_error} for images (_image_description_info),
+    plus {attachment_id, mime_type, kind, size_bytes} for images and PDFs.
     Returns 400 + {detail} on rejection (type, size, or budget).
     Returns 422 on encoding failure (binary/non-UTF-8 text file) or OCR
     failure (unsupported/unreadable image or PDF, or nothing found in an
@@ -3765,17 +3806,25 @@ async def attach_chat_file(file: UploadFile = File(...)):
     }
     if ext in _OCR_MIME_BY_EXTENSION and _OCR_MIME_BY_EXTENSION[ext].startswith("image/"):
         response.update(_image_description_info(content))
+    kept = await asyncio.to_thread(chat_attachments.save_attachment, raw, stable_name)
+    if kept is not None:
+        response.update(kept)
     return response
 
 
 @app.delete("/chat/files/{filename}")
-async def detach_chat_file(filename: str):
+async def detach_chat_file(filename: str, attachment_id: str | None = None):
     """
     Remove a file from the ephemeral session file cache by filename.
 
     Also unlinks the stable chat_uploads/ copy attach_chat_file persists for
     upload attachments (a no-op for wiki_pin attachments, which never get
     one). Best-effort — a missing file on disk doesn't fail the request.
+
+    attachment_id (optional, §11.10): the id the upload returned, for an
+    attachment detached before it was sent. Its kept copy is removed too —
+    unless a message already refers to it, in which case it belongs to that
+    message and stays.
 
     Returns 200 + {removed: true} if found and removed.
     Returns 404 if the filename was not in the cache.
@@ -3785,7 +3834,51 @@ async def detach_chat_file(filename: str):
         raise HTTPException(status_code=404, detail=f"'{filename}' not found in session files.")
     stable_name = os.path.basename(filename)
     (_ocr_upload_root() / stable_name).unlink(missing_ok=True)
+    if attachment_id and chat_attachments.is_valid_id(attachment_id):
+        await asyncio.to_thread(_remove_unsent_attachment, attachment_id)
     return {"removed": True}
+
+
+def _remove_unsent_attachment(attachment_id: str) -> None:
+    """
+    Remove a detached attachment's kept copy unless a message refers to it.
+    With no memory manager the reference can't be checked, so it stays (the
+    startup sweep removes it later if it is unsent). Never raises.
+    """
+    mm = _state.memory_manager
+    if mm is None:
+        return
+    try:
+        if attachment_id in mm.referenced_attachment_ids():
+            return
+    except Exception:
+        logger.warning("Could not check whether attachment %s was sent.", attachment_id, exc_info=True)
+        return
+    chat_attachments.remove_attachments([attachment_id])
+
+
+@app.get("/chat/attachments/{attachment_id}")
+async def get_chat_attachment(attachment_id: str):
+    """
+    Serve an image or PDF kept with a chat message (§11.10), shown inline.
+
+    attachment_id must be 32 lowercase hex characters; the file is looked up
+    only inside chat_uploads/attachments/. A HEIC photo is served as its JPEG
+    preview when one was made at upload.
+
+    Returns 200 + the file, or 404 for a malformed or unknown id.
+    """
+    found = await asyncio.to_thread(chat_attachments.file_for_serving, attachment_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Attachment not found.")
+    path, media_type, filename = found
+    return FileResponse(
+        path,
+        media_type               = media_type,
+        filename                 = filename,
+        content_disposition_type = "inline",
+        headers                  = {"Cache-Control": "private, max-age=31536000, immutable"},
+    )
 
 
 @app.post("/chat/pin-wiki-page")
@@ -4929,6 +5022,7 @@ async def _stream_task(
     task_id:            str,
     conversation_id:    str,
     conversation_title: str | None = None,
+    attachment_ids:     list[str] | None = None,
 ) -> AsyncIterator[str]:
     """
     Async generator that drives the streaming endpoint.
@@ -4949,6 +5043,7 @@ async def _stream_task(
 
     _persist_chat_turn(
         "user", task_dict["instruction"], task_id, conversation_id,
+        metadata           = _user_turn_metadata(attachment_ids or []),
         conversation_title = conversation_title,
     )
 

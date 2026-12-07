@@ -1,4 +1,5 @@
 import { writable, get } from 'svelte/store';
+import type { MessageAttachment } from '$lib/utils/attachments';
 import { apiUrl } from '$lib/api';
 
 export type TaskStatus = 'idle' | 'planning' | 'streaming' | 'complete' | 'failed';
@@ -54,6 +55,8 @@ export interface Task {
       swapped:   boolean;
       fell_back: boolean;
     };
+    // Images/PDFs sent with a user message (backend §11.10).
+    attachments?:      MessageAttachment[];
     chart?: {
       png_path: string;
       chart_config: {
@@ -182,7 +185,8 @@ export function submitTask(
   context: Record<string, unknown> = {},
   task_id?: string,
   conversation_id?: string,
-  conversation_title?: string
+  conversation_title?: string,
+  attachment_ids: string[] = []
 ): Promise<string> {
   const id = task_id ?? crypto.randomUUID();
   const task = createTask(id, instruction);
@@ -201,6 +205,7 @@ export function submitTask(
     context: { session_id: SESSION_ID, ...context },
     conversation_id,
     conversation_title,
+    attachment_ids,
   });
 
   return new Promise<string>((resolve) => {

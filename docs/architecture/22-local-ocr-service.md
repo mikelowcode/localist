@@ -688,3 +688,8 @@ in the "Vision unavailable" message, which said "not installed" and hid this.
 session-file token budget (a described image is about 100–200 tokens).
 Commits 119ff61 (Apple analysis), b6f87af (description), 0f7983a (upload
 wiring + Settings).
+
+**Kept with the message (2026-12-07).** In v0.1.9 an uploaded image or PDF is also
+kept under its own id and shown in the message it was sent with (§11.10, §7.36). The ImageIO
+code in `_prepare_image()` moved to `mcp_server/image_codec.reencode_image()`, shared with the HEIC
+JPEG copy made at upload; `read_image`'s behaviour is unchanged.

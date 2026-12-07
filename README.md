@@ -134,8 +134,9 @@ The details are in [PRIVACY.md](PRIVACY.md).
 
 ## What's new
 
-**In v0.1.9:** Localist can now understand the photos you attach, the app is less than half its
-previous size, and **Tell me more** on Hacker News stories works properly.
+**In v0.1.9:** Localist can now understand the photos you attach, and they stay in the conversation
+with your PDFs; the app is less than half its previous size; and **Tell me more** on Hacker News
+stories works properly.
 
 See the [changelog](CHANGELOG.md) for every version.
 

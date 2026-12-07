@@ -5,6 +5,8 @@
   import WorkflowSteps from '$lib/components/WorkflowSteps.svelte';
   import EpisodeAnnotations from '$lib/components/EpisodeAnnotations.svelte';
   import { assistantName } from '$lib/stores/assistantName';
+  import MessageAttachments from '$lib/components/MessageAttachments.svelte';
+  import { attachmentsOf } from '$lib/utils/attachments';
 
   $: selected = $episodeTurns.find((t) => t.id === $selectedEpisodeId) ?? null;
 
@@ -40,6 +42,12 @@
       <span class="role-badge role-{selected.role}">{selected.role === 'user' ? 'You' : $assistantName.assistant_name}</span>
       <span class="detail-date">{formatDate(selected.created_at)}</span>
     </div>
+
+    {#if selected.role === 'user' && attachmentsOf(selected.metadata).length > 0}
+      {#key selected.id}
+        <MessageAttachments attachments={attachmentsOf(selected.metadata)} />
+      {/key}
+    {/if}
 
     <div class="detail-content">{selected.content}</div>
 

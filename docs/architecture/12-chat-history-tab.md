@@ -478,3 +478,10 @@ every step of this arc.
 
 No frontend test coverage was added (§12.7, Open Item 3).
 
+### 12.9 Attachments in `metadata_json` (2026-12-07)
+
+A user turn sent with images or PDFs records them in its existing `metadata_json` as
+`{"attachments": [{"id", "filename", "mime_type", "kind", "size_bytes"}]}`; no schema change (still
+v21). `GET /chat/history` already returns `metadata`, so a reloaded conversation shows them (§7.36).
+`delete_conversation()` and the chat-history retention sweep now also delete those turns' files, and
+startup removes files no turn refers to. Full detail: §11.10.
