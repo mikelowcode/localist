@@ -118,7 +118,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .paths import get_backend_root, get_resource_root
+from .paths import get_backend_root, get_resource_root, resolve_configured_path, resolve_data_dirs
+from .folder_listing import list_folder
 
 from dotenv import load_dotenv
 load_dotenv(get_backend_root() / ".env")
@@ -955,9 +956,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # unchanged, join a relative one onto root instead of leaving it
     # cwd-dependent, same as an unset value already resolved.
 
-    wiki_dir      = _resolve_configured_path(settings.wiki_dir,      project_root, "wiki")
-    raw_dir       = _resolve_configured_path(settings.raw_dir,       project_root, "raw")
-    generated_dir = _resolve_configured_path(settings.generated_dir, project_root, "generated_files")
+    # wiki/raw/generated go through paths.resolve_data_dirs(), the same
+    # function localist-mcp's list_files tool uses, so both processes find
+    # the same folders.
+    _data_dirs = resolve_data_dirs(
+        {"wiki": settings.wiki_dir, "raw": settings.raw_dir, "generated": settings.generated_dir},
+        project_root,
+    )
+    wiki_dir      = _data_dirs["wiki"]
+    raw_dir       = _data_dirs["raw"]
+    generated_dir = _data_dirs["generated"]
     memory_db     = _resolve_configured_path(settings.memory_db,     project_root, "localist_memory.db")
     # Created if missing — in the source tree these are already guaranteed
     # to exist via git-tracked .gitkeep files, but a frozen build's fresh
@@ -2031,20 +2039,10 @@ def _require_memory_manager() -> MemoryManager:
     return _state.memory_manager
 
 
-def _resolve_configured_path(value: str | None, root: Path, filename: str) -> Path:
-    """
-    Resolve one LOCALIST_* path override against root, rather than trusting
-    it's already absolute (documented, not previously enforced — see the
-    call site's comment in the startup path-resolution block).
-
-    Unset/empty -> root/filename (existing default behaviour, unchanged).
-    Absolute value -> passed through unchanged (existing behaviour).
-    Relative value -> joined onto root instead of staying Path.cwd()-relative.
-    """
-    if not value:
-        return root / filename
-    p = Path(value)
-    return p if p.is_absolute() else root / p
+# Moved to paths.py (2026-12-08) so localist-mcp resolves the wiki/raw/
+# generated folders by the same rules; kept under this name for the other
+# path settings below.
+_resolve_configured_path = resolve_configured_path
 
 
 def _enrich_context(context: dict[str, Any]) -> dict[str, Any]:
@@ -3333,11 +3331,7 @@ async def get_files_raw() -> FilesResponse:
     raw_dir = _state.raw_dir
     if not raw_dir.exists():
         return FilesResponse(files=[])
-    files = [
-        _file_entry(p, "raw")
-        for p in sorted(raw_dir.iterdir())
-        if p.is_file() and p.suffix.lower() in {".md", ".txt", *_OCR_MIME_BY_EXTENSION}
-    ]
+    files = [_file_entry(p, "raw") for p in list_folder("raw", raw_dir)]
     return FilesResponse(files=files)
 
 
@@ -3359,11 +3353,7 @@ async def get_files_wiki() -> FilesResponse:
     wiki_dir = _state.wiki_dir
     if not wiki_dir.exists():
         return FilesResponse(files=[])
-    files = [
-        _file_entry(p, "wiki")
-        for p in sorted(wiki_dir.iterdir())
-        if p.is_file() and p.suffix == ".md" and p.name not in META_WIKI_FILENAMES
-    ]
+    files = [_file_entry(p, "wiki") for p in list_folder("wiki", wiki_dir)]
     return FilesResponse(files=files)
 
 
@@ -3379,11 +3369,7 @@ async def get_files_generated() -> FilesResponse:
     generated_dir = _state.generated_dir
     if not generated_dir.exists():
         return FilesResponse(files=[])
-    files = [
-        _file_entry(p, "generated")
-        for p in sorted(generated_dir.iterdir())
-        if p.is_file() and not p.name.startswith(".")
-    ]
+    files = [_file_entry(p, "generated") for p in list_folder("generated", generated_dir)]
     return FilesResponse(files=files)
 
 

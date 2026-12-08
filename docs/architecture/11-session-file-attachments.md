@@ -292,5 +292,6 @@ passed.
 and a HEIC in the next were saved on the right turns and served with the right types (HEIC as its
 JPEG copy); the reply described the image. After a restart every file still loaded and the sweep
 removed nothing. Detaching an unsent image removed its files; a sent one stayed. The user checked
-the chat and Episodes in the browser and deleted both test chats; their files were gone. The
-desktop app (HEIC without a copy, PDF in WebKit) is checked with the v0.1.9 DMG.
+the chat and Episodes in the browser and deleted both test chats; their files were gone. In the
+v0.1.9 draft DMG (fcb4ea9) the user confirmed a HEIC photo shows without the JPEG copy and a PDF
+opens in the full-size view.

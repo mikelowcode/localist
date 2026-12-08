@@ -31,6 +31,22 @@ export const tips: Tip[] = [
 		example: '/wikipedia the transistor',
 		description: 'Looks the topic up on Wikipedia and reads the best-matching article; falls back to a web search if nothing matches.'
 	},
+	{
+		id: 'slash-files',
+		category: 'slash-command',
+		trigger: '/files',
+		example: '/files wiki',
+		description: 'Lists the files in your wiki, raw and generated folders (names, titles and dates). Add wiki, raw or generated to list one folder.'
+	},
+
+	// List files
+	{
+		id: 'list-files',
+		category: 'keyword',
+		trigger: 'list the files in my wiki / what\'s in my raw folder',
+		example: 'how many pages are in my wiki?',
+		description: 'Answers from your real wiki, raw and generated folders, the same files the Files sidebar shows.'
+	},
 
 	// Ingest
 	{

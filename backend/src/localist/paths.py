@@ -80,3 +80,57 @@ def get_resource_root() -> Path:
         return Path(sys._MEIPASS)  # type: ignore[attr-defined]
 
     return _source_tree_root()
+
+
+# ── User data folders (wiki / raw / generated) ───────────────────────────────
+#
+# One answer for "where are the wiki, raw and generated folders", shared by
+# the backend's startup and localist-mcp's list_files tool (2026-12-08), so
+# the two processes can't work out different folders. Both load the same
+# .env (get_backend_root() / ".env") before calling this, and the folders
+# are fixed for the life of the process.
+
+# kind -> (LOCALIST_* setting, default folder name under get_backend_root())
+DATA_DIR_SETTINGS: dict[str, tuple[str, str]] = {
+    "wiki":      ("LOCALIST_WIKI_DIR",      "wiki"),
+    "raw":       ("LOCALIST_RAW_DIR",       "raw"),
+    "generated": ("LOCALIST_GENERATED_DIR", "generated_files"),
+}
+
+
+def resolve_configured_path(value: str | None, root: Path, filename: str) -> Path:
+    """
+    Resolve one LOCALIST_* path override against root, rather than trusting
+    it's already absolute (documented, not previously enforced — see the
+    call site's comment in main.py's startup path-resolution block).
+
+    Unset/empty -> root/filename (existing default behaviour, unchanged).
+    Absolute value -> passed through unchanged (existing behaviour).
+    Relative value -> joined onto root instead of staying Path.cwd()-relative.
+    """
+    if not value:
+        return root / filename
+    p = Path(value)
+    return p if p.is_absolute() else root / p
+
+
+def resolve_data_dirs(
+    values: dict[str, str | None] | None = None,
+    root:   Path | None = None,
+) -> dict[str, Path]:
+    """
+    Return {"wiki": Path, "raw": Path, "generated": Path}.
+
+    values maps kind -> the configured setting (None/"" = unset). Omitted,
+    each is read from its LOCALIST_* environment variable — localist-mcp's
+    path. The backend passes its Settings values instead, so a test that
+    builds Settings directly still decides the folders. root defaults to
+    get_backend_root().
+    """
+    root = root if root is not None else get_backend_root()
+    if values is None:
+        values = {kind: os.environ.get(env) for kind, (env, _) in DATA_DIR_SETTINGS.items()}
+    return {
+        kind: resolve_configured_path(values.get(kind), root, default)
+        for kind, (_, default) in DATA_DIR_SETTINGS.items()
+    }

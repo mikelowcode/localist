@@ -1625,6 +1625,11 @@ class ControllerAgent:
                         "leaving context task_id unchanged.",
                         task.context["task_id"], task.task_id,
                     )
+                # list_files' folders come from the plan (Priority 2b or
+                # "/files"); always set so a reused context can't carry
+                # another turn's choice. Empty = all three.
+                if "list_files" in plan.tools_to_call:
+                    task.context["list_files_kinds"] = list(plan.list_files_kinds)
                 dispatched_tool_results = dispatcher.dispatch(
                     tools_to_call = plan.tools_to_call,
                     instruction   = task.instruction,

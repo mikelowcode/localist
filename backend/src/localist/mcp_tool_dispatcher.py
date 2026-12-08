@@ -662,6 +662,76 @@ def _format_fetch_result_text(url: str, data: dict) -> str:
     )
 
 
+# list_files prompt text (2026-12-08). Slot 5 holds about 6,000 characters
+# (prompt_builder._CEIL_TOOL * 4) and cuts mid-line past that, so the listing
+# stops itself well short, at a line boundary, with an explicit "…and N more".
+_LIST_FILES_MAX_ENTRIES = 80
+_LIST_FILES_MAX_CHARS   = 4500
+_LIST_FILES_NAME_CHARS  = 80
+_LIST_FILES_TITLE_CHARS = 60
+_LIST_FILES_NOUN = {"wiki": ("page", "pages")}
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _format_file_listing(data: dict[str, Any]) -> str:
+    """
+    list_files' JSON as Slot 5 text, e.g.
+
+        wiki — 9 pages (folder: wiki):
+        - afm-ecosystem.md — "AFM Ecosystem" — changed 2026-08-01
+        raw — no files (folder: raw)
+
+    Every folder asked for gets its header line, even past the cut-off, so
+    the model always has each folder's true count.
+    """
+    lines: list[str] = []
+    used_entries = 0
+    used_chars = 0
+    for folder in data.get("folders", []):
+        kind  = str(folder.get("kind", "?"))
+        where = str(folder.get("folder", kind))
+        total = int(folder.get("total", 0))
+        files = folder.get("files") or []
+        one, many = _LIST_FILES_NOUN.get(kind, ("file", "files"))
+
+        if not folder.get("exists", True):
+            header = f"{kind} — the folder doesn't exist yet, so no {many} (folder: {where})"
+        elif total == 0:
+            header = f"{kind} — no {many} (folder: {where})"
+        else:
+            header = f"{kind} — {total} {one if total == 1 else many} (folder: {where}):"
+        lines.append(header)
+        used_chars += len(header) + 1
+
+        shown = 0
+        for f in files:
+            name  = _clip(str(f.get("filename", "")), _LIST_FILES_NAME_CHARS)
+            title = f.get("title")
+            entry = f"- {name}"
+            if title:
+                entry += f' — "{_clip(str(title), _LIST_FILES_TITLE_CHARS)}"'
+            if f.get("modified"):
+                entry += f" — changed {f['modified']}"
+            if (
+                used_entries >= _LIST_FILES_MAX_ENTRIES
+                or used_chars + len(entry) + 1 > _LIST_FILES_MAX_CHARS
+            ):
+                break
+            lines.append(entry)
+            used_entries += 1
+            used_chars += len(entry) + 1
+            shown += 1
+
+        if 0 < total and shown < total:
+            more = f"- …and {total - shown} more (see the Files sidebar)"
+            lines.append(more)
+            used_chars += len(more) + 1
+
+    return "\n".join(lines)
+
 class MCPToolDispatcher:
     """
     "file_op", "url_fetch", "web_search", "chart", and
@@ -801,6 +871,10 @@ class MCPToolDispatcher:
                 elif tool_name == "wikipedia_search":
                     results.extend(
                         await self._run_wikipedia_search(session, connect_error, instruction, ctx)
+                    )
+                elif tool_name == "list_files":
+                    results.append(
+                        await self._run_list_files(session, connect_error, instruction, ctx)
                     )
                 elif tool_name == "research":
                     results.extend(
@@ -2510,6 +2584,81 @@ class MCPToolDispatcher:
             tool_name  = "hacker_news_search",
             parameters = params_str,
             result     = data.get("result_text", ""),
+            success    = True,
+        )
+
+    # -----------------------------------------------------------------------
+    # list_files — served by localist-mcp (2026-12-08)
+    # -----------------------------------------------------------------------
+
+    async def _run_list_files(
+        self,
+        session:       ClientSession | None,
+        connect_error: Exception | None,
+        instruction:   str,
+        context:       dict[str, Any],
+    ) -> ToolResult:
+        """
+        List the user's wiki / raw / generated folders via localist-mcp's
+        list_files tool. context["list_files_kinds"] picks the folders (the
+        router sets it); absent or empty means all three. The tool takes
+        folder kinds only, never a path.
+
+        The result is plain text for Slot 5 (_format_file_listing): one block
+        per folder, an empty folder said in words, long lists cut off at a
+        line boundary. On 2026-12-07 "list the files in my wiki" got a
+        made-up answer because nothing listed the folder; an explicit
+        "no files" line matters as much as the names.
+        """
+        kinds = [str(k) for k in (context.get("list_files_kinds") or [])]
+        params_str = f"kinds={kinds!r}" if kinds else "kinds=all"
+
+        if session is None:
+            return ToolResult(
+                tool_name  = "list_files",
+                parameters = params_str,
+                result     = f"ERROR: localist-mcp unreachable — {connect_error}",
+                success    = False,
+            )
+
+        tool_args: dict[str, Any] = {"kinds": kinds} if kinds else {}
+        try:
+            text, is_error = await self._call_mcp_tool(session, "list_files", tool_args)
+        except Exception as exc:
+            logger.warning(
+                "MCPToolDispatcher: localist-mcp unreachable for list_files kinds=%r: %s",
+                kinds, exc,
+            )
+            return ToolResult(
+                tool_name  = "list_files",
+                parameters = params_str,
+                result     = f"ERROR: localist-mcp unreachable — {exc}",
+                success    = False,
+            )
+
+        if is_error:
+            return ToolResult(
+                tool_name  = "list_files",
+                parameters = params_str,
+                result     = _normalize_mcp_error_text(text),
+                success    = False,
+            )
+
+        try:
+            data = json.loads(text)
+            result_text = _format_file_listing(data)
+        except Exception as exc:
+            return ToolResult(
+                tool_name  = "list_files",
+                parameters = params_str,
+                result     = f"ERROR: failed to parse list_files response — {exc}",
+                success    = False,
+            )
+
+        return ToolResult(
+            tool_name  = "list_files",
+            parameters = params_str,
+            result     = result_text,
             success    = True,
         )
 

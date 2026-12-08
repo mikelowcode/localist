@@ -1801,5 +1801,25 @@ and cards above its text. Types: `Task['metadata']` (`stores/tasks.ts`) and
 **Verified.** `npm run check` (0 errors). The user checked in Chrome against the dev stack:
 thumbnails and the PDF card in the bubble, still there after reopening the conversation, the
 two-message test (only the first message has the images), Episodes, and the full-size view after the
-fix ("a vast improvement"). Still to check in the v0.1.9 DMG: HEIC served as is and the PDF view in
-WebKit; if the PDF won't open there, the card becomes non-clickable.
+fix ("a vast improvement"). Checked by the user in the v0.1.9 draft DMG (fcb4ea9): a HEIC photo
+shows as a normal thumbnail (served as is, no JPEG copy), and a PDF card opens the whole document in
+the full-size view in WebKit, so the card stays clickable.
+
+### 7.37 "P2 · Files" and "P0 · /files" Labels, and `/files` in Tips (2026-12-08)
+
+Asking what's in your folders ("list the files in my wiki", `/files`) now answers from the real
+folders (§4.2 Priority 2b, §14.22). The UI changes are small:
+
+- **Reply labels** (`ChatPanel.svelte`, `priorityInfo()` / `p0Provenance()`). Priority 2b shares the
+  number 2 with memory commands, so the label checks `tools_fired` first: "P2 · Files" when it
+  includes `list_files`, otherwise "P2 · Memory write" as before. `/files` shows "P0 · /files". Both
+  use the `prov-tool` style.
+- **Tips** (`lib/data/tips.ts`): a `/files` slash-command tip after `/wikipedia` (example
+  `/files wiki`), and a keyword tip, "list the files in my wiki / what's in my raw folder".
+
+No other UI change: the answer is an ordinary reply. There's no Settings switch for the route;
+`LOCALIST_LIST_FILES_ENABLED` is a `.env` line only.
+
+*Verified.* `npm run check` clean. Live in dev through `/task/stream`, the five listing messages came
+back with `priority` 2 or 0 and `tools_fired: ["list_files"]`, which these labels read. The user then
+moved on to the docs phase; a separate confirmation of the labels on screen wasn't given.

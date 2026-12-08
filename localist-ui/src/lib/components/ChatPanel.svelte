@@ -434,6 +434,7 @@
     if (fired.includes('wikipedia_search')) return { label: 'P0 · /wikipedia', cls: 'prov-web' };
     if (fired.includes('research'))         return { label: 'P0 · /research',  cls: 'prov-web' };
     if (fired.includes('chart'))            return { label: 'P0 · /chart',     cls: 'prov-tool' };
+    if (fired.includes('list_files'))       return { label: 'P0 · /files',     cls: 'prov-tool' };
     return { label: 'P0 · Command', cls: 'prov-tool' };
   }
 
@@ -458,7 +459,11 @@
     switch (p.priority) {
       case 0:  return p0Provenance(p);
       case 1:  return { label: 'P1 · Direct',        cls: 'prov-direct' };
-      case 2:  return { label: 'P2 · Memory write',  cls: 'prov-memory' };
+      // Priority 2b (planner.py _priority2b_list_files, 2026-12-08) shares
+      // the number 2 with memory commands; tools_fired tells them apart.
+      case 2:  return (p.tools_fired ?? []).includes('list_files')
+                 ? { label: 'P2 · Files',         cls: 'prov-tool' }
+                 : { label: 'P2 · Memory write',  cls: 'prov-memory' };
       case 3:  return p3Provenance(p);
       case 4:  return { label: 'P4 · Vault',          cls: 'prov-rag' };
       case 5:  return { label: 'P5 · Episodic',       cls: 'prov-episodic' };

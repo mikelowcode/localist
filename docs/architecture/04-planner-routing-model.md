@@ -20,7 +20,7 @@ All lower priorities are skipped.
 
 | | |
 |---|---|
-| **Condition** | Instruction, after stripping surrounding whitespace and lowercasing, either equals or begins with a leading `/chart`, `/research` or `/wikipedia` token (`_SLASH_COMMAND_TOOL_MAP`, `Planner._priority0_slash_command()`). A mid-sentence occurrence (not a leading token) does not match. |
+| **Condition** | Instruction, after stripping surrounding whitespace and lowercasing, either equals or begins with a leading `/chart`, `/research`, `/wikipedia` or `/files` token (`_SLASH_COMMAND_TOOL_MAP`, `Planner._priority0_slash_command()`). A mid-sentence occurrence (not a leading token) does not match. *(2026-12-08: `/files` added — see Priority 2b. Words after it pick the folders: `wiki`, `raw`, `generated`/`saved`, `vault` = wiki + raw; none = all three. They go in `RoutingPlan.list_files_kinds`. It ignores `LOCALIST_LIST_FILES_ENABLED`.)* |
 | **Action** | Route directly to `ConversationalAgent` with `tools_to_call = [<mapped tool>]`, `compound = True`, `priority = 0`, `tool_signal_source = "slash_command"`. Runs before `_detect_compound()` and every other priority — nothing below Priority 0 is evaluated once it matches. |
 | **Rationale** | An explicit, user-invoked escape hatch to force a specific tool regardless of what the normal detection paths would otherwise decide. `/chart` bypasses `_CHART_KEYWORDS` keyword matching entirely (fires even on a bare `/chart` with no data). `/research` bypasses **both** the `research_intent` semantic-upgrade threshold and `LOCALIST_RESEARCH_LOOP_ENABLED` (§18.2) — the research loop runs even when that flag is off, since the user asked for it directly. `/wikipedia` (2026-11-15) forces `wikipedia_search` regardless of `LOCALIST_WIKIPEDIA_ENABLED`, by the same rule (§14.21.2). |
 | **Notes** | *(2026-11-15: query derivation now strips it — `_derive_initial_query()` for research/web search and `_derive_wikipedia_query()` for `/wikipedia`, §18.11/§14.21.2; the instruction itself still reaches prompt slots unchanged.)* The leading slash token is deliberately **not** stripped from the instruction text passed downstream in this version — `task.instruction` is used as-is by dispatch-time argument/query derivation and prompt slots. Live-tested and found not to cause observable extraction/query-derivation problems for either command; revisit only if a future case shows otherwise. `tool_signal_source` joins the existing `"keyword"`/`"classifier_fallback"` provenance values (§15.1) — same field, one more value, not a parallel mechanism. Full research-loop-side detail and live verification (including a real `/research` request executing the loop with the flag off) at §18.2. |
@@ -44,6 +44,19 @@ All lower priorities are skipped.
 | **Condition** | Explicit memory signal detected: `"remember that"`, `"my preference is"`, `"that's wrong"`, `"the correct value is"`, `"forget that"`, `"mark complete"`, `"that's no longer true"` |
 | **Action** | Route to `EpisodicMemoryWriter` first (extract and store, with subject normalization per §2.8). Then proceed to Priority 4 or 6 for the response. Set `write_episode = True`. |
 | **Rationale** | These signals are deterministic and safe. The memory write always precedes the response. |
+
+---
+
+**PRIORITY 2B — LIST THE USER'S OWN FOLDERS** *(added 2026-12-08)*
+
+| | |
+|---|---|
+| **Condition** | All of these (`Planner._priority2b_list_files()`): `LOCALIST_LIST_FILES_ENABLED` is not off (default on; a `.env` line only, no Settings switch, by the user's choice); no "wikipedia", `_FILE_OP_KEYWORDS`/`_FILE_OP_PATH_PATTERNS`, fetch keyword or URL; no sign the question is about what the files say (`_LIST_FILES_CONTENT_RE`: about, say, link, mention, reference, cover, contain, summarize, explain, describe, "related to", "page on/for"); a listing ask (`_LIST_FILES_ASK_RE`: a leading "list", "list all/the/my", "list of", "show me (the/my) … files/pages", "show me my wiki", "what/which (…) files/pages/documents", "what's in", "what do I have in", "how many files/pages", "file names"); and a folder word (`list_files_kinds_for()`). |
+| **Action** | Route to `ConversationalAgent` with `tools_to_call = ["list_files"]`, `fetch_rag = False`, `fetch_episodic = False`, `compound = True`, `priority = 2`, `tool_signal_source = "keyword"`, `list_files_kinds` = the folders named. The tool runs on localist-mcp (§14.22). |
+| **Folders** | "wiki" → wiki; "raw" → raw; "generated" or "saved files" → generated; "vault" → wiki + raw (the persona's definition: wiki pages and ingested documents); "my files", "my documents", "all files" → all three (`[]`). `\bwiki\b` never matches inside "wikipedia". |
+| **Order** | After Priorities 1, 1c, 1b and 2, which act on the wiki rather than ask what's in it (an ingest or "remember that…" message mentioning the wiki keeps its route). Before P3c, so "which pages are in my wiki" isn't read as a graph query; link/mention/reference questions are excluded here and still reach P3c. |
+| **Rationale** | On 2026-12-07 "Give me list of the files in currently in my wiki." and "List all the file names in my wiki." fell to P6: no route or tool could list a folder, P4's corpus check missed (0.207/0.194 against 0.4, since a question about file names doesn't resemble page text), and the model made the answer up ("no files", "share the path"). The wiki had 9 pages, loaded normally. |
+| **Notes** | Checked read-only against all 117 stored user messages: exactly those two route here, nothing else. Pinned by `tests/test_list_files_routing.py` (both phrasings verbatim, 16 more positives, 15 negatives). |
 
 ---
 
@@ -317,6 +330,10 @@ class RoutingPlan:
                                        # file_op_deferred
     file_op_action:    str | None     # "write" | "append"; None unless
                                        # file_op_deferred
+    list_files_kinds:  list[str]      # "wiki" / "raw" / "generated" for a
+                                       # list_files plan (P2b or /files); [] =
+                                       # all three. Passed to the dispatcher as
+                                       # context["list_files_kinds"] (2026-12-08)
 ```
 
 **Execution contract for `ControllerAgent.handle_task()`:**

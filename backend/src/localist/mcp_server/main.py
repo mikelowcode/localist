@@ -148,7 +148,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..paths import get_backend_root
+from ..paths import get_backend_root, resolve_data_dirs
 
 from dotenv import dotenv_values, load_dotenv
 load_dotenv(get_backend_root() / ".env")
@@ -165,6 +165,7 @@ from mcp.server.fastmcp import FastMCP
 from . import (
     chart as _chart,
     file_ops,
+    folder_list as _folder_list,
     github as _github,
     hacker_news as _hacker_news,
     news_search as _news_search,
@@ -223,6 +224,12 @@ def write_file(path: str, content: str) -> str:
 def append_file(path: str, content: str, turn_id: str | None = None) -> str:
     """Append content to a UTF-8 text file. path is resolved relative to project_root and sandboxed."""
     return file_ops.append_file(path, content, turn_id)
+
+
+@mcp.tool()
+def list_files(kinds: list[str] | None = None) -> dict:
+    """List the files in the user's own folders: kinds is any of "wiki", "raw", "generated" (omitted = all three). Returns each folder's file names, page titles and last-changed dates, never contents. Folders are fixed by the app's settings; no path can be given."""
+    return _folder_list.list_files(kinds)
 
 
 @mcp.tool()
@@ -402,13 +409,22 @@ async def lifespan(app: FastAPI):
         "Localist MCP Server starting on port 8003 — project_root=%s upload_root=%s",
         file_ops.get_project_root(), _ocr.get_upload_root(),
     )
+    # list_files resolves these itself; logged (relative to the data folder,
+    # no home paths) so a mismatch with the backend shows up in mcp.log.
+    logger.info(
+        "list_files folders — %s",
+        "  ".join(
+            f"{kind}={_folder_list.display_folder(folder)}"
+            for kind, folder in resolve_data_dirs().items()
+        ),
+    )
     yield
     logger.info("Localist MCP Server shutting down.")
 
 
 app = FastAPI(
     title       = "Localist MCP Server",
-    description = "MCP tool server for Localist — file_op tools (read_file/write_file/append_file), fetch_url, web_search, news_search, generate_chart, github_search/github_read/github_release, hacker_news_search, ollama_web_search, ollama_web_fetch, ocr_extract, and read_image.",
+    description = "MCP tool server for Localist — file_op tools (read_file/write_file/append_file), list_files, fetch_url, web_search, news_search, generate_chart, github_search/github_read/github_release, hacker_news_search, ollama_web_search, ollama_web_fetch, ocr_extract, and read_image.",
     version     = "1.0.0",
     lifespan    = lifespan,
 )

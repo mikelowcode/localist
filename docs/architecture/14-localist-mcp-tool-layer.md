@@ -51,6 +51,7 @@ brought this document back in sync.
 | `read_file` | `mcp_server/file_ops.py` | `(path: str) -> str` | File content (max 4000 chars, `"\n… [truncated]"` suffix if longer) |
 | `write_file` | `mcp_server/file_ops.py` | `(path: str, content: str) -> str` | `"OK: wrote {n} characters to {name}"` |
 | `append_file` | `mcp_server/file_ops.py` | `(path: str, content: str) -> str` | `"OK: appended {n} characters to {name}"` |
+| `list_files` | `mcp_server/folder_list.py` | `(kinds: list[str] \| None = None) -> dict` | `{folders: [{kind, folder, exists, total, truncated, files: [{filename, title, modified}]}]}`. Kinds only (`wiki`/`raw`/`generated`), never a path; names, titles and dates, never contents — see §14.22 |
 | `fetch_url` | `mcp_server/url_fetch.py` | `(url: str, timeout: float = 10.0) -> dict` | `{url, title, author, date_published, cleaned_text, word_count, fetch_duration_ms}`, plus `via` when an MSN article was resolved — see §14.17 |
 | `web_search` | `mcp_server/web_search.py` | `(query: str) -> dict` | `{query, result_text, result_count}` — `result_text` is the formatted bullet block, or `"No results found."` |
 | `generate_chart` | `mcp_server/chart.py` | `(chart_type: str, labels: list[str], datasets: list[dict], title: str = "") -> dict` | `{summary, png_path, chart_config}` — see §14.8 |
@@ -2297,3 +2298,72 @@ never added to `dispatched_tool_results`, so metadata, the step view and Step 3b
 | On, made-up topic | "Wikipedia does not have an entry for…", then the web results |
 
 The real `.env` and DB were unchanged, and there were no Ollama web calls.
+
+### 14.22 `list_files` — What's in the User's Own Folders (2026-12-08)
+
+**Problem.** On 2026-12-07 "Give me list of the files in currently in my wiki." and "List all the
+file names in my wiki." got made-up answers ("no files", "share the path"). No route or tool could
+list a folder, so both fell to P6 with nothing to answer from (§4.2 Priority 2b has the diagnosis).
+It was not the wiki's load state: startup had indexed all 9 pages.
+
+**Why on localist-mcp.** Every other tool runs there, and the user didn't want one tool running
+outside it. App size was no reason either way: since app-size Phase 3 (2026-12-04) the backend and
+localist-mcp are one frozen program (`localist-sidecar`, §22.15) sharing one copy of Python and every
+library. The new code uses only the standard library and PyYAML, which was already bundled. The
+frozen sidecar measured 64 MB, 20 KB more than the 2026-12-04 build including other changes since.
+
+**Finding the folders** (`paths.resolve_data_dirs()`). localist-mcp works out the wiki, raw and
+generated folders itself, with the same function the backend's startup now uses:
+`LOCALIST_WIKI_DIR` / `LOCALIST_RAW_DIR` / `LOCALIST_GENERATED_DIR`, resolved by
+`resolve_configured_path()` (moved from `main._resolve_configured_path`, which stays as an alias):
+unset → the default folder under `get_backend_root()`; relative → joined onto it; absolute →
+unchanged. Both processes load the same `.env` (`get_backend_root() / ".env"`) and the folders are
+fixed for the life of the process, so the two can't disagree. localist-mcp logs what it resolved at
+startup, relative to the data folder (`list_files folders — wiki=wiki  raw=raw
+generated=generated_files`), so a mismatch shows up in `mcp.log`.
+
+**Which files count** (`folder_listing.py`). The Files sidebar's three filters, moved out of the
+`GET /files/{wiki,raw,generated}` endpoints into one module both now use, so the chat and the sidebar
+can't disagree. Unchanged: wiki = top-level `.md` minus `META_WIKI_FILENAMES` (case-sensitive
+suffix, as before); raw = `.md`, `.txt` and the OCR image/PDF types, any case; generated = every file
+not starting with a dot. Subfolders (`wiki/users/`) aren't listed. `page_title()` reads at most 8 KB:
+front matter `title:`, else the first `# ` heading.
+
+**The tool** (`mcp_server/folder_list.py`). `list_files(kinds)` takes folder kinds only; an unknown
+kind is refused as a tool error, so it can't be pointed at any other folder. It returns at most 200
+entries per folder with the true `total`, dates as the local `YYYY-MM-DD`, and folder locations
+relative to the data folder (or just the folder's own name when it lives elsewhere), never a full
+home path.
+
+**The dispatcher** (`MCPToolDispatcher._run_list_files`, `_format_file_listing`). Folders come from
+`context["list_files_kinds"]` (set by the controller from `RoutingPlan.list_files_kinds`; empty = all
+three). The result is plain text for Slot 5:
+
+```
+wiki — 9 pages (folder: wiki):
+- afm-ecosystem.md — "AFM Ecosystem" — changed 2026-09-02
+raw — no files (folder: raw)
+```
+
+- **Every folder asked for gets a header with its true count**, and an empty or missing folder is
+  stated in words. The 2026-12-07 failure was the model filling a blank.
+- **Long lists stop at a line boundary**, at 80 entries or 4,500 characters (Slot 5 holds about
+  6,000 and cuts mid-line past that), ending "- …and N more (see the Files sidebar)". Long names
+  and titles are clipped.
+- **Errors** (unreachable localist-mcp, a tool error, bad JSON) are failed results, as for every
+  other tool.
+
+**Settings.** `LOCALIST_LIST_FILES_ENABLED` (default `true`) turns Priority 2b's phrase matching off;
+`/files` always works. It is a `.env` line only (`backend/.env.example`), with no Settings switch, by
+the user's choice (2026-12-08).
+
+**Verified.**
+- Tests: `tests/test_list_files_tool.py` (36: resolution, filters, titles, the tool directly and
+  over an in-memory MCP session, formatting and cut-offs, the dispatcher branch) and
+  `tests/test_list_files_routing.py` (65, §4.2 Priority 2b). Full suite 2,653 passed.
+- Frozen sidecar: `scripts/smoke_test_sidecar.sh` passed; `list_files` called on the frozen
+  localist-mcp against a throwaway data folder returned the right list.
+- Live in dev, through `/task/stream` in a throwaway conversation (deleted afterwards, no episodes
+  created): both 2026-12-07 phrasings, "what's in my raw folder", "how many pages are in my wiki?"
+  and `/files` answered with the exact real names and counts (9 wiki, 7 raw, 6 generated). "What
+  does my wiki say about Localist's build order" still routed to P4.

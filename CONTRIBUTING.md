@@ -60,7 +60,7 @@ restarts.
 ```
 Localist UI ──HTTP──► FastAPI :8001
                           │
-              Planner Priority 0 — /chart, /research, /wikipedia
+              Planner Priority 0 — /chart, /research, /wikipedia, /files
                     (explicit tool bypass)
                           │
                     ControllerAgent → Planner → RoutingPlan
@@ -73,6 +73,7 @@ Localist UI ──HTTP──► FastAPI :8001
    │                                    ├─ web_search (+ research loop)
    │                                    ├─ fetch_url
    │                                    ├─ read_file / write_file / append_file
+   │                                    ├─ list_files (wiki / raw / generated)
    │                                    ├─ generate_chart
    │                                    ├─ news_search (NewsAPI → web_search fallback)
    │                                    ├─ github_search / github_read / github_release
@@ -177,6 +178,7 @@ comments.
 | `NEWSAPI_API_KEY` | *(none)* | Optional. Powers `news_search` (which falls back to `web_search` without it) and the Daily News Brief in the Live Feed. NewsAPI's free Developer tier only: 100 requests a day, not licensed for production use. |
 | `GITHUB_TOKEN` | *(none)* | Optional for the GitHub tools, which work without it at a lower rate limit. Required for the GitHub Watch Feed. Use a classic token with no scopes; fine-grained tokens can't read watched repos. |
 | `LOCALIST_WIKIPEDIA_ENABLED` / `LOCALIST_WIKIPEDIA_ENRICH` | `true` / `false` | Turns the "wikipedia" keyword route on or off (`/wikipedia` always works), and adds a short Wikipedia background to ordinary web searches. |
+| `LOCALIST_LIST_FILES_ENABLED` | `true` | Turns the "list the files in my wiki" phrase matching on or off (`/files` always works). A `.env` line only; there's no Settings switch. |
 | `LOCALIST_IMAGE_DESCRIPTION_MODEL` | *(automatic)* | Ollama vision model that describes attached images. Blank picks a model on this Mac; `off` uses only Apple Vision's analysis; a `-cloud` model sends the image to Ollama Cloud. |
 | `LOCALIST_OLLAMA_VISION_MODEL` | *(none)* | Ollama vision model used to read text in images on platforms other than Apple Silicon. No effect on Apple Silicon. |
 | `LOCALIST_OLLAMA_KEEP_ALIVE` | `off` | How long Ollama keeps the chat model loaded after a message: `off`, `15m`, `30m`, `1h`, `4h` or `always`. |
@@ -251,9 +253,10 @@ in System Settings → Privacy & Security → **Open Anyway** (see the README's 
 This is an overview. The linked spec sections have the details.
 
 **Routing** ([§4](docs/architecture/04-planner-routing-model.md)). `Planner` checks priority rules in
-order, with no inference: a slash command (`/chart`, `/research`, `/wikipedia`) forces that tool
+order, with no inference: a slash command (`/chart`, `/research`, `/wikipedia`, `/files`) forces that tool
 (P0); a raw file or ingest request goes to `WikiAgent`; diff wording, or a pinned wiki page with any
-diff wording, produces a targeted wiki diff; memory phrases write an episode; tool signals (a URL,
+diff wording, produces a targeted wiki diff; memory phrases write an episode; a request to list the
+wiki, raw or generated folders lists them (P2b); tool signals (a URL,
 file, search, chart, news, GitHub, Hacker News or Wikipedia request) dispatch a tool; factual gaps
 trigger a web search; a corpus match uses RAG; anything else gets a direct answer. A request that
 reaches the end of the rules is checked by a classifier ([§15](docs/architecture/15-p6-fallthrough-classifier.md)).
@@ -275,6 +278,9 @@ reaches the end of the rules is checked by a classifier ([§15](docs/architectur
   comments, so the model never summarises comments it hasn't seen.
 - `wikipedia_search` and `wikipedia_read` (Wikipedia's public API, no key). Answers built on them
   credit Wikipedia.
+- `list_files`: the names, titles and dates of the files in the wiki, raw and generated folders,
+  never their contents. It takes folder names only, never a path, and uses the same rules as the
+  Files sidebar.
 
 **Research loop** ([§18](docs/architecture/18-research-loop.md)). A bounded search → evaluate →
 fetch → reformulate loop, capped at three rounds. For price and spec questions, it checks that a

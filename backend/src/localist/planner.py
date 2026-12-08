@@ -146,6 +146,11 @@ class RoutingPlan:
         "pinned" when Priority 1c's short-circuit set diff_target
         directly from a single wiki-pinned SessionFile, skipping
         resolve_graph_target() entirely — see Planner._priority1c_pinned_diff().
+    list_files_kinds :
+        The folders a list_files plan asks for, any of "wiki" / "raw" /
+        "generated"; empty means all three. Set only by Priority 2b and
+        "/files"; ControllerAgent passes it to the dispatcher as
+        context["list_files_kinds"].
     """
     agent:          str
     fetch_episodic: bool
@@ -162,6 +167,7 @@ class RoutingPlan:
     file_op_action:   str | None = None
     diff_target:      str | None = None
     diff_target_source: str | None = None
+    list_files_kinds: list[str]  = field(default_factory=list)
     # Set by ControllerAgent after Step 5 recall, not by the Planner: how
     # many relevance-selected episodes (semantic hits or graph neighbours,
     # not recency priming) reached the prompt. Drives the chat's "episodic"
@@ -396,6 +402,85 @@ _GITHUB_RELEASE_KEYWORDS: frozenset[str] = frozenset({
 # (ingest, diff-only updates, pinned wiki pages — P1/P1b/P1c and the RAG
 # corpus), so matching it would hijack those requests. _any_whole_word's
 # \b anchoring still matches "wikipedia's".
+# Priority 2b — list the user's own folders (2026-12-08,
+# PLAN_list_files_in_chat.md). On 2026-12-07 "Give me list of the files in
+# currently in my wiki." and "List all the file names in my wiki." fell to P6
+# with nothing to answer from, and the model made the answer up. A match
+# needs a listing ask AND a folder word, and no sign the question is about
+# what the files say (that stays with P3c/P4: "what pages link to X", "what
+# does my wiki say about Y").
+_LIST_FILES_ENV_VAR: str = "LOCALIST_LIST_FILES_ENABLED"
+
+_APOS = r"(?:'|’)"
+_LIST_FILES_NOUNS = r"(?:files?|pages?|documents?|docs|notes)"
+
+_LIST_FILES_ASK_RE: re.Pattern[str] = re.compile(
+    r"^\s*(?:(?:please|can\s+you|could\s+you|would\s+you|just)\s+)*list\b"
+    r"|\blist\s+(?:all|every|out|the|my)\b"
+    r"|\blist\s+of\b"
+    rf"|\bshow\s+(?:me\s+)?(?:all\s+)?(?:of\s+)?(?:the\s+|my\s+)?(?:[a-z]+\s+)?{_LIST_FILES_NOUNS}\b"
+    rf"|\bshow\s+(?:me\s+)?(?:everything\s+in\s+)?my\s+(?:wiki|vault|files|documents|docs)\s*[?.!]*$"
+    rf"|\b(?:what|which)\s+(?:[a-z]+\s+)?{_LIST_FILES_NOUNS}\b"
+    rf"|\bwhat(?:{_APOS}s|\s+is|\s+are)\s+(?:all\s+)?(?:the\s+{_LIST_FILES_NOUNS}\s+)?in\b"
+    r"|\bwhat\s+do\s+i\s+have\s+in\b"
+    rf"|\bhow\s+many\s+{_LIST_FILES_NOUNS}\b"
+    r"|\bfile\s*names?\b"
+)
+
+# A question about what the files say, link to or cover — not a listing.
+_LIST_FILES_CONTENT_RE: re.Pattern[str] = re.compile(
+    r"\b(?:about|say|says|said|saying|links?|linked|linking|mentions?|mentioned"
+    r"|references?|referenced|referencing|covers?|discuss(?:es)?|contains?|containing"
+    r"|regarding|summar(?:y|ize|ise)|explain|describe)\b"
+    r"|\brelated\s+to\b|\bpages?\s+(?:on|for)\b"
+)
+
+_LIST_FILES_WIKI_RE      = re.compile(r"\bwiki\b")      # never inside "wikipedia"
+_LIST_FILES_VAULT_RE     = re.compile(r"\bvault\b")
+_LIST_FILES_RAW_RE       = re.compile(r"\braw\b")
+_LIST_FILES_GENERATED_RE = re.compile(r"\bgenerated\b|\bsaved\s+files\b")
+_LIST_FILES_ALL_RE       = re.compile(r"\b(?:my|all)\s+(?:the\s+)?(?:files|documents|docs)\b")
+
+_LIST_FILES_KIND_ORDER: tuple[str, ...] = ("wiki", "raw", "generated")
+
+
+def list_files_kinds_for(lowered: str) -> list[str] | None:
+    """
+    The folders a listing request names, in wiki/raw/generated order; [] =
+    all three ("my files"); None = no folder named (not a listing request).
+    "vault" is the wiki plus the raw documents, as the persona defines it.
+    """
+    named: set[str] = set()
+    if _LIST_FILES_WIKI_RE.search(lowered):
+        named.add("wiki")
+    if _LIST_FILES_VAULT_RE.search(lowered):
+        named.update(("wiki", "raw"))
+    if _LIST_FILES_RAW_RE.search(lowered):
+        named.add("raw")
+    if _LIST_FILES_GENERATED_RE.search(lowered):
+        named.add("generated")
+    if _LIST_FILES_ALL_RE.search(lowered):
+        return []
+    if not named:
+        return None
+    return [k for k in _LIST_FILES_KIND_ORDER if k in named]
+
+
+def _slash_files_kinds(lowered_stripped: str) -> list[str]:
+    """ "/files", "/files wiki", "/files raw generated" → kinds ([] = all three)."""
+    named: set[str] = set()
+    for word in re.findall(r"[a-z_]+", lowered_stripped[len("/files"):]):
+        if word == "wiki":
+            named.add("wiki")
+        elif word == "vault":
+            named.update(("wiki", "raw"))
+        elif word == "raw":
+            named.add("raw")
+        elif word in ("generated", "generated_files", "saved"):
+            named.add("generated")
+    return [k for k in _LIST_FILES_KIND_ORDER if k in named]
+
+
 _WIKIPEDIA_KEYWORDS: frozenset[str] = frozenset({
     "wikipedia",
 })
@@ -561,6 +646,9 @@ _SLASH_COMMAND_TOOL_MAP: dict[str, str] = {
     # LOCALIST_WIKIPEDIA_ENABLED, same "explicit command wins" rule as
     # /research and its flag.
     "/wikipedia": "wikipedia_search",
+    # 2026-12-08: lists the user's folders; "/files wiki", "/files raw",
+    # "/files generated" pick one. Ignores LOCALIST_LIST_FILES_ENABLED.
+    "/files":     "list_files",
 }
 
 # Diagnostic Slot 1 — canonical template groups for semantic search-intent scoring.
@@ -1764,6 +1852,10 @@ class Planner:
                     compound       = True,
                     priority       = 0,
                     tool_signal_source = "slash_command",
+                    list_files_kinds = (
+                        _slash_files_kinds(lowered_stripped)
+                        if tool_name == "list_files" else []
+                    ),
                 )
         return None
 
@@ -1841,6 +1933,15 @@ class Planner:
 
         # Priority 2 — Explicit memory command
         plan = self._priority2_memory(lowered)
+        if plan is not None:
+            return plan
+
+        # Priority 2b — list the user's own wiki/raw/generated folders
+        # (2026-12-08). After the ingest/diff/memory commands, which act on
+        # the wiki rather than ask what's in it; before P3c so "which pages
+        # are in my wiki" isn't read as a graph query (P2b itself leaves
+        # link/mention/reference questions to P3c).
+        plan = self._priority2b_list_files(instruction, lowered)
         if plan is not None:
             return plan
 
@@ -2916,6 +3017,57 @@ class Planner:
             compound           = True,
             priority           = 3,
             tool_signal_source = "keyword",
+        )
+
+    @staticmethod
+    def _list_files_enabled() -> bool:
+        """LOCALIST_LIST_FILES_ENABLED, read at call time. Default ON."""
+        raw = os.environ.get(_LIST_FILES_ENV_VAR, "true").strip().lower()
+        return raw not in ("false", "0", "no", "off")
+
+    def _priority2b_list_files(self, instruction: str, lowered: str) -> RoutingPlan | None:
+        """
+        Priority 2b — the user asks what files are in their wiki / raw /
+        generated folders ("list the files in my wiki", "what's in my raw
+        folder", "how many pages are in my wiki"). Routes to list_files,
+        which lists the real folders on localist-mcp.
+
+        Returns None (normal priority evaluation continues) if:
+          - LOCALIST_LIST_FILES_ENABLED is off ("/files" ignores it), OR
+          - "wikipedia", a file_op keyword/path pattern, a fetch keyword or
+            a URL is present ("read the file X in my wiki" stays file_op), OR
+          - the question is about what the files say, link to or cover
+            (_LIST_FILES_CONTENT_RE), OR
+          - there's no listing ask or no folder word.
+        """
+        if not self._list_files_enabled():
+            return None
+        if (
+            "wikipedia" in lowered
+            or self._any_whole_word(_FILE_OP_KEYWORDS, lowered)
+            or any(p.search(instruction) for p in _FILE_OP_PATH_PATTERNS)
+            or self._any_whole_word(_FETCH_KEYWORDS, lowered)
+            or re.search(r"https?://", lowered)
+        ):
+            return None
+        if _LIST_FILES_CONTENT_RE.search(lowered):
+            return None
+        if not _LIST_FILES_ASK_RE.search(lowered):
+            return None
+        kinds = list_files_kinds_for(lowered)
+        if kinds is None:
+            return None
+
+        logger.debug("Planner: Priority 2b — list_files signal detected (kinds=%s).", kinds or "all")
+        return RoutingPlan(
+            agent              = "conversational_agent",
+            fetch_episodic     = False,
+            fetch_rag          = False,
+            tools_to_call      = ["list_files"],
+            compound           = True,
+            priority           = 2,
+            tool_signal_source = "keyword",
+            list_files_kinds   = kinds,
         )
 
     @staticmethod
