@@ -40,7 +40,7 @@ Hacker News story to discuss it in the chat.
 **Helps you write.** Edit any reply and save it as a file, or use **Compose Mode** to gather
 pieces of several replies into one document.
 
-![Editing a reply in place, ready to save it as a .md or .txt file](docs/images/save-reply.png)
+![Editing a reply in place, ready to save it as a .md or .txt file, with the Compose Mode document panel open](docs/images/save-reply.png)
 
 **Lets you choose the AI.** Run a model on your own Mac with [Ollama](https://ollama.com) or
 [oMLX](https://github.com/jundot/omlx), so nothing you ask leaves your computer. Or use a cloud model (Ollama Cloud, or
