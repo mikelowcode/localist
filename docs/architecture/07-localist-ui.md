@@ -523,6 +523,33 @@ After a reload, the Vite proxy log showed no Episodes, Memory badge or preview r
 `/episodes` list and filter, the Live Feed, the Memory badge, and `/memory`'s list and total all
 filled in (checked by hand in Safari). `npm run check` is clean.
 
+**Sidebar file lists startup race (2026-12-08).**
+
+*Problem.* The 2026-10-19 fix above left the sidebar's WIKI, RAW and GENERATED lists on
+`loadWithRetry()` alone: 5 attempts, 500 ms apart. A refused connection fails at once, so that
+budget runs out about 2s after launch. In the v0.1.9 app, a launch from closed showed "Load failed"
+with Retry on all three lists, and Retry then worked. `backend.log` for that launch shows why: the
+backend doesn't open port 8001 until the lifespan's prompt-cache warm-up finishes, and that
+warm-up took 7,043 ms because Ollama had to load `gemma4:12b-mlx` from cold. With a 1-minute
+keep-alive, the model is never still loaded at launch. The port opened 9s after the process
+started.
+
+*Fix* (`Sidebar.svelte`):
+- The three lists now wait on `backendReady()` before `loadWithRetry()` runs. The retries stay, for
+  a backend that answers health but fails a list call briefly.
+- While waiting, the three loading flags are set, so the lists read "Loading…" rather than an empty
+  0-file list. The chat panel's wiki list shares `wikiLoading`, so it also reads "Loading…" then.
+- The wait is capped at `FILE_LIST_WAIT_MS` (30s). `backendReady()` never resolves for a backend
+  that never answers, and without the cap the lists would stay on "Loading…" forever. Past the cap
+  the lists try anyway and end in "Load failed" with Retry, as before.
+
+*Verified.* `npm run check` is clean. Not yet checked in a packaged build: after a launch from
+closed, the lists should read "Loading…" for about 9s, then fill in with no Retry.
+
+*Open item.* Running the warm-up in the background would open the port about 7s sooner for every
+startup-gated loader. Not done, because it changes when the prompt cache is ready for the first
+message.
+
 **Chat Model dropdown shows the model in use (2026-10-19, §16.24).**
 - The selected value is `$health.chat_model` for the active backend, so a poll-time recovery
   (§16.22) shows without reopening Settings. A previewed backend uses the `chat_model` returned by

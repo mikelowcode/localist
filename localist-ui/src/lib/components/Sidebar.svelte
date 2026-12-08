@@ -308,6 +308,8 @@
   // session. Retries a few times with a short delay so the common case
   // (backend simply not up yet) self-heals; genuinely down still ends in the
   // same "Load failed" state after retries are exhausted.
+  const FILE_LIST_WAIT_MS = 30_000;
+
   async function loadWithRetry(
     load:       () => Promise<void>,
     errorStore: Writable<string | null>,
@@ -327,9 +329,26 @@
     // Fetches once, unlike the retried file lists below — wait for the
     // backend's first answer (§7, Settings startup race).
     void backendReady().then(refreshPendingCount);
-    loadWithRetry(loadWikiFiles,      wikiError);
-    loadWithRetry(loadRawFiles,       rawError);
-    loadWithRetry(loadGeneratedFiles, generatedError);
+    // The file lists wait for the backend too: a cold launch can keep the
+    // port closed for ~9s (startup cache warm-up loads the chat model), far
+    // past loadWithRetry's ~2s budget. The retries stay for a backend that
+    // answers health but fails the list call transiently. Mark the lists as
+    // loading while waiting, so the gap reads "Loading…" rather than an
+    // empty 0-file list (each load*Files() clears its flag when it settles).
+    // backendReady() never resolves if the backend never answers, so the wait
+    // is capped: past FILE_LIST_WAIT_MS the lists try anyway and end in
+    // "Load failed" + Retry instead of "Loading…" forever.
+    wikiLoading.set(true);
+    rawLoading.set(true);
+    generatedLoading.set(true);
+    void Promise.race([
+      backendReady(),
+      new Promise<void>((r) => setTimeout(r, FILE_LIST_WAIT_MS)),
+    ]).then(() => {
+      loadWithRetry(loadWikiFiles,      wikiError);
+      loadWithRetry(loadRawFiles,       rawError);
+      loadWithRetry(loadGeneratedFiles, generatedError);
+    });
   });
 
   onDestroy(() => {
