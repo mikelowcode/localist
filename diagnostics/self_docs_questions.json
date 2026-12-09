@@ -1,0 +1,411 @@
+{
+  "_about": "Question set for PLAN_self_docs_wiki.md. Phase 1 runs it against the pre-change wiki (baseline); Phase 8 reruns it against the built-in docs. Each question is asked in its own fresh conversation. expected_facts are what a correct answer should contain (checked by reading, not by string match); expected_page names the built-in page meant to answer it once it exists. Written 2026-12-09 against v0.1.9 (ebffbf4). The setup set's expected_facts and expected_page names are provisional: Phase 4 checks them against the code and fixes this file before Phase 8 scores against it.",
+  "version": 1,
+  "questions": [
+    {
+      "id": "A01",
+      "set": "architecture",
+      "question": "How does Localist work?",
+      "expected_facts": [
+        "SvelteKit UI talking to a FastAPI backend",
+        "a deterministic Planner routes each request before any model is called",
+        "a separate localist-mcp tool server",
+        "memory and documents stored locally in SQLite"
+      ],
+      "expected_page": "localist-overview"
+    },
+    {
+      "id": "A02",
+      "set": "architecture",
+      "question": "What are the main parts of the Localist app and which ports do they use?",
+      "expected_facts": [
+        "backend on port 8001",
+        "localist-mcp on port 8003",
+        "the UI (dev server on 5173; Tauri app when packaged)",
+        "a runtime backend such as Ollama on 11434"
+      ],
+      "expected_page": "localist-overview"
+    },
+    {
+      "id": "A03",
+      "set": "architecture",
+      "question": "How does Localist decide how to handle my question?",
+      "expected_facts": [
+        "the Planner is a priority-ordered rule engine",
+        "no model call is used for routing",
+        "priorities from slash commands (P0) through to a direct answer (P6)",
+        "the route is shown as a label on the reply"
+      ],
+      "expected_page": "localist-planner-routing"
+    },
+    {
+      "id": "A04",
+      "set": "architecture",
+      "question": "What is Priority 4 in the Localist planner?",
+      "expected_facts": [
+        "corpus/document retrieval from the user's wiki and raw documents (RAG)"
+      ],
+      "expected_page": "localist-planner-routing"
+    },
+    {
+      "id": "A05",
+      "set": "architecture",
+      "question": "Which slash commands does Localist support?",
+      "expected_facts": [
+        "/research",
+        "/chart",
+        "/wikipedia",
+        "/files"
+      ],
+      "expected_page": "localist-planner-routing"
+    },
+    {
+      "id": "A06",
+      "set": "architecture",
+      "question": "Which inference backends can Localist use?",
+      "expected_facts": [
+        "Ollama (local models and Ollama Cloud models)",
+        "oMLX",
+        "OpenRouter (hosted, chat only)",
+        "the backend can be switched live in Settings without a restart"
+      ],
+      "expected_page": "localist-runtime-backends"
+    },
+    {
+      "id": "A07",
+      "set": "architecture",
+      "question": "What is Ollama hybrid inference in Localist?",
+      "expected_facts": [
+        "a conversation starts on a local model",
+        "it moves to an Ollama Cloud model once the conversation passes a token cap (default 4,000)",
+        "new chats start local again",
+        "embeddings are not affected"
+      ],
+      "expected_page": "localist-runtime-backends"
+    },
+    {
+      "id": "A08",
+      "set": "architecture",
+      "question": "How does Localist remember things about me between conversations?",
+      "expected_facts": [
+        "episodic memory: sparse typed facts (preferences, corrections, decisions, project facts)",
+        "extracted explicitly on trigger phrases and implicitly after exchanges",
+        "newer facts supersede old ones rather than duplicating",
+        "the user profile is injected line by line only when relevant",
+        "the Memory tab lets you browse and delete episodes"
+      ],
+      "expected_page": "localist-episodic-memory"
+    },
+    {
+      "id": "A09",
+      "set": "architecture",
+      "question": "How does Localist search my documents?",
+      "expected_facts": [
+        "documents in the wiki and raw folders are indexed in SQLite",
+        "keyword (BM25) retrieval by default, vector embeddings when an embedding model is configured",
+        "embeddings always run locally",
+        "up to 3 sources go into the prompt"
+      ],
+      "expected_page": "localist-document-retrieval"
+    },
+    {
+      "id": "A10",
+      "set": "architecture",
+      "question": "Does Localist use embeddings, and where do they run?",
+      "expected_facts": [
+        "optional: an Ollama embedding model such as embeddinggemma",
+        "without one, keyword-only (BM25) retrieval",
+        "embeddings never go to a cloud service, even with OpenRouter as the chat backend (local Ollama embeds)"
+      ],
+      "expected_page": "localist-document-retrieval"
+    },
+    {
+      "id": "A11",
+      "set": "architecture",
+      "question": "How is the prompt that Localist sends to the model put together?",
+      "expected_facts": [
+        "a fixed order of slots (identity, persona, session files, memory/profile, RAG, tool results, working state, instruction)",
+        "static slots first so the runtime can reuse the KV cache",
+        "each slot has a token budget"
+      ],
+      "expected_page": "localist-prompt-contract"
+    },
+    {
+      "id": "A12",
+      "set": "architecture",
+      "question": "How do documents in my raw folder become wiki pages?",
+      "expected_facts": [
+        "the WikiAgent turns a raw document into a structured wiki page",
+        "pages use OKF-style front matter",
+        "PDFs and images go through local OCR first",
+        "changes to existing pages are proposed as a diff to review"
+      ],
+      "expected_page": "localist-wiki-ingestion"
+    },
+    {
+      "id": "A13",
+      "set": "architecture",
+      "question": "What is the Localist concept graph used for?",
+      "expected_facts": [
+        "links between wiki pages stored as graph nodes and edges in SQLite",
+        "adds related pages as context to retrieval",
+        "rebuilt by an explicit trigger, not on every request"
+      ],
+      "expected_page": "localist-graph-retrieval"
+    },
+    {
+      "id": "A14",
+      "set": "architecture",
+      "question": "What tools can the Localist assistant use?",
+      "expected_facts": [
+        "web_search",
+        "fetch_url",
+        "file read/write in a sandboxed folder",
+        "list_files",
+        "charts",
+        "Wikipedia",
+        "GitHub",
+        "image reading/OCR"
+      ],
+      "expected_page": "localist-tools"
+    },
+    {
+      "id": "A15",
+      "set": "architecture",
+      "question": "What happens when I attach an image or a PDF in chat?",
+      "expected_facts": [
+        "text is extracted locally with Apple Vision OCR",
+        "images also get Vision labels and a short description from a local vision model",
+        "the attachment is shown in the chat with the message"
+      ],
+      "expected_page": "localist-attachments-and-images"
+    },
+    {
+      "id": "A16",
+      "set": "architecture",
+      "question": "What is the Feed in Localist?",
+      "expected_facts": [
+        "a News brief",
+        "Hacker News",
+        "a GitHub Watch Feed for pinned repositories",
+        "clicking an article fetches it into chat"
+      ],
+      "expected_page": "localist-feeds"
+    },
+    {
+      "id": "A17",
+      "set": "architecture",
+      "question": "What's in the Localist Settings page?",
+      "expected_facts": [
+        "General and Advanced tabs",
+        "runtime backend and model choice",
+        "embedding model",
+        "API keys and tokens",
+        "data retention"
+      ],
+      "expected_page": "localist-user-interface"
+    },
+    {
+      "id": "A18",
+      "set": "architecture",
+      "question": "What data leaves my Mac when I use Localist?",
+      "expected_facts": [
+        "memory, documents, and chat history stay local",
+        "web search queries and fetched URLs go out only when searching or fetching",
+        "chat prompts go out only when a cloud model (Ollama Cloud, OpenRouter) is in use",
+        "embeddings never leave the machine"
+      ],
+      "expected_page": "localist-privacy-and-data"
+    },
+    {
+      "id": "A19",
+      "set": "architecture",
+      "question": "What are Localist's design principles?",
+      "expected_facts": [
+        "local-first data ownership",
+        "hybrid inference with a local data boundary",
+        "platform-agnostic ambition",
+        "deterministic routing",
+        "transparency about sources"
+      ],
+      "expected_page": "localist-design-philosophy"
+    },
+    {
+      "id": "A20",
+      "set": "architecture",
+      "question": "What's new in Localist v0.1.9?",
+      "expected_facts": [
+        "image understanding for uploads",
+        "attached images and PDFs shown inline in chat",
+        "listing wiki/raw/generated files in chat (/files)",
+        "a much smaller app download"
+      ],
+      "expected_page": "localist-release-history"
+    },
+    {
+      "id": "S01",
+      "set": "setup",
+      "question": "How do I open Localist the first time? macOS says it can't be opened.",
+      "expected_facts": [
+        "the app is unsigned",
+        "System Settings > Privacy & Security > Open Anyway, then enter your password"
+      ],
+      "expected_page": "setup-first-launch"
+    },
+    {
+      "id": "S02",
+      "set": "setup",
+      "question": "Which backend should I choose when setting up Localist?",
+      "expected_facts": [
+        "Ollama for local models (and Ollama Cloud models)",
+        "OpenRouter for hosted chat models with an API key",
+        "oMLX as an Apple Silicon alternative",
+        "chosen in Settings"
+      ],
+      "expected_page": "setup-choose-backend"
+    },
+    {
+      "id": "S03",
+      "set": "setup",
+      "question": "Where do I put my web search API key in Localist?",
+      "expected_facts": [
+        "Settings > Advanced > API Keys",
+        "LANGSEARCH_API_KEY is the key web search needs",
+        "a Brave key is used only with SEARCH_PROVIDER=brave in the app's .env"
+      ],
+      "expected_page": "setup-api-keys"
+    },
+    {
+      "id": "S04",
+      "set": "setup",
+      "question": "How do I set up embeddings in Localist?",
+      "expected_facts": [
+        "pull an Ollama embedding model (for example embeddinggemma)",
+        "pick it in Settings",
+        "documents are re-embedded and thresholds calibrated",
+        "without one, keyword search still works"
+      ],
+      "expected_page": "setup-embeddings"
+    },
+    {
+      "id": "S05",
+      "set": "setup",
+      "question": "How do I add my own documents so Localist can answer from them?",
+      "expected_facts": [
+        "put files in the raw folder (or upload them)",
+        "ingest them into wiki pages",
+        "they are indexed for retrieval"
+      ],
+      "expected_page": "setup-adding-documents"
+    },
+    {
+      "id": "S06",
+      "set": "setup",
+      "question": "Where does Localist keep my data and its log files?",
+      "expected_facts": [
+        "~/Library/Application Support/Localist (database, wiki, raw, generated files, .env)",
+        "~/Library/Logs/Localist (backend.log, mcp.log, app.log)"
+      ],
+      "expected_page": "setup-where-files-live"
+    },
+    {
+      "id": "S07",
+      "set": "setup",
+      "question": "Localist says it can't reach Ollama. What should I do?",
+      "expected_facts": [
+        "start Ollama (it is expected at localhost:11434)",
+        "download or pick the chat model; the banner lists available models",
+        "or switch backends in Settings > General > Runtime Backend",
+        "the logs in ~/Library/Logs/Localist"
+      ],
+      "expected_page": "troubleshoot-runtime-unreachable"
+    },
+    {
+      "id": "S08",
+      "set": "setup",
+      "question": "Web search isn't working in Localist. How do I fix it?",
+      "expected_facts": [
+        "check LANGSEARCH_API_KEY is set in Settings > Advanced > API Keys",
+        "Brave needs SEARCH_PROVIDER=brave",
+        "mcp.log / backend.log show the failure"
+      ],
+      "expected_page": "troubleshoot-web-search"
+    },
+    {
+      "id": "S09",
+      "set": "setup",
+      "question": "Localist is slow and uses a lot of memory. What can I change?",
+      "expected_facts": [
+        "a smaller local model",
+        "the hybrid cap moves long chats to a cloud model",
+        "keep-alive controls how long a model stays loaded"
+      ],
+      "expected_page": "troubleshoot-slow-or-memory"
+    },
+    {
+      "id": "S10",
+      "set": "setup",
+      "question": "Why doesn't Localist use my documents when I ask about them?",
+      "expected_facts": [
+        "check the files are in the wiki/raw folders and indexed",
+        "embedding model set and calibrated, else keyword-only",
+        "phrase the question with words from the document, or pin the page"
+      ],
+      "expected_page": "troubleshoot-documents-ignored"
+    },
+    {
+      "id": "S11",
+      "set": "setup",
+      "question": "Image descriptions or OCR aren't working in Localist. Why?",
+      "expected_facts": [
+        "OCR uses Apple Vision on the Mac (Apple Silicon)",
+        "descriptions need a vision-capable model in Ollama",
+        "Settings > General > Image Understanding (Automatic / Off / a model)"
+      ],
+      "expected_page": "troubleshoot-ocr-images"
+    },
+    {
+      "id": "S12",
+      "set": "setup",
+      "question": "My Ollama Cloud model keeps failing in Localist. What's wrong?",
+      "expected_facts": [
+        "sign in to Ollama (ollama signin)",
+        "Ollama must list the model (ollama pull)",
+        "usage limits on the Ollama plan",
+        "hybrid inference retries on the local model"
+      ],
+      "expected_page": "troubleshoot-ollama-cloud"
+    },
+    {
+      "id": "S13",
+      "set": "setup",
+      "question": "How do I update Localist to a new version?",
+      "expected_facts": [
+        "download the new .dmg from the GitHub Releases page",
+        "quit, then replace the app in Applications; data in Application Support is kept"
+      ],
+      "expected_page": "setup-updating"
+    },
+    {
+      "id": "S14",
+      "set": "setup",
+      "question": "How do I back up or reset Localist?",
+      "expected_facts": [
+        "copy ~/Library/Application Support/Localist",
+        "quit the app first",
+        "removing that folder starts fresh"
+      ],
+      "expected_page": "setup-backup-and-reset"
+    },
+    {
+      "id": "S15",
+      "set": "setup",
+      "question": "How do I report a problem with Localist?",
+      "expected_facts": [
+        "collect the log files from ~/Library/Logs/Localist",
+        "open an issue on the GitHub repository"
+      ],
+      "expected_page": "troubleshoot-reporting-problems"
+    }
+  ]
+}

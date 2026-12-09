@@ -1758,7 +1758,8 @@
           placeholder={$apiKeysStatus.brave_api_key_set ? '••••••••' : 'Not set'}
         />
         <p class="card-hint">
-          Optional backup search engine, used when LangSearch fails.
+          Used instead of LangSearch only when <code>SEARCH_PROVIDER=brave</code> is set in Localist's
+          <code>.env</code> file; a Brave key on its own isn't used.
           <a
             href={BRAVE_KEYS_URL}
             target="_blank"

@@ -366,6 +366,10 @@ Source: wiki/WikiAgent Architecture.md
 ```
 
 **Rules:**
+- *(2026-12-09)* The source line is `Source: {label or path}`. Built-in doc pages (§26) set
+  `label` to "Localist docs: <title>" or "Localist setup guide: <title>", so the model never sees or
+  quotes a `builtin:` key. Front matter is parsed leniently here (§26.7): a page whose front
+  matter isn't valid YAML still becomes a source, without its front matter.
 - This slot is **conditional**. Omitted entirely when Priority 4 does not fire
   (and the Step 3b web-search-failure fallback finds nothing).
 - Priority 4 fires on an explicit wiki/vault trigger keyword (Path A) or when
@@ -715,6 +719,7 @@ class EpisodeBullet:
 class RagSource:
     path:    str
     content: str
+    label:   str | None = None   # shown as "Source: …" instead of path (2026-12-09)
 
 @dataclass
 class ToolResult:
@@ -794,11 +799,16 @@ This exception is intentional and permanent.
 
 ### 3.6 User Profile
 
-`ControllerAgent` maintains a user profile sourced from
-`<backend root>/wiki/users/michael.md`: `backend/wiki/users/michael.md` in
-a source checkout, `~/Library/Application Support/Localist/wiki/users/michael.md`
-in the packaged app (`paths.get_backend_root()`). The filename is hardcoded
-in `_load_user_profile()`. The file is hand-maintained. No code path writes
+`ControllerAgent` maintains a user profile sourced from the Markdown files
+in `<wiki dir>/users/`: `backend/wiki/users/` in a source checkout,
+`~/Library/Application Support/Localist/wiki/users/` in the packaged app
+(`paths.get_backend_root()`). Any file name works (updated 2026-12-09).
+Every top-level `.md` file there is read, in name order; hidden files,
+non-`.md` files and subfolders are ignored (`_user_profile_files()`).
+Until 2026-12-09 the file name was hard-coded as the original developer's
+own, so any other user's profile was silently never loaded. With no
+`users/` folder or no files in it, the profile is empty and a single INFO
+line is logged. The files are hand-maintained. No code path writes
 it: WikiAgent doesn't produce it, and there is no Settings editor or API for
 it.
 
@@ -824,9 +834,11 @@ the persona (Slot 1), instead is an open design question (§16.29).
 #### Loading and embedding
 
 `ControllerAgent._load_user_profile()` loads the profile lazily, on the
-first request a given controller handles. It reads the file with
-`load_wiki_doc()`, drops `#` headers and blank lines, and strips each
-remaining line's leading `- `.
+first request a given controller handles. It reads each profile file
+with `load_wiki_doc()`, drops `#` headers and blank lines, and strips each
+remaining line's leading `- `. Lines from several files are merged in file
+name order; a line that repeats an earlier one is dropped, so the first
+occurrence wins.
 
 Each line is embedded with `ControllerAgent._embed()`, which delegates to
 `MemoryManager._embed_fn`: the active runtime backend's `embed()`, under
@@ -899,7 +911,7 @@ when the drift was found (§16.29).
 The profile reaches the prompt only through Slot 3b, line by line and
 gated by the threshold. It is not a RAG source (updated 2026-10-20).
 
-The live corpus (`document_index`) does contain `wiki/users/michael.md`,
+The live corpus (`document_index`) does contain the profile file,
 embedded. The startup seed (`index_directory()`) doesn't recurse into
 `wiki/users/`, and the path that indexed it was not identified. Without a
 filter, a RAG turn could retrieve the whole file as a Slot 4 chunk,
@@ -911,18 +923,18 @@ regardless of the profile-fact threshold.
 - the Step 3b corpus fallback when web search fails;
 - the Step 4 RAG fetch.
 
-The profile is matched on the path's last three parts,
-`wiki/users/michael.md` (`_USER_PROFILE_PARTS`, which
-`_load_user_profile()` also reads from). The full path isn't used because
+A profile file is matched on its path: a `.md` file whose parent folders
+end in `wiki/users` (`_USER_PROFILE_DIR_PARTS`, which `_load_user_profile()`
+also reads from). Until 2026-12-09 this matched only the one hard-coded file
+name. The full path isn't used because
 `document_index` can hold paths under another backend root: a source
 checkout sharing the packaged app's database.
 
 As with `persona.md`, the filter runs after `query_corpus(max_results=3)`,
 so an excluded document still takes one of the three candidate slots.
 
-Not covered: `raw/michael.md`, an older prose version of the profile in
-`raw/`, is still a RAG source. Because a source checkout and the packaged
-app share one database, it is indexed once per backend root. On 2026-10-20
+Not covered: an older prose copy of the profile in `raw/` is still a RAG
+source. Because a source checkout and the packaged app share one database, it is indexed once per backend root. On 2026-10-20
 those copies took all three RAG slots for questions about the user.
 
 Decision (2026-10-20): no code rule. The file is being removed from
@@ -935,7 +947,7 @@ from the backend whose root holds it.
 
 #### Update path
 
-Edit `wiki/users/michael.md` by hand. The change takes effect on the next
+Edit the profile files in `wiki/users/` by hand. The change takes effect on the next
 controller rebuild (see Loading and embedding). Automatic promotion of
 episodic facts into the profile, once planned as part of the graph
 retrieval layer, has not been built.

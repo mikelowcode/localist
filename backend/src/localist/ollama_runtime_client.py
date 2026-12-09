@@ -55,6 +55,7 @@ from typing import Generator, Iterator
 
 import requests
 
+from .base_runtime_client import RuntimeUnavailableError
 from .completion_record import CompletionRecorder, make_record
 
 logger = logging.getLogger(__name__)
@@ -593,9 +594,10 @@ class OllamaRuntimeClient:
                 timeout=effective_timeout,
             )
         except requests.ConnectionError as exc:
-            raise RuntimeError(
+            raise RuntimeUnavailableError(
                 f"Cannot reach Ollama at {self._chat_endpoint}. "
-                f"Is the service running?  Detail: {exc}"
+                f"Is the service running?  Detail: {exc}",
+                reason="unreachable", backend="Ollama", base_url=self._base_url,
             ) from exc
         except requests.Timeout:
             raise RuntimeError(
@@ -603,6 +605,12 @@ class OllamaRuntimeClient:
                 f"(endpoint: {self._chat_endpoint})."
             )
 
+        if response.status_code == 404:
+            raise RuntimeUnavailableError(
+                f"Ollama returned HTTP 404 from {self._chat_endpoint} "
+                f"(model {self._chat_model!r} not pulled?): {response.text[:400]}",
+                reason="model_missing", backend="Ollama", base_url=self._base_url,
+            )
         if response.status_code != 200:
             raise RuntimeError(
                 f"Ollama returned HTTP {response.status_code} "

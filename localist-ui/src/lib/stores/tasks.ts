@@ -10,7 +10,9 @@ export interface Source {
   // 'session' and 'web' were already emitted by the backend
   // (controller_agent.py's session:// sources, and news_brief.py's article
   // URLs) without a matching type here — added, not new backend behavior.
-  type: 'wiki' | 'raw' | 'session' | 'web';
+  // 'builtin': a page from the docs that ship with the app (backend
+  // builtin_docs.py); its path is a "builtin:<set>/<file>" key, not a file.
+  type: 'wiki' | 'raw' | 'session' | 'web' | 'builtin';
   relevance_score?: number;
 }
 
@@ -41,6 +43,11 @@ export interface Task {
     episodic_recalled?: number;
     tools_fired?:      string[];
     agent?:            string;
+    // Routes that aren't told apart by priority alone (2026-12-09):
+    // "setup_help" (/help), "setup_help_no_model" (no model could answer, so
+    // the reply came from the setup guide), "localist_docs" (a question
+    // about Localist, answered from the built-in docs).
+    route?:            string;
     grounded?:         boolean;
     file_op_deferred?: boolean;
     pending_diffs?:    PendingDiff[];

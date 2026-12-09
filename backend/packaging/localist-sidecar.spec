@@ -61,6 +61,11 @@ a = Analysis(
     datas=[
         ('../SCHEMA.md', '.'),
         ('../templates', 'templates'),
+        # Built-in docs: read-only pages about Localist itself, indexed at
+        # startup (localist.builtin_docs). Found at runtime via
+        # localist.paths.get_builtin_docs_root() -> sys._MEIPASS/builtin_docs.
+        ('../../docs/wiki-seed', 'builtin_docs/wiki-seed'),
+        ('../../docs/user-setup-guide', 'builtin_docs/user-setup-guide'),
     ],
     hiddenimports=[
         # run_sidecar.py imports these inside main(); static analysis

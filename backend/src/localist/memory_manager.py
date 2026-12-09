@@ -3403,6 +3403,8 @@ class MemoryManager:
         doc_type:    str,            # "wiki" | "raw"
         content:     str | None = None,
         embed:       bool       = True,
+        *,
+        key:         str | None = None,
     ) -> None:
         """
         Add or update a document in the index.
@@ -3410,9 +3412,16 @@ class MemoryManager:
         Parameters
         ----------
         path :
-            Absolute path to the file on disk.
+            Absolute path to the file on disk. Ignored when key is given.
         doc_type :
-            "wiki" for pages in wiki/, "raw" for files in raw/.
+            "wiki" for pages in wiki/, "raw" for files in raw/, or a built-in
+            doc set ("app_docs" / "setup_guide", builtin_docs.py).
+        key :
+            A logical path stored verbatim instead of the resolved file path
+            (built-in docs: "builtin:wiki-seed/<file>"). Not resolve()'d —
+            resolve() would prepend the working directory — so the same page
+            gets the same row from the source tree and from the packaged app,
+            which share one database. Requires content.
         content :
             File text.  If None, the file is read from disk.  Supply it
             directly if you already have the text in memory (e.g. from
@@ -3428,18 +3437,41 @@ class MemoryManager:
             If the content changed, the row is updated and the retrieval
             cache is invalidated.
         """
-        path = Path(path).resolve()
-        if content is None:
-            try:
-                content = path.read_text(encoding="utf-8")
-            except Exception as exc:
-                logger.warning("index_document: cannot read %s — %s", path, exc)
-                return
+        if key is not None:
+            if content is None:
+                raise ValueError("index_document: key requires content")
+            path_str = key
+            name     = Path(key).stem
+            label    = key
+        else:
+            path = Path(path).resolve()
+            if content is None:
+                try:
+                    content = path.read_text(encoding="utf-8")
+                except Exception as exc:
+                    logger.warning("index_document: cannot read %s — %s", path, exc)
+                    return
+            path_str = str(path)
+            name     = path.stem
+            label    = path.name
 
-        name         = path.stem
         token_set    = " ".join(sorted(_tokenize(content)))
         c_hash       = _content_hash(content)
         now          = time.time()
+
+        # Unchanged content is a no-op below anyway; check first so an
+        # unchanged file doesn't cost an embedding call that is then thrown
+        # away (startup indexes the wiki twice and every built-in page once).
+        conn = self._connect()
+        try:
+            stored = conn.execute(
+                "SELECT content_hash FROM document_index WHERE path = ?", (path_str,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if stored is not None and stored["content_hash"] == c_hash:
+            logger.debug("index_document: %s unchanged (hash match), skipping.", label)
+            return
 
         # Compute embedding before acquiring the lock — it can be slow.
         embedding_blob: bytes | None = None
@@ -3456,21 +3488,21 @@ class MemoryManager:
                         len(vec), _EMBEDDING_DIM,
                     )
             except Exception as exc:
-                logger.warning("index_document: embed failed for %s — %s", path.name, exc)
+                logger.warning("index_document: embed failed for %s — %s", label, exc)
 
         with self._lock:
             conn = self._connect()
             try:
                 existing = conn.execute(
                     "SELECT id, content_hash FROM document_index WHERE path = ?",
-                    (str(path),),
+                    (path_str,),
                 ).fetchone()
 
                 if existing is not None:
                     if existing["content_hash"] == c_hash:
                         logger.debug(
                             "index_document: %s unchanged (hash match), skipping.",
-                            path.name,
+                            label,
                         )
                         return
                     # Content changed — update and invalidate cache. Every
@@ -3487,9 +3519,9 @@ class MemoryManager:
                         WHERE  path=?
                         """,
                         (name, doc_type, content, token_set,
-                         embedding_blob, c_hash, now, str(path)),
+                         embedding_blob, c_hash, now, path_str),
                     )
-                    logger.info("index_document: updated %s (%s).", path.name, doc_type)
+                    logger.info("index_document: updated %s (%s).", label, doc_type)
                 else:
                     conn.execute(
                         """
@@ -3498,10 +3530,10 @@ class MemoryManager:
                              embedding, content_hash, indexed_at)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (name, str(path), doc_type, content, token_set,
+                        (name, path_str, doc_type, content, token_set,
                          embedding_blob, c_hash, now),
                     )
-                    logger.info("index_document: indexed %s (%s).", path.name, doc_type)
+                    logger.info("index_document: indexed %s (%s).", label, doc_type)
 
                 if embedding_blob is not None:
                     self._maybe_seed_corpus_provenance(conn)
@@ -3652,6 +3684,44 @@ class MemoryManager:
                 removed.append(doc.name)
         return removed
 
+    def remove_documents_by_type(
+        self,
+        doc_type: str,
+        keep:     set[str] | frozenset[str] = frozenset(),
+    ) -> list[str]:
+        """
+        Delete every `doc_type` row whose stored path is not in `keep`, and
+        return the deleted rows' paths, sorted.
+
+        For index rows that aren't files on disk (built-in docs, keyed
+        "builtin:<set>/<file>"): remove_document() resolve()s its argument and
+        prune_missing_documents() checks the filesystem, so neither fits.
+        Archived vectors go with the rows (trigger); the retrieval cache is
+        invalidated in the same transaction when anything was deleted.
+        """
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT id, path FROM document_index WHERE doc_type = ?", (doc_type,),
+                ).fetchall()
+                doomed = [r for r in rows if r["path"] not in keep]
+                # trg_archive_drop_document_index removes their archived vectors.
+                for r in doomed:
+                    conn.execute("DELETE FROM document_index WHERE id = ?", (r["id"],))
+                if doomed:
+                    self._invalidate_cache(conn)
+                conn.commit()
+            finally:
+                conn.close()
+        removed = sorted(r["path"] for r in doomed)
+        if removed:
+            logger.info(
+                "remove_documents_by_type: removed %d %s row(s): %s",
+                len(removed), doc_type, ", ".join(removed),
+            )
+        return removed
+
     # -----------------------------------------------------------------------
     # Link graph  (build_graph.py API)
     # -----------------------------------------------------------------------
@@ -3794,6 +3864,44 @@ class MemoryManager:
                 conn.commit()
             finally:
                 conn.close()
+
+    def prune_missing_graph_nodes(self) -> list[str]:
+        """
+        Delete every page node (any node_type but "episode") whose doc_path
+        file no longer exists, or that is one of the generated wiki files
+        (index.md, logs.md, MEMORY.md: META_WIKI_FILENAMES, which never
+        become nodes now but did before that rule), and return those
+        doc_paths, sorted.
+
+        Until 2026-12-09 nodes were only ever upserted, so a deleted or
+        moved page kept its node for good: P3c and the episode→wiki hook
+        (all_graph_node_stems(), resolve_node_by_stem()) could resolve a
+        name to a page that's gone, and a page present under two roots had
+        duplicate stems, which resolve_node_by_stem() treats as no match.
+        Checked against the file system rather than one wiki folder because
+        a source checkout and the packaged app can share this database with
+        different wiki folders; neither should drop the other's live pages.
+
+        Callers must clear graph_edges first (build_graph() does): edges
+        reference node ids.
+        """
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT id, doc_path FROM graph_nodes "
+                    "WHERE node_type IS NULL OR node_type != 'episode'"
+                ).fetchall()
+                gone = [(row["id"], row["doc_path"]) for row in rows
+                        if not Path(row["doc_path"]).is_file()
+                        or Path(row["doc_path"]).name in META_WIKI_FILENAMES]
+                if gone:
+                    conn.executemany("DELETE FROM graph_nodes WHERE id = ?",
+                                     [(node_id,) for node_id, _ in gone])
+                    conn.commit()
+            finally:
+                conn.close()
+        return sorted(path for _, path in gone)
 
     def resolve_node_by_stem(self, stem: str) -> dict | None:
         """
@@ -4015,7 +4123,7 @@ class MemoryManager:
         self,
         query:          str,
         max_results:    int  = 5,
-        doc_type:       str | None = None,   # None = all; "wiki" | "raw" to filter
+        doc_type:       str | tuple[str, ...] | None = None,   # None = all; one type or several
         use_embeddings: bool = True,
     ) -> list[DocumentResult]:
         """
@@ -4042,7 +4150,9 @@ class MemoryManager:
             Maximum number of DocumentResults to return.
         doc_type :
             Optional filter.  "wiki" returns only wiki pages; "raw" only
-            raw files; None returns both.
+            raw files; a tuple of types returns any of them (2026-12-09:
+            the built-in docs, ("app_docs", "setup_guide")); None returns
+            everything.
         use_embeddings :
             Whether to attempt embedding-based re-ranking.
 
@@ -4051,19 +4161,24 @@ class MemoryManager:
         list[DocumentResult]
             Sorted by relevance_score descending.
         """
-        q_hash = _query_hash(query, max_results, doc_type)
+        doc_types: tuple[str, ...] = (
+            () if not doc_type else (doc_type,) if isinstance(doc_type, str) else tuple(doc_type)
+        )
+        q_hash = _query_hash(query, max_results, ",".join(doc_types) or None)
 
         # -- Cache check --
         cached = self._check_cache(q_hash)
         if cached is not None:
             logger.debug("query_corpus: cache hit for query '%s...'.", query[:40])
-            return self._hydrate_cache_result(cached, doc_type)
+            return self._hydrate_cache_result(cached, doc_types)
 
         # -- Load all documents from the index (token_set + embedding) --
         conn = self._connect()
         try:
-            where_clause = "WHERE doc_type = ?" if doc_type else ""
-            params       = (doc_type,) if doc_type else ()
+            where_clause = (
+                f"WHERE doc_type IN ({','.join('?' * len(doc_types))})" if doc_types else ""
+            )
+            params       = doc_types
             rows = conn.execute(
                 f"""
                 SELECT id, name, path, doc_type, content, token_set, embedding, content_hash
@@ -4294,8 +4409,8 @@ class MemoryManager:
 
     def _hydrate_cache_result(
         self,
-        cached:   list[dict],
-        doc_type: str | None,
+        cached:    list[dict],
+        doc_types: tuple[str, ...],
     ) -> list[DocumentResult]:
         """
         Reconstruct DocumentResults from a cache hit.
@@ -4331,7 +4446,7 @@ class MemoryManager:
             row = row_map.get(entry["path"])
             if row is None:
                 continue   # document was deleted since cache was written
-            if doc_type and row["doc_type"] != doc_type:
+            if doc_types and row["doc_type"] not in doc_types:
                 continue
             results.append(DocumentResult(
                 name                = row["name"],
@@ -4372,6 +4487,7 @@ class MemoryManager:
         db_size_kb      — file size on disk
         wiki_docs       — count of indexed wiki pages
         raw_docs        — count of indexed raw files
+        builtin_docs    — count of indexed built-in doc pages (builtin_docs.py)
         conv_log_rows   — total conversation log entries
         cache_valid     — number of valid retrieval cache entries
         cache_invalid   — number of invalidated cache entries
@@ -4394,7 +4510,13 @@ class MemoryManager:
             cache_inv   = conn.execute(
                 "SELECT COUNT(*) FROM retrieval_cache WHERE valid=0"
             ).fetchone()[0]
-            total_docs  = wiki_count + raw_count
+            # Built-in docs (builtin_docs.py) — every row that is neither.
+            # Counted in total_docs so embeddings_pct (whose numerator is
+            # every embedded row) can't pass 100%.
+            builtin_count = conn.execute(
+                "SELECT COUNT(*) FROM document_index WHERE doc_type NOT IN ('wiki', 'raw')"
+            ).fetchone()[0]
+            total_docs  = wiki_count + raw_count + builtin_count
             embedded    = conn.execute(
                 "SELECT COUNT(*) FROM document_index WHERE embedding IS NOT NULL"
             ).fetchone()[0]
@@ -4409,6 +4531,7 @@ class MemoryManager:
             "db_size_kb":    db_kb,
             "wiki_docs":     wiki_count,
             "raw_docs":      raw_count,
+            "builtin_docs":  builtin_count,
             "conv_log_rows": conv_count,
             "cache_valid":   cache_valid,
             "cache_invalid": cache_inv,

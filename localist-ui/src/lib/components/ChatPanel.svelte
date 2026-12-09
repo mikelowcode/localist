@@ -453,9 +453,15 @@
 
   function priorityInfo(p: {
     priority?:         number;
+    route?:            string;
     tools_fired?:      string[];
     file_op_deferred?: boolean;
   }): { label: string; cls: string } {
+    // Setup-guide replies and questions about Localist (backend
+    // setup_help.py / planner Priority 0b, 2026-12-09).
+    if (p.route === 'setup_help')          return { label: 'P0 · /help',             cls: 'prov-tool' };
+    if (p.route === 'setup_help_no_model') return { label: 'Setup guide · no model', cls: 'prov-tool' };
+    if (p.route === 'localist_docs')       return { label: 'P4 · Localist docs',     cls: 'prov-rag' };
     switch (p.priority) {
       case 0:  return p0Provenance(p);
       case 1:  return { label: 'P1 · Direct',        cls: 'prov-direct' };
@@ -617,6 +623,10 @@
                             rel="noopener noreferrer"
                             title={src.path}
                           >🌐 {src.name}</a>
+                        {:else if src.type === 'builtin'}
+                          <span class="badge badge-muted source-badge" title="Built-in Localist docs">
+                            📘 {src.name}
+                          </span>
                         {:else}
                           <span class="badge badge-muted source-badge" title={src.path}>
                             {src.type === 'wiki' ? '📄' : '📁'} {src.name}

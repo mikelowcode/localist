@@ -41,8 +41,13 @@ _LINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
 META_WIKI_FILENAMES: frozenset[str] = frozenset({"index.md", "logs.md", "MEMORY.md"})
 
 
-def parse_wiki_doc(content: str) -> ParsedWikiDoc:
-    """Parse already-loaded markdown text. Pure function, no I/O."""
+def parse_wiki_doc(content: str, *, lenient: bool = False) -> ParsedWikiDoc:
+    """Parse already-loaded markdown text. Pure function, no I/O.
+
+    Invalid YAML front matter raises yaml.YAMLError, unless ``lenient``:
+    then the front matter is treated as empty and the body is still the text
+    after the closing fence. Retrieval uses lenient parsing, so one page with
+    a stray ``key: value: x`` doesn't cost the turn all its sources."""
     lines = content.splitlines(keepends=True)
 
     frontmatter: dict[str, Any] = {}
@@ -72,7 +77,14 @@ def parse_wiki_doc(content: str) -> ParsedWikiDoc:
 
         if close_idx is not None:
             yaml_block = "".join(lines[fence_idx + 1 : close_idx])
-            frontmatter = yaml.safe_load(yaml_block) or {}
+            try:
+                frontmatter = yaml.safe_load(yaml_block) or {}
+            except yaml.YAMLError:
+                if not lenient:
+                    raise
+                frontmatter = {}
+            if lenient and not isinstance(frontmatter, dict):
+                frontmatter = {}
 
             # Body is everything after the closing fence line
             remainder = "".join(lines[close_idx + 1 :])

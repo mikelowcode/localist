@@ -44,6 +44,8 @@ from . import session_files as _session_files
 # usable embedding-based threshold (no embed_fn at all, or a model that
 # calibrated degenerate for it) still gets real signal instead of nothing.
 from . import bm25 as _bm25
+from .builtin_docs import BUILTIN_DOC_TYPES
+from .setup_help import SETUP_CUE_RE, help_query
 
 if TYPE_CHECKING:
     from .memory_manager import MemoryManager
@@ -146,6 +148,14 @@ class RoutingPlan:
         "pinned" when Priority 1c's short-circuit set diff_target
         directly from a single wiki-pinned SessionFile, skipping
         resolve_graph_target() entirely — see Planner._priority1c_pinned_diff().
+    setup_help :
+        True for "/help" (Priority 0): ControllerAgent answers from the
+        built-in setup guide (setup_help.py) without inference.
+    rag_doc_types :
+        Limits the RAG fetch to these corpus document types; empty means
+        all. The "questions about Localist" rule (Priority 0b) sets the
+        built-in docs, so its answers come from them, not the web or the
+        user's own pages.
     list_files_kinds :
         The folders a list_files plan asks for, any of "wiki" / "raw" /
         "generated"; empty means all three. Set only by Priority 2b and
@@ -168,6 +178,12 @@ class RoutingPlan:
     diff_target:      str | None = None
     diff_target_source: str | None = None
     list_files_kinds: list[str]  = field(default_factory=list)
+    # 2026-12-09 (PLAN_self_docs_wiki.md Phase 5): "/help" — answered from
+    # the setup guide by setup_help.py, with no inference at all.
+    setup_help:       bool       = False
+    # Corpus document types the RAG fetch is limited to; empty = all. Set
+    # by the "questions about Localist" rule to the built-in docs.
+    rag_doc_types:    tuple[str, ...] = ()
     # Set by ControllerAgent after Step 5 recall, not by the Planner: how
     # many relevance-selected episodes (semantic hits or graph neighbours,
     # not recency priming) reached the prompt. Drives the chat's "episodic"
@@ -631,6 +647,21 @@ _CHART_KEYWORDS: frozenset[str] = frozenset({
     "turn this into a graph",
     "turn this into something visual",
 })
+
+# Priority 0b — questions about Localist itself (2026-12-09,
+# PLAN_self_docs_wiki.md Phase 5). A message that names Localist and carries
+# setup/troubleshooting wording (setup_help.SETUP_CUE_RE) is answered from
+# the built-in docs, with no tools: before this, "Where do I put my web
+# search API key in Localist?" matched P3 web search, found unrelated
+# products and answered "I do not know". Runs before compound detection
+# (which is what caught "web search") and stands aside for ingest, wiki
+# edits, memory commands, links and explicit web-search requests.
+_LOCALIST_NAME_RE: re.Pattern[str] = re.compile(r"\blocalist\b")
+_ABOUT_LOCALIST_DEFER_RE: re.Pattern[str] = re.compile(
+    r"https?://|\b(?:remember|forget)\b|\bsearch\s+(?:the\s+)?(?:web|internet|online)\b"
+    r"|\bgoogle\b|\blook\s+(?:it\s+|this\s+)?up\s+online\b"
+)
+_BUILTIN_RAG_DOC_TYPES: tuple[str, ...] = tuple(sorted(BUILTIN_DOC_TYPES))
 
 # Priority 0 — explicit slash-command tool bypass. A leading "/chart" or
 # "/research" token forces that tool directly, ahead of every other
@@ -1838,6 +1869,16 @@ class Planner:
         Returns a RoutingPlan or None if no match.
         """
         lowered_stripped = lowered.strip()
+        if help_query(lowered_stripped) is not None:
+            logger.debug("Planner: Priority 0 matched — /help (setup guide, no inference).")
+            return RoutingPlan(
+                agent              = "conversational_agent",
+                fetch_episodic     = False,
+                fetch_rag          = False,
+                priority           = 0,
+                tool_signal_source = "slash_command",
+                setup_help         = True,
+            )
         for command, tool_name in _SLASH_COMMAND_TOOL_MAP.items():
             if lowered_stripped == command or lowered_stripped.startswith(command + " "):
                 logger.debug(
@@ -1858,6 +1899,30 @@ class Planner:
                     ),
                 )
         return None
+
+    def _priority0b_about_localist(self, lowered: str) -> RoutingPlan | None:
+        """
+        Priority 0b — a setup or troubleshooting question about Localist
+        (see _LOCALIST_NAME_RE's comment). Routes like P4, with retrieval
+        limited to the built-in docs and no tools. Returns None when the
+        message doesn't name Localist, has no setup wording, or carries an
+        ingest / wiki-edit / memory command, a link, or an explicit
+        web-search request.
+        """
+        if not _LOCALIST_NAME_RE.search(lowered) or not SETUP_CUE_RE.search(lowered):
+            return None
+        if _ABOUT_LOCALIST_DEFER_RE.search(lowered):
+            return None
+        if any(kw in lowered for kw in (_INGEST_KEYWORDS | _DIFF_KEYWORDS | _MEMORY_KEYWORDS)):
+            return None
+        logger.debug("Planner: Priority 0b matched — question about Localist (built-in docs).")
+        return RoutingPlan(
+            agent          = "conversational_agent",
+            fetch_episodic = False,
+            fetch_rag      = True,
+            priority       = 4,
+            rag_doc_types  = _BUILTIN_RAG_DOC_TYPES,
+        )
 
     def route(
         self,
@@ -1903,6 +1968,13 @@ class Planner:
         # "/chart"/"/research" always wins, regardless of what P3 (or the
         # research-loop flag) would otherwise decide for the same text.
         plan = self._priority0_slash_command(lowered)
+        if plan is not None:
+            return plan
+
+        # Priority 0b — a setup/troubleshooting question about Localist
+        # itself: answered from the built-in docs. Before compound detection,
+        # which would otherwise send "…web search API key in Localist" to P3.
+        plan = self._priority0b_about_localist(lowered)
         if plan is not None:
             return plan
 

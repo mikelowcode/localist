@@ -8,6 +8,14 @@ What changed in each version of Localist, newest first. Download the app from th
 > exact tag, even under that version's heading, or it is left out of the notes. See
 > [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
+## v0.1.10
+
+- **Ask Localist about itself** (v0.1.10) — questions like "How does Localist decide how to handle my question?", "Which inference backends can Localist use?" or "Where does Localist keep my data?" are now answered from up-to-date documentation that ships inside the app: 17 pages on how Localist works and a 15-page setup and troubleshooting guide. Before, questions about Localist went to a web search, which found an unrelated product with the same name, or were answered from memory, often wrongly. Replies show **P4 · Localist docs** and list the pages they used. The pages are part of the app, not your wiki: they don't appear in your Files, and each new version replaces them.
+- **Setup help that works without a model** (v0.1.10) — type **/help** to see the setup guide, or **/help** followed by a question ("/help where do I put my API key") to open the best page. A one-word topic like **/help ollama** offers the closest three pages. It works even before any AI model is set up: if Localist can't reach Ollama or oMLX, or the chat model isn't downloaded, your message gets the matching setup page and what to fix, instead of an error. The model status banner now points to **/help**.
+- **Your profile can have any file name** (v0.1.10) — Localist read your profile only from one fixed file name in `wiki/users/`, so a profile under any other name was ignored. Every `.md` file in `wiki/users/` is now read, whatever it's called.
+- **Clearer Brave Search hint** (v0.1.10) — Settings → API Keys said a Brave key was a backup for when LangSearch fails. It never was: Localist uses one search provider, and Brave is used only when `SEARCH_PROVIDER=brave` is set in Localist's `.env` file. The hint and the README now say so.
+- Fixes (v0.1.10): a wiki page whose header block (front matter) has a typo no longer stops a reply from using any of your documents; the page is still used, without its header. Pages you delete from the wiki no longer linger in the concept graph.
+
 ## v0.1.9
 
 - **Hacker News "Tell me more" finds the story** (v0.1.9) — clicking **Tell me more** on a Hacker News story in the Live Feed used to come back empty, because the whole sentence was sent to Hacker News' search instead of the story's title. It now reads the story you clicked directly, with its top comments, even if Hacker News has renamed it since the feed last refreshed. Questions you type, like "what is Hacker News saying about MiniMax M4", search for just the topic, "what's on Hacker News today?" shows today's front page, and when nothing matches, the reply says so instead of promising to search.

@@ -693,3 +693,10 @@ wiring + Settings).
 kept under its own id and shown in the message it was sent with (§11.10, §7.36). The ImageIO
 code in `_prepare_image()` moved to `mcp_server/image_codec.reencode_image()`, shared with the HEIC
 JPEG copy made at upload; `read_image`'s behaviour is unchanged.
+
+### 22.17 Built-in docs in the sidecar (2026-12-09)
+
+`localist-sidecar.spec` `datas` also copies `docs/wiki-seed` and `docs/user-setup-guide` into
+`<bundle>/builtin_docs/` (about 40 KB), which `paths.get_builtin_docs_root()` reads when frozen. See
+§26.2. Build with `backend/.venv-packaging` as usual: a build from the dev `.venv` measured 271 MB
+(it pulls in pandas, pyarrow and scipy).

@@ -67,10 +67,11 @@
         <strong>Can't reach {$runtimeBackendLabel}</strong>{#if $health.base_url}&nbsp;at
           <code>{$health.base_url}</code>{/if}.
         Start {$runtimeBackendLabel} and this message clears on its own, or switch backends in
-        <a href="/settings">Settings</a>.
+        <a href="/settings">Settings</a>. Type <code>/help</code> in the chat for setup help.
       {:else if problem === 'no-chat-models'}
         <strong>{$runtimeBackendLabel} is running, but no chat model is loaded.</strong>
-        Load a chat model in {$runtimeBackendLabel}, then click Check again.
+        Load a chat model in {$runtimeBackendLabel}, then click Check again. Type
+        <code>/help</code> in the chat for setup help.
       {:else if problem === 'model-missing' && hosted}
         <strong>
           {$runtimeBackendLabel} has no provider for <code>{$health.chat_model}</code> right now.

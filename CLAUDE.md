@@ -49,7 +49,7 @@ python -m pytest tests/test_planner_phase3.py -v    # one file
 python -m pytest tests/test_planner_phase3.py -k test_whats_up_with_question_mark_filtered -v   # one test
 ```
 All tests mock inference and SQLite — no live oMLX/Ollama server or API keys required to run them.
-Verified clean as of 2026-11-10: 1975 passed, 0 failed.
+Verified clean as of 2026-12-09: 2796 passed, 0 failed.
 
 ### Frontend
 ```bash
@@ -99,7 +99,7 @@ independent-of-chat-backend tier until it was retired 2026-09 — see §16.18.)
 **episodic memory** (typed, sparse facts — preferences, corrections, decisions — extracted
 explicitly on trigger phrases or implicitly after every exchange, with supersession rather than
 duplication) and the **RAG corpus** (embedded wiki/raw documents). A separate **user profile**
-(`wiki/users/michael.md`) is loaded once per session, embedded line-by-line, and injected only
+(every `.md` file in `wiki/users/`, any name) is loaded once per session, embedded line-by-line, and injected only
 where individual lines score above a similarity threshold — never wholesale.
 
 `PromptBuilder` assembles a fixed multi-slot prompt (identity → persona → session files →
@@ -109,7 +109,15 @@ prefix compute. Full slot-by-slot detail lives in the architecture spec, not her
 
 The **Graph Retrieval Layer** (`build_graph.py`, `wiki_doc.py`) maintains an offline concept
 relationship graph over wiki pages (SQLite node/edge tables) that supplements RAG for
-cross-document reasoning; it's built by an explicit trigger, not live on every request.
+cross-document reasoning. It is rebuilt at startup and after every WikiAgent write (not on
+every request); each rebuild prunes nodes for deleted pages and clears all edges (§8.10).
+
+**Built-in docs** (§26): `docs/wiki-seed/` (how Localist works) and `docs/user-setup-guide/` (setup
+and troubleshooting) ship inside the app, are indexed at startup under `builtin:<set>/<file>` keys,
+and answer questions about Localist itself; `/help` and the no-model fallback (`setup_help.py`)
+show the setup guide with no inference. When a change alters behaviour one of these pages
+describes, update that page in the same change. Front matter must stay valid YAML
+(`TestBundledPagesParse`).
 
 ### Two kinds of scripts outside `backend/tests/`
 - `diagnostics/` — read-only, live-verification scripts run against real running services

@@ -80,9 +80,11 @@ switch at any time in **Settings**, without restarting.
    - **OpenRouter**: create an API key on [openrouter.ai](https://openrouter.ai) and paste it into
      **Settings → Advanced → API Keys**. Then choose **OpenRouter** here; a free model is selected
      for you.
-5. **Optional: turn on web search.** Get a free key from LangSearch (or use a Brave Search key) and
-   paste it into **Settings → Advanced → API Keys**. Each key has a link to the page where you
-   create one. Keys for news and GitHub go there too.
+5. **Optional: turn on web search.** Get a free key from LangSearch and paste it into
+   **Settings → Advanced → API Keys**. Each key has a link to the page where you create one. Keys
+   for news and GitHub go there too. (To search with Brave instead, add its key there too, then add
+   the line `SEARCH_PROVIDER=brave` to `~/Library/Application Support/Localist/.env` and restart
+   Localist.)
 
 That's it. Start chatting.
 

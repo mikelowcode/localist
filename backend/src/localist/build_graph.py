@@ -66,7 +66,8 @@ def build_graph(wiki_dir: Path, mm: MemoryManager) -> dict[str, int]:
 
     Returns
     -------
-    dict with keys: nodes, edges, resolved, unresolved
+    dict with keys: nodes, edges, resolved, unresolved, pruned (page nodes
+    dropped because their file is gone)
     """
     wiki_files = sorted(
         p for p in wiki_dir.iterdir()
@@ -100,6 +101,11 @@ def build_graph(wiki_dir: Path, mm: MemoryManager) -> dict[str, int]:
 
     # ---- Clear all graph_edges before the edge pass -----------------------
     mm.clear_graph_edges()
+
+    # ---- Drop nodes for pages that no longer exist (2026-12-09) ------------
+    # With no edges left, nothing references them. See
+    # MemoryManager.prune_missing_graph_nodes().
+    pruned = mm.prune_missing_graph_nodes()
 
     # ---- Pass 2: resolve links and upsert graph_edges ---------------------
     total_edges    = 0
@@ -136,6 +142,7 @@ def build_graph(wiki_dir: Path, mm: MemoryManager) -> dict[str, int]:
         "edges":      total_edges,
         "resolved":   resolved_count,
         "unresolved": total_edges - resolved_count,
+        "pruned":     len(pruned),
     }
 
 

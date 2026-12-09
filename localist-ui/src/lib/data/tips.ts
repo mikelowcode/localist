@@ -38,6 +38,13 @@ export const tips: Tip[] = [
 		example: '/files wiki',
 		description: 'Lists the files in your wiki, raw and generated folders (names, titles and dates). Add wiki, raw or generated to list one folder.'
 	},
+	{
+		id: 'slash-help',
+		category: 'slash-command',
+		trigger: '/help',
+		example: '/help where do I put my API key',
+		description: 'Shows the built-in setup and troubleshooting guide. Works even when no AI model is running. On its own, lists every page.'
+	},
 
 	// List files
 	{

@@ -118,7 +118,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .paths import get_backend_root, get_resource_root, resolve_configured_path, resolve_data_dirs
+from .paths import (
+    get_backend_root,
+    get_builtin_docs_root,
+    get_resource_root,
+    resolve_configured_path,
+    resolve_data_dirs,
+)
 from .folder_listing import list_folder
 
 from dotenv import load_dotenv
@@ -152,6 +158,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .base_runtime_client import BaseRuntimeClient
 from .build_graph import build_graph
+from .builtin_docs import sync_builtin_docs
 from .context_profile import check_local_ram_headroom, profile_for
 from .controller_agent import ControllerAgent, TaskStatus, _MEMORY_MD_PATH
 from .conversational_agent import ConversationalAgent
@@ -1035,10 +1042,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     else:
         logger.info("MemoryManager: raw_dir does not exist yet (%s) — skipping seed.", raw_dir)
 
+    # Built-in docs (pages about Localist itself, shipped with the app; never
+    # copied into the user's wiki) — builtin_docs.py.
+    try:
+        builtin_summary = sync_builtin_docs(memory_manager, embed=bool(embed_fn))
+        logger.info(
+            "Built-in docs indexed from %s — %s",
+            get_builtin_docs_root(),
+            "  ".join(
+                f"{doc_type}={info['pages']}"
+                + (f" (removed {len(info['removed'])})" if info["removed"] else "")
+                for doc_type, info in sorted(builtin_summary.items())
+            ),
+        )
+    except Exception as exc:
+        logger.warning("Built-in docs indexing failed at startup (non-fatal): %s", exc)
+
     stats = memory_manager.stats()
     logger.info(
-        "MemoryManager ready — wiki=%d  raw=%d  db_size=%.1f KB  embeddings=%.0f%%",
-        stats["wiki_docs"], stats["raw_docs"],
+        "MemoryManager ready — wiki=%d  raw=%d  builtin=%d  db_size=%.1f KB  embeddings=%.0f%%",
+        stats["wiki_docs"], stats["raw_docs"], stats["builtin_docs"],
         stats["db_size_kb"], stats["embeddings_pct"],
     )
 
@@ -1046,9 +1069,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             graph_summary = build_graph(wiki_dir, memory_manager)
             logger.info(
-                "Graph rebuilt at startup — nodes=%d edges=%d resolved=%d unresolved=%d",
+                "Graph rebuilt at startup — nodes=%d edges=%d resolved=%d unresolved=%d "
+                "pruned=%d",
                 graph_summary["nodes"], graph_summary["edges"],
                 graph_summary["resolved"], graph_summary["unresolved"],
+                graph_summary.get("pruned", 0),
             )
         except Exception as exc:
             logger.warning("Graph build failed at startup (non-fatal): %s", exc)

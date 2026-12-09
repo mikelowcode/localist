@@ -27,6 +27,8 @@ class TestExcludedFromRag:
         "/Users/x/Library/Application Support/Localist/wiki/users/michael.md",
         "/Users/x/Projects/localist/backend/wiki/users/michael.md",   # another backend root
         Path("wiki/users/michael.md"),
+        "/backend/wiki/users/someone-else.md",   # any profile file name (2026-12-09)
+        "/backend/wiki/users/Ana.MD",
     ])
     def test_excluded(self, path):
         assert _excluded_from_rag(path) is True
@@ -34,7 +36,8 @@ class TestExcludedFromRag:
     @pytest.mark.parametrize("path", [
         "/backend/wiki/how-localist-works.md",
         "/backend/wiki/michael.md",              # not under users/
-        "/backend/wiki/users/someone-else.md",
+        "/backend/wiki/users/notes.txt",         # not markdown
+        "/backend/wiki/users/archive/old.md",    # nested below users/
         "/backend/raw/michael.md",
         "/backend/wiki/users-guide/michael.md",
     ])

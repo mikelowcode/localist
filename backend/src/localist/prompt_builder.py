@@ -44,6 +44,10 @@ class UserProfileFact:
 class RagSource:
     path:    str
     content: str
+    # What the prompt calls this source; the path when None. Built-in docs
+    # are labelled by page title (2026-12-09): with their "builtin:<set>/…"
+    # key, answers quoted the key ("According to builtin:user-setup-guide/…").
+    label:   str | None = None
 
 
 @dataclass
@@ -458,7 +462,7 @@ class PromptBuilder:
         budget  = max_chars - len("[CONTEXT]\n")
 
         for source in sources[:MAX_SOURCES]:
-            header  = f"Source: {source.path}"
+            header  = f"Source: {source.label or source.path}"
             content = source.content.strip()
 
             # Truncate content at sentence boundary

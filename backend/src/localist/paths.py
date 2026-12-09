@@ -82,6 +82,33 @@ def get_resource_root() -> Path:
     return _source_tree_root()
 
 
+# Folder (under the bundle) that localist-sidecar.spec copies the repo's
+# docs/wiki-seed/ and docs/user-setup-guide/ into.
+_BUILTIN_DOCS_BUNDLE_DIR = "builtin_docs"
+
+
+def get_builtin_docs_root() -> Path:
+    """
+    Folder holding the built-in doc sets (wiki-seed/, user-setup-guide/):
+    read-only pages about Localist itself that ship with the app and are
+    indexed for retrieval, never copied into the user's wiki
+    (PLAN_self_docs_wiki.md, builtin_docs.py).
+
+    1. LOCALIST_BUILTIN_DOCS_ROOT, if set — tests and overrides.
+    2. Frozen: <bundle>/builtin_docs (localist-sidecar.spec `datas`).
+    3. Source tree: the repo's docs/ folder (backend/../docs), where the
+       pages are written and reviewed.
+    """
+    env_override = os.environ.get("LOCALIST_BUILTIN_DOCS_ROOT")
+    if env_override:
+        return Path(env_override).resolve()
+
+    if getattr(sys, "frozen", False):
+        return Path(sys._MEIPASS) / _BUILTIN_DOCS_BUNDLE_DIR  # type: ignore[attr-defined]
+
+    return _source_tree_root().parent / "docs"
+
+
 # ── User data folders (wiki / raw / generated) ───────────────────────────────
 #
 # One answer for "where are the wiki, raw and generated folders", shared by

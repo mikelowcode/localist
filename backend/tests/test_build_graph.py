@@ -491,3 +491,78 @@ class TestBuildGraphExcludesMetaFiles:
 
         assert summary["nodes"] == 1  # only localist-build-order
         assert mm.list_graph_node_stems() == ["localist-build-order"]
+
+
+# ---------------------------------------------------------------------------
+# Pruning nodes for pages that no longer exist (2026-12-09)
+# ---------------------------------------------------------------------------
+
+class TestBuildGraphPrunesMissingPages:
+
+    def test_deleted_page_loses_its_node(self, tmp_path):
+        mm = _fresh_mm(tmp_path)
+        wiki = _make_wiki(tmp_path, {"a.md": "# A\n[[b]]\n", "b.md": "# B\n"})
+        build_graph(wiki, mm)
+        (wiki / "b.md").unlink()
+
+        summary = build_graph(wiki, mm)
+
+        paths = [r["doc_path"] for r in _raw_query(mm, "SELECT doc_path FROM graph_nodes")]
+        assert paths == [str((wiki / "a.md").resolve())]
+        assert summary["pruned"] == 1
+        # a.md's [[b]] is now unresolved, not pointing at a dead node.
+        edges = _raw_query(mm, "SELECT target_node_id, target_resolved FROM graph_edges")
+        assert [(e["target_node_id"], e["target_resolved"]) for e in edges] == [(None, 0)]
+        assert mm.resolve_node_by_stem("b") is None
+
+    def test_live_page_under_another_root_is_kept(self, tmp_path):
+        """A source checkout and the packaged app share one database with
+        different wiki folders: each one's rebuild keeps the other's pages."""
+        mm = _fresh_mm(tmp_path)
+        other = tmp_path / "other"
+        other.mkdir()
+        other_wiki = _make_wiki(other, {"x.md": "# X\n"})
+        build_graph(other_wiki, mm)
+        wiki = _make_wiki(tmp_path, {"a.md": "# A\n"})
+
+        summary = build_graph(wiki, mm)
+
+        assert summary["pruned"] == 0
+        assert mm.resolve_node_by_stem("x") is not None
+
+    def test_episode_nodes_are_kept(self, tmp_path):
+        mm = _fresh_mm(tmp_path)
+        mm.upsert_graph_node_for_episode(7, "A remembered fact")
+        wiki = _make_wiki(tmp_path, {"a.md": "# A\n"})
+
+        build_graph(wiki, mm)
+
+        rows = _raw_query(mm, "SELECT doc_path FROM graph_nodes WHERE node_type = 'episode'")
+        assert [r["doc_path"] for r in rows] == ["episode://7"]
+
+    def test_stale_duplicate_stem_no_longer_blocks_resolution(self, tmp_path):
+        """A page moved to a new root left its old node behind, giving two
+        nodes with one stem, which resolve_node_by_stem() treats as no match."""
+        mm = _fresh_mm(tmp_path)
+        mm.upsert_graph_node(doc_path=str(tmp_path / "gone" / "persona.md"),
+                             node_type="RESEARCH_NOTE", title="Persona")
+        wiki = _make_wiki(tmp_path, {"persona.md": "# Persona\n"})
+
+        build_graph(wiki, mm)
+
+        node = mm.resolve_node_by_stem("persona")
+        assert node is not None and node["doc_path"] == str((wiki / "persona.md").resolve())
+
+    def test_old_node_for_a_generated_file_is_dropped(self, tmp_path):
+        """MEMORY.md / index.md / logs.md never become nodes now, but a node
+        written before that rule survived because the file still exists."""
+        mm = _fresh_mm(tmp_path)
+        wiki = _make_wiki(tmp_path, {"a.md": "# A\n", "MEMORY.md": "# Memory\n"})
+        mm.upsert_graph_node(doc_path=str((wiki / "MEMORY.md").resolve()),
+                             node_type=None, title=None)
+
+        summary = build_graph(wiki, mm)
+
+        assert summary["pruned"] == 1
+        paths = [r["doc_path"] for r in _raw_query(mm, "SELECT doc_path FROM graph_nodes")]
+        assert paths == [str((wiki / "a.md").resolve())]

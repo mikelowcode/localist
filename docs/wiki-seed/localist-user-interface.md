@@ -1,0 +1,42 @@
+---
+type: SYSTEM
+title: A tour of the Localist app and its Settings page
+description: What's where in the Localist app, and what's in the Settings page (General and Advanced tabs). Also Chat with the Live Feed, the Memory, Episodes and Files tabs, and Compose Mode.
+tags: [localist, user-interface, settings, compose-mode, sidebar]
+created: 2026-12-09
+updated: 2026-12-09
+---
+
+## Sidebar
+
+- **Chat:** your conversations. Start a new one, or delete old ones.
+- **Memory:** what Localist has remembered about you. Delete memories here, and approve or reject
+  them when write-approval is on.
+- **Episodes:** search past conversations by meaning, and see which tools each turn used.
+- **Files:** your Wiki, Raw and Generated folders. Upload, view, ingest and delete files.
+- **Settings.**
+
+## Chat view
+
+Replies stream in, with math rendering, a route label (such as "P4 · Vault" or "P3 · Web search")
+and source chips. Edit any reply in place and **Save as** a `.md` or `.txt` file. **Compose Mode**
+gathers pieces of several replies into one document in a side panel and saves it as one file. You
+can attach files to a message. The **Live Feed** panel sits on the right.
+
+## Settings → General
+
+Runtime Backend, Chat Model (including Keep model loaded), Hybrid Inference — Ollama, Image
+Understanding, Assistant Name, Embedding & Memory (with Re-embed Memory), Data Retention,
+Streaming responses, Episodic write-approval, Theme, Font Size.
+
+## Settings → Advanced
+
+API Keys (LangSearch, Brave Search, NewsAPI, GitHub, OpenRouter), Wikipedia, Pinned GitHub Repos,
+Daily News Brief, Backend Connection, Logs (Show logs), Version.
+
+## Slash commands
+
+`/research`, `/wikipedia`, `/files`, `/chart` (source version only) and `/help` (the setup
+guide, even with no model running). See [[localist-planner-routing]].
+
+Related: [[localist-feeds]], [[localist-episodic-memory]], [[localist-desktop-app]].

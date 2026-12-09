@@ -2655,3 +2655,19 @@ Live check through the real backend (`diagnostics/diag_kv_levers_phase3_live.py`
 - The latch lives in memory: after a restart a conversation is re-measured, which gives the same answer unless the cap was raised.
 - `LOCALIST_CHAT_MODEL_OLLAMA` isn't used for chat while hybrid is on (Settings says so).
 - The local model is not unloaded on a swap to cloud; "Keep model loaded" decides when it goes (with 1 minute, about a minute after the swap).
+
+### §16.38 — `RuntimeUnavailableError`: telling "no model can answer" apart (2026-12-09)
+
+`base_runtime_client.RuntimeUnavailableError(RuntimeError)` carries `reason`, `backend` and
+`base_url`:
+
+- **`reason`:** `"unreachable"` (connection refused or timed out) or `"model_missing"` (the server
+  answered HTTP 404 for the configured model).
+- **Who raises it:** `OMLXRuntimeClient` and `OllamaRuntimeClient` raise it in place of a bare
+  `RuntimeError` for those two cases. Since it subclasses `RuntimeError`, existing handlers are
+  unchanged.
+- **`is_runtime_unavailable(exc)`:** also returns true for `OpenRouterError` kinds `no_key`,
+  `auth` and `transport`.
+- **Where it's reported:** `ConversationalAgent` adds
+  `diagnostics["runtime_unavailable"] = {reason, backend, base_url}` to its failed result, and
+  `ControllerAgent` answers from the setup guide when every result failed this way (§26.5).

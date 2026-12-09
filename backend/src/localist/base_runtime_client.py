@@ -44,6 +44,41 @@ from __future__ import annotations
 from typing import Generator, Protocol, runtime_checkable
 
 
+class RuntimeUnavailableError(RuntimeError):
+    """
+    No model can answer: the backend can't be reached, or it doesn't have
+    the configured model (HTTP 404). A RuntimeError subclass, so every
+    existing ``except RuntimeError`` / ``except Exception`` handler treats it
+    as before; only code that asks ``is_runtime_unavailable()`` tells it apart
+    (the controller's no-model setup help, setup_help.py, 2026-12-09).
+
+    ``reason`` is "unreachable" or "model_missing"; ``backend`` names the
+    backend for people ("oMLX", "Ollama"); ``base_url`` is the address the
+    client was configured with.
+    """
+
+    def __init__(self, message: str, *, reason: str, backend: str, base_url: str = "") -> None:
+        super().__init__(message)
+        self.reason   = reason
+        self.backend  = backend
+        self.base_url = base_url
+
+
+# OpenRouterError kinds that mean no model can answer at all, as opposed to
+# a busy provider or a spent limit (openrouter_runtime_client.OpenRouterError).
+_OPENROUTER_UNAVAILABLE_KINDS: frozenset[str] = frozenset({"no_key", "auth", "transport"})
+
+
+def is_runtime_unavailable(exc: BaseException) -> bool:
+    """True when ``exc`` means no model is reachable or configured: a
+    RuntimeUnavailableError, or an OpenRouterError of a no-key / rejected-key /
+    can't-connect kind. Checked by attribute, so this module needn't import
+    the OpenRouter client."""
+    if isinstance(exc, RuntimeUnavailableError):
+        return True
+    return type(exc).__name__ == "OpenRouterError" and getattr(exc, "kind", None) in _OPENROUTER_UNAVAILABLE_KINDS
+
+
 @runtime_checkable
 class BaseRuntimeClient(Protocol):
     """

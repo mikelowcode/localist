@@ -51,6 +51,7 @@ from typing import Any, Generator, Iterator
 
 import requests
 
+from .base_runtime_client import RuntimeUnavailableError
 from .completion_record import CompletionRecorder, record_from_openai_meta
 from .openai_compat import TURN_ROLE_TO_MESSAGE_ROLE, build_messages, iter_content_deltas
 from .prompt_builder import Turn
@@ -412,9 +413,10 @@ class OMLXRuntimeClient:
                 timeout = timeout,
             )
         except requests.ConnectionError as exc:
-            raise RuntimeError(
+            raise RuntimeUnavailableError(
                 f"Cannot reach oMLX at {self._chat_endpoint}. "
-                f"Is the service running?  Detail: {exc}"
+                f"Is the service running?  Detail: {exc}",
+                reason="unreachable", backend="oMLX", base_url=self._base_url,
             ) from exc
         except requests.Timeout:
             raise RuntimeError(
@@ -543,6 +545,12 @@ class OMLXRuntimeClient:
                             f"{response.text[:400]}"
                         )
 
+                if response.status_code == 404:
+                    raise RuntimeUnavailableError(
+                        f"oMLX returned HTTP 404 from {self._chat_endpoint} "
+                        f"(model {self._chat_model!r} not loaded?): {response.text[:400]}",
+                        reason="model_missing", backend="oMLX", base_url=self._base_url,
+                    )
                 if response.status_code != 200:
                     raise RuntimeError(
                         f"oMLX returned HTTP {response.status_code} "
@@ -684,9 +692,10 @@ class OMLXRuntimeClient:
                 timeout = self._stream_timeout,   # MarkItDown adds prefill latency
             )
         except requests.ConnectionError as exc:
-            raise RuntimeError(
+            raise RuntimeUnavailableError(
                 f"Cannot reach oMLX at {self._chat_endpoint}. "
-                f"Is the service running?  Detail: {exc}"
+                f"Is the service running?  Detail: {exc}",
+                reason="unreachable", backend="oMLX", base_url=self._base_url,
             ) from exc
         except requests.Timeout:
             raise RuntimeError(

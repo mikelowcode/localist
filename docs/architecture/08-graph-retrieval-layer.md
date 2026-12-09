@@ -1170,3 +1170,16 @@ so this call site needed no additional error handling.
 column — stem/token-overlap accepted as the interim episode↔wiki resolution strategy; revisit
 only if that quality proves insufficient in practice, not scheduled by default).
 
+
+### 8.10 Pruning Nodes for Deleted Pages (2026-12-09)
+
+`build_graph` cleared every edge on each rebuild but only upserted nodes. A page deleted from the
+wiki kept its node for good: after the old Localist pages were retired (PLAN_self_docs_wiki.md
+Phase 6), 19 stale nodes remained, plus one for `MEMORY.md`. The fix is
+`MemoryManager.prune_missing_graph_nodes()`, called right after `clear_graph_edges()`. It deletes
+every non-episode node whose file no longer exists, or whose name is in `META_WIKI_FILENAMES`
+(§8.5). The build summary gains `"pruned"`, and the startup log shows `pruned=%d`. Tests:
+`TestBuildGraphPrunesMissingPages` (5).
+
+**Still open, deferred by the user until after that plan:** each rebuild also clears episode→wiki
+edges (§8.9). They come back only when an episode is next written.

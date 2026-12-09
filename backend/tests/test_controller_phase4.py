@@ -2271,15 +2271,23 @@ _PROFILE_CONTENT_NO_FM = (
 
 class TestLoadUserProfileWikiDoc:
 
-    def _make_ctrl_with_embed(self):
+    def _make_ctrl_with_embed(self, wiki_dir: Path):
         mm = MagicMock()
         mm._embed_fn = lambda _: [0.0] * 768
-        return ControllerAgent(runtime=make_runtime(), agents=[], memory_manager=mm)
+        return ControllerAgent(
+            runtime=make_runtime(), agents=[], memory_manager=mm, wiki_dir=wiki_dir,
+        )
+
+    @staticmethod
+    def _write_profile(tmp_path: Path, content: str, name: str = "profile.md") -> Path:
+        users = tmp_path / "wiki" / "users"
+        users.mkdir(parents=True, exist_ok=True)
+        (users / name).write_text(content, encoding="utf-8")
+        return tmp_path / "wiki"
 
     def test_no_frontmatter_byte_identical(self, tmp_path: Path):
         """Zero-behavior-change: no frontmatter → profile_lines identical to old logic."""
-        profile_file = tmp_path / "michael.md"
-        profile_file.write_text(_PROFILE_CONTENT_NO_FM, encoding="utf-8")
+        wiki = self._write_profile(tmp_path, _PROFILE_CONTENT_NO_FM)
 
         # Reproduce what the old logic (raw.splitlines()) would have produced
         expected = [
@@ -2288,11 +2296,8 @@ class TestLoadUserProfileWikiDoc:
             if line.strip() and not line.strip().startswith("#")
         ]
 
-        ctrl = self._make_ctrl_with_embed()
-        with patch("pathlib.Path.exists", return_value=True), \
-             patch("localist.controller_agent.load_wiki_doc",
-                   side_effect=lambda _: load_wiki_doc(profile_file)):
-            ctrl._load_user_profile()
+        ctrl = self._make_ctrl_with_embed(wiki)
+        ctrl._load_user_profile()
 
         assert ctrl._profile_lines == expected
 
@@ -2310,14 +2315,10 @@ class TestLoadUserProfileWikiDoc:
             "- Name: Michael\n"
             "- Role: Solo developer\n"
         )
-        profile_file = tmp_path / "michael.md"
-        profile_file.write_text(content, encoding="utf-8")
+        wiki = self._write_profile(tmp_path, content)
 
-        ctrl = self._make_ctrl_with_embed()
-        with patch("pathlib.Path.exists", return_value=True), \
-             patch("localist.controller_agent.load_wiki_doc",
-                   side_effect=lambda _: load_wiki_doc(profile_file)):
-            ctrl._load_user_profile()
+        ctrl = self._make_ctrl_with_embed(wiki)
+        ctrl._load_user_profile()
 
         lines = ctrl._profile_lines
         assert not any("title:" in l for l in lines)
@@ -2325,6 +2326,34 @@ class TestLoadUserProfileWikiDoc:
         assert not any("---" in l for l in lines)
         assert "Name: Michael" in lines
         assert "Role: Solo developer" in lines
+
+    def test_any_file_name_works(self, tmp_path: Path):
+        """2026-12-09: the profile used to be found only under one hard-coded name."""
+        wiki = self._write_profile(tmp_path, "- Lives in Lisbon\n", name="ana.md")
+
+        ctrl = self._make_ctrl_with_embed(wiki)
+        ctrl._load_user_profile()
+
+        assert ctrl._profile_lines == ["Lives in Lisbon"]
+
+    def test_several_files_merge_in_name_order_without_repeats(self, tmp_path: Path):
+        wiki = self._write_profile(tmp_path, "- Works as a nurse\n- Likes tea\n", name="b-work.md")
+        self._write_profile(tmp_path, "## Me\n- Likes tea\n- Lives in Lisbon\n", name="a-me.md")
+        users = wiki / "users"
+        (users / "notes.txt").write_text("- not a profile line\n")
+        (users / ".hidden.md").write_text("- hidden\n")
+        (users / "archive").mkdir()
+        (users / "archive" / "old.md").write_text("- nested, not read\n")
+
+        ctrl = self._make_ctrl_with_embed(wiki)
+        ctrl._load_user_profile()
+
+        assert ctrl._profile_lines == ["Likes tea", "Lives in Lisbon", "Works as a nurse"]
+
+    def test_no_users_folder_is_a_quiet_no_op(self, tmp_path: Path):
+        ctrl = self._make_ctrl_with_embed(tmp_path / "wiki")
+        ctrl._load_user_profile()
+        assert ctrl._profile_lines == []
 
 
 # ---------------------------------------------------------------------------
@@ -2483,6 +2512,26 @@ class TestRagSourceFrontmatterStripping:
         assert "---"                              not in prompt
         # Body text must still be present
         assert "Localist is a local-first AI agent framework" in prompt
+
+    def test_invalid_yaml_frontmatter_keeps_sources(self):
+        """A page whose front matter isn't valid YAML (an unquoted ": " in a
+        value) is still a source, front matter stripped, and doesn't cost
+        the turn its other sources (Phase 8 of PLAN_self_docs_wiki.md)."""
+        bad = _mock_doc(
+            "/wiki/bad-yaml.md",
+            "---\ntitle: Ports\ndescription: Its parts and ports: the app, the backend\n---\n"
+            "The backend listens on port 8001.\n",
+        )
+        good = _mock_doc("/wiki/plain-doc.md", _RAG_WITHOUT_FRONTMATTER)
+        bad.relevance_score = good.relevance_score = 0.9
+
+        ctrl, conv = _make_rag_ctrl([bad, good])
+        ctrl.handle_task({"instruction": "check the wiki for the backend port"})
+
+        prompt = conv._received[0].context["_prebuilt_prompt"]
+        assert "The backend listens on port 8001." in prompt
+        assert "description: Its parts" not in prompt
+        assert _RAG_WITHOUT_FRONTMATTER.strip().splitlines()[0] in prompt
 
     def test_no_frontmatter_rag_source_unchanged(self):
         """Zero-behavior-change: content without frontmatter is passed through unmodified."""

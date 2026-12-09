@@ -543,8 +543,8 @@ started.
   that never answers, and without the cap the lists would stay on "Loading…" forever. Past the cap
   the lists try anyway and end in "Load failed" with Retry, as before.
 
-*Verified.* `npm run check` is clean. Not yet checked in a packaged build: after a launch from
-closed, the lists should read "Loading…" for about 9s, then fill in with no Retry.
+*Verified.* `npm run check` is clean. Checked by the user in the v0.1.9 draft DMG (ebffbf4,
+2026-12-08): after a launch from closed the lists read "Loading…", then fill in with no Retry.
 
 *Open item.* Running the warm-up in the background would open the port about 7s sooner for every
 startup-gated loader. Not done, because it changes when the prompt cache is ready for the first
@@ -1821,5 +1821,28 @@ No other UI change: the answer is an ordinary reply. There's no Settings switch 
 `LOCALIST_LIST_FILES_ENABLED` is a `.env` line only.
 
 *Verified.* `npm run check` clean. Live in dev through `/task/stream`, the five listing messages came
-back with `priority` 2 or 0 and `tools_fired: ["list_files"]`, which these labels read. The user then
-moved on to the docs phase; a separate confirmation of the labels on screen wasn't given.
+back with `priority` 2 or 0 and `tools_fired: ["list_files"]`, which these labels read. Checked by the
+user in the v0.1.9 draft DMG (ebffbf4, 2026-12-08): listing requests and `/files` answer with the real
+files.
+
+### 7.38 Setup Help, "Localist docs" Labels and Built-in Source Chips (2026-12-09)
+
+These are the UI side of §26 (built-in docs and setup help).
+
+- **Reply labels** (`ChatPanel.svelte`, `priorityInfo()`). Three routes share their priority
+  number with other routes, so they are told apart by `metadata.route` (`tasks.ts`: `route?: string`):
+  - `setup_help` → **P0 · /help** (`prov-tool`)
+  - `setup_help_no_model` → **Setup guide · no model** (`prov-tool`)
+  - `localist_docs` → **P4 · Localist docs** (`prov-rag`)
+- **Source chips.** A built-in page arrives with source type `builtin` (`_source_entry`). It is shown
+  as a muted 📘 badge with the page name and no link, since there is no file to open.
+- **Model status banner** (`ModelStatusBanner.svelte`). Both the "can't reach" and the "no chat
+  model" messages end with "Type /help in the chat for setup help."
+- **Tips** (`lib/data/tips.ts`). A `slash-help` entry, with example `/help where do I put my API key`.
+- **Settings → API Keys, Brave hint.** It now reads "Used instead of LangSearch only when
+  `SEARCH_PROVIDER=brave` is set in Localist's `.env` file; a Brave key on its own isn't used."
+  The old wording said Brave was a backup when LangSearch fails, which was never true: one provider
+  is used, chosen by `SEARCH_PROVIDER`.
+
+*Verified.* `npm run check` is clean. Built into a local DMG on 2026-12-09; the UI itself is still
+to be checked by the user in that build.

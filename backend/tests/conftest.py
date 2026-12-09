@@ -80,6 +80,9 @@ def _clean_search_provider_env(monkeypatch):
         # Settings with hybrid already on.
         "LOCALIST_OLLAMA_HYBRID_ENABLED", "LOCALIST_OLLAMA_HYBRID_LOCAL_MODEL",
         "LOCALIST_OLLAMA_HYBRID_CLOUD_MODEL", "LOCALIST_OLLAMA_HYBRID_TOKEN_CAP",
+        # 2026-12-09: built-in docs (builtin_docs.py) — a dev .env turning
+        # them off or pointing them elsewhere would change what tests index.
+        "LOCALIST_BUILTIN_DOCS_ENABLED", "LOCALIST_BUILTIN_DOCS_ROOT",
     ):
         monkeypatch.delenv(var, raising=False)
 

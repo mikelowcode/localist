@@ -72,9 +72,12 @@ from datetime import datetime
 from typing import Any
 
 from . import session_files as _session_files
+from .base_runtime_client import is_runtime_unavailable
+from .builtin_docs import BUILTIN_DOC_TYPES, builtin_source_label
 
 from .episodic_extractor import _log_infer_throughput
 from .prompt_builder import PromptBuilder, RagSource
+from .wiki_doc import parse_wiki_doc
 
 logger = logging.getLogger(__name__)
 
@@ -310,6 +313,20 @@ _PROMPT_BUILDER = PromptBuilder()
 # ConversationalAgent
 # ---------------------------------------------------------------------------
 
+def _unavailable_diagnostics(exc: BaseException) -> dict[str, Any]:
+    """Diagnostics for a failed inference: {"runtime_unavailable": {...}} when
+    no model could answer (base_runtime_client.is_runtime_unavailable), which
+    the controller then answers from the setup guide (setup_help.py);
+    otherwise {}."""
+    if not is_runtime_unavailable(exc):
+        return {}
+    return {"runtime_unavailable": {
+        "reason":   getattr(exc, "reason", None) or getattr(exc, "kind", None),
+        "backend":  getattr(exc, "backend", None) or "OpenRouter",
+        "base_url": getattr(exc, "base_url", "") or "",
+    }}
+
+
 class ConversationalAgent:
     """
     Corpus-aware single-inference agent.  Primary query engine for Localist.
@@ -439,6 +456,7 @@ class ConversationalAgent:
                     status     = TaskStatus.FAILED,
                     output     = {},
                     error      = f"Inference error: {exc}",
+                    diagnostics = _unavailable_diagnostics(exc),
                 )
             if _is_fabricated_toolcall(answer):
                 logger.warning(
@@ -497,7 +515,12 @@ class ConversationalAgent:
                     max_results    = max_results,
                     use_embeddings = True,
                 )
-                wiki_results = [r for r in wiki_results if r.doc_type == "wiki"]
+                # Built-in doc pages (builtin_docs.py) are curated like wiki
+                # pages, so they count toward the wiki-first pass.
+                wiki_results = [
+                    r for r in wiki_results
+                    if r.doc_type == "wiki" or r.doc_type in BUILTIN_DOC_TYPES
+                ]
 
                 if len(wiki_results) >= wiki_threshold:
                     # Wiki corpus is sufficient — use it exclusively.
@@ -545,7 +568,14 @@ class ConversationalAgent:
 
         # -- Step 3: Assemble prompt via PromptBuilder -----------------------
         rag_sources = (
-            [RagSource(path=str(doc.path), content=doc.content[:_MAX_SNIPPET_CHARS])
+            [RagSource(
+                path    = str(doc.path),
+                content = doc.content[:_MAX_SNIPPET_CHARS],
+                label   = builtin_source_label(
+                    str(doc.path),
+                    str((parse_wiki_doc(doc.content, lenient=True).frontmatter or {}).get("title") or "") or None,
+                ),
+            )
              for doc in results]
             if results else None
         )
@@ -592,6 +622,7 @@ class ConversationalAgent:
                 status     = TaskStatus.FAILED,
                 output     = {},
                 error      = f"Inference error: {exc}",
+                diagnostics = _unavailable_diagnostics(exc),
             )
 
         if _is_fabricated_toolcall(answer):

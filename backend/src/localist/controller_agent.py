@@ -55,6 +55,8 @@ from .planner import (
     resolve_graph_target,
 )
 from pathlib import Path
+from .builtin_docs import builtin_source_label, is_builtin_path
+from .setup_help import HelpAnswer, answer_help, answer_without_model, help_query
 from .paths import get_backend_root
 from .prompt_builder import PromptBuilder, Turn, EpisodeBullet, RagSource, UserProfileFact, GraphQueryResult, GraphNeighborhood, GraphLinkEntry, WorkingMemoryState
 from .context_profile import profile_for
@@ -91,11 +93,67 @@ _PROMPT_BUILDER = PromptBuilder()
 # instead (self._memory_md_path) — see ControllerAgent.__init__.
 _MEMORY_MD_PATH = get_backend_root() / "wiki" / "MEMORY.md"
 
-# The user profile, relative to the backend root — read line by line into
-# Slot 3b by _load_user_profile() (§3.6), and therefore kept out of RAG
+# The user profile: every .md file directly in <wiki>/users/, whatever its
+# name (2026-12-09; before, one hard-coded file name, which only worked for
+# the developer's own profile). Read line by line into Slot 3b by
+# _load_user_profile() (§3.6), and therefore kept out of RAG
 # (_excluded_from_rag()) so it can't also arrive whole as a Slot 4 source,
 # outside the per-model profile-fact threshold.
-_USER_PROFILE_PARTS: tuple[str, ...] = ("wiki", "users", "michael.md")
+_USER_PROFILE_DIR_PARTS: tuple[str, ...] = ("wiki", "users")
+
+
+def _user_profile_files(wiki_dir: Path) -> list[Path]:
+    """The profile files: top-level .md files in wiki_dir/users/, sorted by
+    name; hidden files skipped. [] when the folder doesn't exist."""
+    users = wiki_dir / _USER_PROFILE_DIR_PARTS[-1]
+    if not users.is_dir():
+        return []
+    return sorted(
+        p for p in users.iterdir()
+        if p.is_file() and p.suffix.lower() == ".md" and not p.name.startswith(".")
+    )
+
+
+def _source_entry(s: str) -> dict[str, str]:
+    """
+    One reply source, as the UI's chips get it: {"path", "type", "name"}.
+    "session://<file>" is an attached session file; "builtin:<set>/<file>" is
+    a built-in doc page (builtin_docs.py), which has no file to open; any
+    other path is a wiki page or raw file.
+    """
+    if s.startswith("session://"):
+        name = s[len("session://"):]
+        return {"path": name, "type": "session", "name": name}
+    name = s.split("/")[-1].replace(".md", "").replace("-", " ").title()
+    if is_builtin_path(s):
+        return {"path": s, "type": "builtin", "name": name}
+    return {"path": s, "type": "wiki" if "/wiki/" in s else "raw", "name": name}
+
+
+def _rag_source(doc: Any) -> RagSource:
+    """A corpus document as a Slot 4 source: its body, cut at 2,000
+    characters, labelled by title when it's a built-in page. Front matter
+    that isn't valid YAML is ignored rather than failing the whole fetch."""
+    parsed = parse_wiki_doc(doc.content, lenient=True)
+    path   = str(doc.path)
+    title  = (parsed.frontmatter or {}).get("title")
+    return RagSource(
+        path    = path,
+        content = parsed.body[:2000],
+        label   = builtin_source_label(path, str(title) if title else None),
+    )
+
+
+def _runtime_unavailable_info(results: list["AgentResult"]) -> dict[str, Any] | None:
+    """The runtime_unavailable diagnostics when every result failed and at
+    least one failed because no model could answer; otherwise None."""
+    if not results or any(r.status != TaskStatus.FAILED for r in results):
+        return None
+    for r in results:
+        info = r.diagnostics.get("runtime_unavailable")
+        if info:
+            return dict(info)
+    return None
 
 
 def _excluded_from_rag(path: str | Path) -> bool:
@@ -106,7 +164,9 @@ def _excluded_from_rag(path: str | Path) -> bool:
     under a different backend root than the running one (a source checkout
     sharing the packaged app's database)."""
     p = Path(path)
-    return p.name.endswith("persona.md") or p.parts[-len(_USER_PROFILE_PARTS):] == _USER_PROFILE_PARTS
+    return p.name.endswith("persona.md") or (
+        p.suffix.lower() == ".md" and p.parts[-3:-1] == _USER_PROFILE_DIR_PARTS
+    )
 
 # Bounded retry count for the non-answer guard (see
 # _dispatch_conversational_with_answer_guard). Deliberately its own constant,
@@ -935,7 +995,7 @@ class ControllerAgent:
         self._recency_cache: dict[str, list["EpisodeRecord"]] = {}
 
         # User profile cache — loaded once per process from
-        # wiki/users/michael.md, split into (line, embedding) pairs.
+        # wiki/users/*.md (the user profile), split into (line, embedding) pairs.
         # Empty list until _load_user_profile() succeeds.
         self._profile_lines:      list[str]        = []
         self._profile_embeddings: list[list[float]] = []
@@ -1002,9 +1062,13 @@ class ControllerAgent:
             return self._persona_cache
         provider_label = _web_search_provider_label()
         try:
+            # Wiki pages only: the built-in docs (builtin_docs.py) are many
+            # pages about the assistant itself and would otherwise crowd
+            # persona.md out of the top 3.
             docs = self._memory_manager.query_corpus(
                 "assistant persona identity research",
                 max_results    = 3,
+                doc_type       = "wiki",
                 use_embeddings = True,
             )
             # Filter to the persona document by filename — never load a
@@ -1012,6 +1076,16 @@ class ControllerAgent:
             persona_doc = next(
                 (d for d in docs if str(d.path).endswith("persona.md")), None
             )
+            if persona_doc is None:
+                # A user's own wiki pages can still outrank it; persona.md is
+                # in the index either way, so look it up directly.
+                persona_doc = next(
+                    (
+                        d for d in self._memory_manager.get_all_documents(doc_type="wiki")
+                        if str(d.path).endswith("persona.md")
+                    ),
+                    None,
+                )
             if persona_doc is not None:
                 parsed = parse_wiki_doc(persona_doc.content)
                 # Character cap tied to PromptBuilder's persona ceiling (4
@@ -1034,8 +1108,8 @@ class ControllerAgent:
                 )
             else:
                 logger.warning(
-                    "_load_persona: persona.md not found in top-3 "
-                    "corpus results — proceeding without persona."
+                    "_load_persona: persona.md not found in the wiki index "
+                    "— proceeding without persona."
                 )
         except Exception as exc:
             logger.warning(
@@ -1067,7 +1141,9 @@ class ControllerAgent:
 
     def _load_user_profile(self) -> None:
         """
-        Load wiki/users/michael.md and embed each fact line.
+        Load the user profile (every .md file in wiki/users/, any name) and
+        embed each fact line. Several files are read in name order and their
+        lines merged, a line repeated across files kept once.
 
         Splits the profile into non-empty, non-header lines (strips lines
         starting with '#' and blank lines). Each line is embedded using
@@ -1087,23 +1163,31 @@ class ControllerAgent:
         if self._profile_lines:
             return   # already loaded
 
-        profile_path = self._wiki_dir.joinpath(*_USER_PROFILE_PARTS[1:])
-        if not profile_path.exists():
-            logger.warning("_load_user_profile: %s not found — skipping.", profile_path)
+        profile_paths = _user_profile_files(self._wiki_dir)
+        if not profile_paths:
+            logger.info(
+                "_load_user_profile: no profile in %s — skipping.",
+                self._wiki_dir / _USER_PROFILE_DIR_PARTS[-1],
+            )
             return
 
-        try:
-            parsed = load_wiki_doc(profile_path)
-        except Exception as exc:
-            logger.warning("_load_user_profile: read failed (%s).", exc)
-            return
-
-        # Extract fact lines — skip headers (##) and blank lines
-        fact_lines = [
-            line.lstrip("- ").strip()
-            for line in parsed.body.splitlines()
-            if line.strip() and not line.strip().startswith("#")
-        ]
+        # Extract fact lines — skip headers (##) and blank lines; a line
+        # repeated across files is kept once, first occurrence wins.
+        fact_lines: list[str] = []
+        seen: set[str] = set()
+        for profile_path in profile_paths:
+            try:
+                parsed = load_wiki_doc(profile_path)
+            except Exception as exc:
+                logger.warning("_load_user_profile: read failed for %s (%s).", profile_path.name, exc)
+                continue
+            for line in parsed.body.splitlines():
+                if not line.strip() or line.strip().startswith("#"):
+                    continue
+                fact = line.lstrip("- ").strip()
+                if fact and fact not in seen:
+                    seen.add(fact)
+                    fact_lines.append(fact)
 
         if not fact_lines:
             logger.warning("_load_user_profile: no fact lines found in profile.")
@@ -1125,7 +1209,7 @@ class ControllerAgent:
 
         logger.info(
             "_load_user_profile: loaded %d/%d fact lines from %s.",
-            loaded, len(fact_lines), profile_path,
+            loaded, len(fact_lines), ", ".join(p.name for p in profile_paths),
         )
 
     def _embed(self, text: str) -> list[float]:
@@ -1490,6 +1574,38 @@ class ControllerAgent:
         logger.info("Controller completed task %s with status '%s'.", task.task_id, result.status)
         return result.to_dict()
 
+    def _setup_help_result(
+        self,
+        task:   Task,
+        plan:   "RoutingPlan",
+        help_:  HelpAnswer,
+        *,
+        route:  str,
+        runtime_unavailable: dict[str, Any] | None = None,
+    ) -> ControllerResult:
+        """A reply built from the setup guide with no inference: "/help", or
+        the no-model fallback. Sources are the pages named in it."""
+        metadata: dict[str, Any] = {
+            "agent":             "setup_help",
+            "route":             route,
+            "priority":          plan.priority,
+            "fetch_rag":         False,
+            "fetch_episodic":    False,
+            "episodic_recalled": 0,
+            "tools_fired":       [],
+            "grounded":          bool(help_.pages),
+            "setup_help_matched": help_.matched,
+        }
+        if runtime_unavailable is not None:
+            metadata["runtime_unavailable"] = runtime_unavailable
+        return ControllerResult(
+            task_id  = task.task_id,
+            status   = TaskStatus.COMPLETE,
+            answer   = help_.answer,
+            sources  = [_source_entry(p.key) for p in help_.pages],
+            metadata = metadata,
+        )
+
     def register_agent(self, agent: AgentInterface) -> None:
         """Dynamically register a new sub-agent at runtime."""
         self._agents[agent.name] = agent
@@ -1526,6 +1642,14 @@ class ControllerAgent:
         7.  Pass prebuilt prompt to agent via SubTask.context["_prebuilt_prompt"].
             Agent short-circuits its own prompt assembly when this key is present.
         """
+        # "/help" (planner Priority 0): the setup guide, with no inference,
+        # embeddings, tools or memory writes (setup_help.py, 2026-12-09).
+        if plan.setup_help:
+            query = help_query(task.instruction) or ""
+            return self._setup_help_result(
+                task, plan, answer_help(query), route="setup_help",
+            )
+
         db_path = getattr(self._memory_manager, "_db_path", None)
         mem_key = _memory_key(task)
 
@@ -1740,10 +1864,7 @@ class ControllerAgent:
                     use_embeddings = True,
                 )
                 rag_sources = [
-                    RagSource(
-                        path    = str(doc.path),
-                        content = parse_wiki_doc(doc.content).body[:2000],
-                    )
+                    _rag_source(doc)
                     for doc in _fallback_docs
                     if (not doc.scored_by_embedding or doc.relevance_score >= self._rag_floor)
                     and not _excluded_from_rag(doc.path)
@@ -1773,10 +1894,15 @@ class ControllerAgent:
         docs: list = []
         if plan.fetch_rag and self._memory_manager is not None:
             try:
+                # Only Priority 0b limits the document types (to the built-in
+                # docs); every other route searches everything, with the
+                # call left exactly as it was.
+                scope = {"doc_type": plan.rag_doc_types} if plan.rag_doc_types else {}
                 docs = self._memory_manager.query_corpus(
                     task.instruction,
                     max_results    = 3,
                     use_embeddings = True,
+                    **scope,
                 )
                 # relevance_score >= self._rag_floor (the model's document
                 # cutoff) only applies when the score is a
@@ -1791,10 +1917,7 @@ class ControllerAgent:
                 # was tried and rejected, since it made 0.55 nearly
                 # unreachable for realistic single-mention matches.
                 rag_sources = [
-                    RagSource(
-                        path    = str(doc.path),
-                        content = parse_wiki_doc(doc.content).body[:2000],
-                    )
+                    _rag_source(doc)
                     for doc in docs
                     if (not doc.scored_by_embedding or doc.relevance_score >= self._rag_floor)
                     and not _excluded_from_rag(doc.path)
@@ -2130,7 +2253,9 @@ class ControllerAgent:
         working_state: WorkingMemoryState | None = None
         if plan.graph_query is None:
             try:
-                active_artifacts = [s.path for s in rag_sources]
+                # Labels, not keys: built-in pages' "builtin:…" keys here were
+                # quoted in answers (2026-12-09), same as in Slot 4.
+                active_artifacts = [s.label or s.path for s in rag_sources]
                 current_project = (
                     task.context.get("project_context")
                     if task.context.get("project_context") not in (None, "general")
@@ -2325,6 +2450,25 @@ class ControllerAgent:
         else:
             results = self._dispatch([subtask], memory, mem_key)
         logger.info("TIMING dispatch_end t=%.4f", time.monotonic())
+
+        # -- No model could answer (2026-12-09) -------------------------------
+        # Every agent failed because the backend is unreachable, lacks the
+        # chat model, or has no valid key (base_runtime_client.
+        # is_runtime_unavailable). Answer from the setup guide instead of
+        # "All sub-agents failed: Inference error: …" — a first-time user
+        # with no model running gets the page that fixes it. Skips the
+        # memory hooks below: they need the model too.
+        unavailable = _runtime_unavailable_info(results)
+        if unavailable is not None:
+            logger.warning(
+                "_execute_plan: no model can answer (%s %s at %s) — replying from "
+                "the setup guide.", unavailable.get("backend"), unavailable.get("reason"),
+                unavailable.get("base_url") or "-",
+            )
+            return self._setup_help_result(
+                task, plan, answer_without_model(task.instruction, unavailable),
+                route="setup_help_no_model", runtime_unavailable=unavailable,
+            )
 
         # -- Step 7b: Deferred file_op dispatch ------------------------------
         # plan.file_op_deferred means the content to save didn't exist at
@@ -2565,6 +2709,9 @@ class ControllerAgent:
             "grounded":           r.output.get("grounded", False),
             "file_op_deferred":   plan.file_op_deferred,
         }
+        if plan.rag_doc_types:
+            # Priority 0b: retrieval limited to the built-in docs.
+            metadata["route"] = "localist_docs"
         if chart_artifact is not None:
             metadata["chart"] = chart_artifact
         if workflow_id is not None:
@@ -2597,22 +2744,7 @@ class ControllerAgent:
             task_id  = task.task_id,
             status   = TaskStatus.COMPLETE,
             answer   = answer,
-            sources  = [
-                (
-                    {
-                        "path": s[len("session://"):],
-                        "type": "session",
-                        "name": s[len("session://"):],
-                    }
-                    if s.startswith("session://")
-                    else {
-                        "path": s,
-                        "type": "wiki" if "/wiki/" in s else "raw",
-                        "name": s.split("/")[-1].replace(".md", "").replace("-", " ").title(),
-                    }
-                )
-                for s in r.output.get("sources", [])
-            ],
+            sources  = [_source_entry(s) for s in r.output.get("sources", [])],
             metadata = metadata,
         )
 
