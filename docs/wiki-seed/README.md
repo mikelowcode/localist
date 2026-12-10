@@ -20,7 +20,11 @@ Retrieval sets the rules:
   first), and at most about 3,200 characters reach the model across up to 3 sources. Keep the body
   under about 1,800 characters, and open it with the summary and the most important facts.
 - Front matter: `type: SYSTEM`, `title`, `description`, `tags`, `created`, `updated`.
-- Link related pages with `[[page-name]]`.
+- Link related pages with `[[page-name]]`. In the chat, a link becomes a clickable `/docs` (or
+  `/help`) command, and `/docs <page-name>` opens a page with no model.
+- A new page also needs a short chip label in `CHIP_LABELS`
+  (`backend/src/localist/builtin_docs.py`), the name its 📘 source chip shows. `TestChipLabels`
+  fails without one.
 - These files are public and ship to every user. Don't include personal details, real API keys
   or home-folder paths: write `~/Library/...`.
 

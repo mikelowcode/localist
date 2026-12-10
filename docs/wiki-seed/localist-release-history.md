@@ -4,11 +4,13 @@ title: Localist release history (what's new in each version)
 description: What changed in each Localist release, newest first, from v0.1.10 back to v0.1.3. The built-in docs describe the latest version.
 tags: [localist, releases, changelog, whats-new, versions]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 - **v0.1.10:** questions about Localist are answered from built-in docs that ship inside the app.
-  `/help` shows the setup guide, and works even with no model running. The profile can be any `.md`
+  `/help` shows the setup guide and `/docs` shows the pages on how Localist works, even with no
+  model running. Every `/help` or `/docs` command, page link and 📘 source chip in a reply can be
+  clicked to open the page. The profile can be any `.md`
   file in `wiki/users/`. Clearer Brave Search hint. A page with a broken header no longer blocks
   document answers.
 - **v0.1.9:** image understanding for attached photos (Apple Vision plus a vision model's

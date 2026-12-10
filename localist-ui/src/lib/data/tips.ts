@@ -45,6 +45,13 @@ export const tips: Tip[] = [
 		example: '/help where do I put my API key',
 		description: 'Shows the built-in setup and troubleshooting guide. Works even when no AI model is running. On its own, lists every page.'
 	},
+	{
+		id: 'slash-docs',
+		category: 'slash-command',
+		trigger: '/docs',
+		example: '/docs how does routing work',
+		description: 'Shows the built-in pages on how Localist works (routing, memory, documents, tools). Works even when no AI model is running. On its own, lists every page.'
+	},
 
 	// List files
 	{

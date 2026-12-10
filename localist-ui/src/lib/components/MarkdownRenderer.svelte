@@ -30,6 +30,16 @@
    * Props:
    *   content  — the Markdown string to render
    *   streaming — when true, appends a blinking cursor after the last node
+   *   onCommand — optional. When given, an inline code span holding a /help
+   *     or /docs command (`/help setup-api-keys`) renders as a link-styled
+   *     button; clicking it calls onCommand('/help setup-api-keys'). A
+   *     [[page]] link to a built-in doc page becomes the same kind of button
+   *     (/help for setup-* and troubleshoot-* pages, /docs for localist-*
+   *     pages); any other [[page]] shows as its plain name. Only /help and
+   *     /docs are ever linked, so model text can't trigger any other
+   *     command. Without onCommand the span stays plain <code>.
+   *   commandsDisabled — when true, those links look disabled and clicks
+   *     are ignored (a reply is still being sent or received).
    */
 
   import { onDestroy } from 'svelte';
@@ -38,6 +48,30 @@
 
   export let content:   string  = '';
   export let streaming: boolean = false;
+  export let onCommand: ((cmd: string) => void) | null = null;
+  export let commandsDisabled: boolean = false;
+
+  // A /help or /docs command inside an inline code span: the command alone,
+  // or followed by a page name or a short question. Matched against
+  // already-escaped text, so the allowed characters exclude anything
+  // escape() rewrites.
+  const COMMAND_RE = /^\/(?:help|docs)(?: [A-Za-z0-9 ?-]{1,80})?$/;
+
+  // A wiki link, [[page-name]], as the built-in docs write them; models
+  // copy them into answers from the pages they read.
+  const WIKI_LINK_RE = /\[\[([a-z0-9][a-z0-9-]{0,80})\]\]/g;
+
+  // The command that opens a built-in page, from its name; null for any
+  // other page (the user's own wiki pages have no command).
+  function pageCommand(name: string): string | null {
+    if (/^(?:setup|troubleshoot)-/.test(name)) return `/help ${name}`;
+    if (/^localist-/.test(name)) return `/docs ${name}`;
+    return null;
+  }
+
+  function commandButton(cmd: string): string {
+    return `<button type="button" class="help-link" data-cmd="${cmd}" title="Click to open">${cmd}</button>`;
+  }
 
   // ---------------------------------------------------------------------------
   // Escape
@@ -76,7 +110,7 @@
   // Inline formatting  (runs AFTER escaping)
   // ---------------------------------------------------------------------------
 
-  function inlineFormat(text: string): string {
+  function inlineFormat(linkCommands: boolean, text: string): string {
     // Math is extracted to placeholder tokens before the bold/italic/code
     // regexes run, then swapped back in at the end — otherwise KaTeX's own
     // HTML output (full of literal < > " ') would get mangled by the later
@@ -107,7 +141,21 @@
       .replace(/\*([^*\n]+?)\*/g,   '<em>$1</em>')
       .replace(/_([^_\n]+?)_/g,     '<em>$1</em>')
       // `inline code`
-      .replace(/`([^`\n]+?)`/g,     '<code>$1</code>')
+      .replace(/`([^`\n]+?)`/g, (_, code: string) => {
+        if (!linkCommands) return `<code>${code}</code>`;
+        const cmd = code.trim();
+        if (COMMAND_RE.test(cmd)) return commandButton(cmd);
+        // `[[page]]` in code: a built-in page links; any other shows as code.
+        const link = /^\[\[([a-z0-9][a-z0-9-]{0,80})\]\]$/.exec(cmd);
+        const linked = link ? pageCommand(link[1]) : null;
+        return linked ? commandButton(linked) : `<code>${code}</code>`;
+      })
+      // [[page]] outside code: a built-in page links, any other → its name.
+      .replace(WIKI_LINK_RE, (match, name: string) => {
+        if (!linkCommands) return match;
+        const cmd = pageCommand(name);
+        return cmd ? commandButton(cmd) : name;
+      })
       // [text](url)  →  plain text only (no external links in agent output)
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
 
@@ -266,7 +314,7 @@
     const tag = ordered ? 'ol' : 'ul';
     let html = `<${tag}>`;
     for (const item of items) {
-      html += `<li>${inlineFormat(escape(item.text))}</li>`;
+      html += `<li>${inlineFormat(linkCommands, escape(item.text))}</li>`;
     }
     html += `</${tag}>`;
     return html;
@@ -277,23 +325,23 @@
     for (const block of blocks) {
       switch (block.type) {
         case 'h1':
-          html += `<h1>${inlineFormat(escape(block.text))}</h1>`;
+          html += `<h1>${inlineFormat(linkCommands, escape(block.text))}</h1>`;
           break;
         case 'h2':
-          html += `<h2>${inlineFormat(escape(block.text))}</h2>`;
+          html += `<h2>${inlineFormat(linkCommands, escape(block.text))}</h2>`;
           break;
         case 'h3':
-          html += `<h3>${inlineFormat(escape(block.text))}</h3>`;
+          html += `<h3>${inlineFormat(linkCommands, escape(block.text))}</h3>`;
           break;
         case 'h4':
-          html += `<h4>${inlineFormat(escape(block.text))}</h4>`;
+          html += `<h4>${inlineFormat(linkCommands, escape(block.text))}</h4>`;
           break;
         case 'hr':
           html += '<hr>';
           break;
         case 'blockquote':
           html += `<blockquote>${
-            block.lines.map(l => inlineFormat(escape(l))).join('<br>')
+            block.lines.map(l => inlineFormat(linkCommands, escape(l))).join('<br>')
           }</blockquote>`;
           break;
         case 'code':
@@ -309,7 +357,7 @@
           break;
         case 'p':
           html += `<p>${
-            block.lines.map(l => inlineFormat(escape(l))).join(' ')
+            block.lines.map(l => inlineFormat(linkCommands, escape(l))).join(' ')
           }</p>`;
           break;
       }
@@ -331,9 +379,12 @@
 
   let html = '';
   let lastParseAt = -Infinity;
+  // Set per parse from onCommand (read by inlineFormat via the render helpers).
+  let linkCommands = false;
   let pendingTimer: ReturnType<typeof setTimeout> | null = null;
 
-  function runParse(text: string): void {
+  function runParse(text: string, linked: boolean): void {
+    linkCommands = linked;
     html = blocksToHtml(parse(text));
     lastParseAt = Date.now();
   }
@@ -345,29 +396,51 @@
     }
   }
 
+  // A /help link only works once the reply is complete and the caller gave
+  // a handler; listing onCommand here also re-parses when it arrives.
+  $: linked = !!onCommand && !streaming;
+
   $: {
     if (!streaming) {
       clearPending();
-      runParse(content ?? '');
+      runParse(content ?? '', linked);
     } else {
       const elapsed = Date.now() - lastParseAt;
       if (elapsed >= PARSE_THROTTLE_MS) {
-        runParse(content ?? '');
+        runParse(content ?? '', false);
       } else if (!pendingTimer) {
         pendingTimer = setTimeout(() => {
           pendingTimer = null;
-          runParse(content ?? '');
+          runParse(content ?? '', false);
         }, PARSE_THROTTLE_MS - elapsed);
       }
     }
   }
 
   onDestroy(clearPending);
+
+  function handleClick(e: MouseEvent): void {
+    const target = e.target as HTMLElement | null;
+    const link = target?.closest<HTMLButtonElement>('button.help-link');
+    if (!link || !onCommand) return;
+    e.preventDefault();
+    if (commandsDisabled) return;
+    // data-cmd holds escaped text; COMMAND_RE only lets through characters
+    // escape() never rewrites, so it's the literal command.
+    const cmd = link.dataset.cmd ?? '';
+    if (COMMAND_RE.test(cmd)) onCommand(cmd);
+  }
 </script>
 
+<!-- Clicks on a rendered /help link (a <button data-cmd>) are handled here,
+     one listener for the whole reply. The buttons are keyboard-reachable on
+     their own, so no key handler is needed on this wrapper. -->
+<!-- svelte-ignore a11y-click-events-have-key-events a11y-no-static-element-interactions -->
 <div
   class="md-render prose"
   class:cursor-blink={streaming}
+  class:commands-disabled={commandsDisabled}
+  on:click={handleClick}
 >
   {@html html}
 </div>
@@ -467,6 +540,36 @@
     color: var(--text-accent);
     padding: 1px 5px;
     border-radius: var(--radius-sm);
+  }
+
+  /* A /help command rendered as a link (see onCommand). Looks like inline
+     code so the command stays readable, with link color and underline. */
+  .md-render :global(button.help-link) {
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    background: var(--bg-active);
+    color: var(--text-accent);
+    padding: 1px 5px;
+    border: none;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-style: dotted;
+    text-underline-offset: 2px;
+  }
+
+  .md-render :global(button.help-link:hover),
+  .md-render :global(button.help-link:focus-visible) {
+    text-decoration-style: solid;
+    background: var(--bg-raised);
+    outline: 1px solid var(--accent-mid);
+  }
+
+  .md-render.commands-disabled :global(button.help-link) {
+    cursor: default;
+    opacity: 0.6;
+    text-decoration: none;
+    outline: none;
   }
 
   .md-render :global(pre) {

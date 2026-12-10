@@ -1,6 +1,6 @@
 # §26 — Built-in Docs and Setup Help
 
-**Status: Authoritative** | **Last updated:** 2026-12-09
+**Status: Authoritative** | **Last updated:** 2026-12-10
 
 Localist answers questions about itself ("How does Localist route a question?", "Localist can't
 reach Ollama") from pages that ship inside the app, and it can show its setup guide when no model
@@ -125,6 +125,7 @@ oMLX, which may not be running. `setup_help.py` answers with no inference at all
     left out of `SETUP_CUE_RE` because they matched release-notes chat.
 - **Pointers in the UI:** `ModelStatusBanner` says "Type /help in the chat for setup help", and
   Tips has a `slash-help` entry (§7).
+- **`/docs`** does the same for the architecture pages (§26.10).
 
 ## 26.6 Graph pruning
 
@@ -173,4 +174,41 @@ sources at all. That applied to any page in the user's own wiki too, not only bu
 When a change alters behaviour a page describes, update the matching `docs/wiki-seed/` or
 `docs/user-setup-guide/` page in the same change (CONTRIBUTING.md). Every release also adds its
 entry to `localist-release-history`. Rerun `diagnostics/diag_self_docs_baseline.py` against a
-sandbox after large page edits.
+sandbox after large page edits. A new page also needs a `CHIP_LABELS` entry (§26.10);
+`TestChipLabels` fails without one.
+
+## 26.10 `/docs` and clickable links (2026-12-10)
+
+Built by PLAN_clickable_help_links.md (4 phases, ships in v0.1.10). The v0.1.10 draft DMG showed
+users being told to type commands: the `/help` list was 15 commands to copy and paste, and a model
+answer ended with a bare `[[localist-planner-routing]]` that nothing could open. The UI side is §7.39.
+
+- **`/docs` (Priority 0, §4.2; `metadata.route = "docs"`, label **P0 · /docs**).** It works like
+  `/help`, with no inference, but for the architecture pages (`load_app_pages()`, doc_type
+  `app_docs`):
+  - **`/docs` on its own** lists the pages and points to `/help`.
+  - **`/docs <topic or page name>`** shows the best page and 2 alternatives, or "did you mean" below
+    `MATCH_FLOOR`.
+  - **A setup page's exact name** (`/docs setup-api-keys`) shows that setup page.
+  - **Code:** `docs_query`, `is_doc_command` (the planner's P0 check, covering `/help` and
+    `/docs`), and `answer_command` (the controller's single entry point for both).
+- **Ranking boost.** Architecture pages have no `asks:` examples and are longer, so BM25 alone sent
+  short topics to the wrong page ("planner" → request-flow, "how does routing work" →
+  graph-retrieval).
+  - `_rank_app_pages` adds `MATCH_FLOOR` for each query word (3 letters or more; "localist", "and"
+    and "the" excluded) that is part of a page's file name.
+  - 19 of 20 probe topics now open the right page first, and the 20th has it second.
+  - `/help` ranking is unchanged.
+- **Links across the two sets.** `SetupPage` now carries `doc_type` and `command`. `[[page]]` in
+  either set renders as the command that opens it (`/help` for a setup page, `/docs` for an
+  architecture page). Before this, a setup page's link to an architecture page showed a bare name.
+- **Chip labels.** The full titles run up to 104 characters, so a builtin source carries:
+  - `name`: a short label from `builtin_docs.CHIP_LABELS`, at most 28 characters, such as "Choosing
+    a backend".
+  - `title`: the full front-matter title (`builtin_page_title`, cached), for the chip's tooltip.
+  - **Why the labels are in code:** indexing embeds each page's first 500 characters, front matter
+    included, so a new front-matter field would have shifted retrieval for all 32 pages.
+    `TestChipLabels` checks that every page has a label and every label has a page.
+- **Verified.**
+  - 25 new tests in `test_setup_help.py` and `test_builtin_docs.py`; full suite 2,850 passed.
+  - The clicks themselves are UI (§7.39), and the user checks them in the rebuilt draft DMG.

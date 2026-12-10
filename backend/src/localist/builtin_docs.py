@@ -27,6 +27,7 @@ endpoint refuses anything outside the user's folders.
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 from pathlib import Path
@@ -138,6 +139,77 @@ def sync_builtin_docs(
         removed = memory_manager.remove_documents_by_type(doc_type, keep=keys)
         summary[doc_type] = {"pages": len(keys), "removed": removed}
     return summary
+
+
+# The short name a page's source chip shows in the chat (2026-12-10,
+# PLAN_clickable_help_links.md Phase 3); the chip's tooltip has the full
+# title. Kept here, not in front matter: indexing embeds each page's first
+# 500 characters, front matter included, so a new field would shift every
+# page's retrieval. Every page needs an entry (test_builtin_docs.py checks).
+CHIP_LABELS: dict[str, str] = {
+    # docs/wiki-seed — how Localist works
+    "localist-attachments-and-images": "Attachments & images",
+    "localist-design-philosophy":      "Design philosophy",
+    "localist-desktop-app":            "The Mac app",
+    "localist-document-retrieval":     "Document search",
+    "localist-episodic-memory":        "Episodic memory",
+    "localist-feeds":                  "Live Feed",
+    "localist-graph-retrieval":        "Concept graph",
+    "localist-overview":               "How Localist works",
+    "localist-planner-routing":        "Planner routing",
+    "localist-privacy-and-data":       "Privacy & your data",
+    "localist-prompt-contract":        "Prompt contract",
+    "localist-release-history":        "Release history",
+    "localist-request-flow":           "Request flow",
+    "localist-runtime-backends":       "AI models & backends",
+    "localist-tools":                  "Assistant tools",
+    "localist-user-interface":         "App tour & Settings",
+    "localist-wiki-ingestion":         "Wiki ingestion",
+    # docs/user-setup-guide — setup and troubleshooting
+    "setup-adding-documents":           "Adding documents",
+    "setup-api-keys":                   "API keys",
+    "setup-backup-and-reset":           "Backup & reset",
+    "setup-choose-backend":             "Choosing a backend",
+    "setup-embeddings":                 "Embeddings setup",
+    "setup-first-launch":               "First launch",
+    "setup-updating":                   "Updating Localist",
+    "setup-where-files-live":           "Where files live",
+    "troubleshoot-documents-ignored":   "Files missing from answers",
+    "troubleshoot-ocr-images":          "Image & OCR problems",
+    "troubleshoot-ollama-cloud":        "Ollama Cloud problems",
+    "troubleshoot-reporting-problems":  "Reporting a problem",
+    "troubleshoot-runtime-unreachable": "Can't reach the model",
+    "troubleshoot-slow-or-memory":      "Slow or high memory",
+    "troubleshoot-web-search":          "Web search problems",
+}
+
+
+def builtin_page_name(key: str) -> str:
+    """"builtin:user-setup-guide/setup-api-keys.md" → "setup-api-keys"."""
+    return key.rsplit("/", 1)[-1].removesuffix(".md")
+
+
+def builtin_chip_label(key: str) -> str:
+    """The source chip's text for a built-in page: its CHIP_LABELS entry, or
+    the file name made readable for a page with none."""
+    name = builtin_page_name(key)
+    return CHIP_LABELS.get(name) or name.replace("-", " ").capitalize()
+
+
+@functools.lru_cache(maxsize=64)
+def builtin_page_title(key: str) -> str | None:
+    """A built-in page's front-matter title, for the chip's tooltip. None if
+    the page can't be read. Cached: the bundle is read-only."""
+    from .wiki_doc import parse_wiki_doc   # local: keeps this module's imports light
+
+    rest = key.removeprefix(BUILTIN_KEY_PREFIX)
+    path = get_builtin_docs_root() / rest
+    try:
+        doc = parse_wiki_doc(path.read_text(encoding="utf-8"), lenient=True)
+    except OSError:
+        return None
+    title = (doc.frontmatter or {}).get("title")
+    return str(title) if title else None
 
 
 def builtin_source_label(path: str, title: str | None) -> str | None:

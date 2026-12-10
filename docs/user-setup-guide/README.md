@@ -11,6 +11,10 @@ These pages also work with **no model at all**: `/help` lists them, `/help <ques
 best match (or offers the closest three when nothing matches well), and when no model is reachable a chat reply shows the matching page instead of an
 error (`setup_help.py`). So a page must make sense read on its own, word for word.
 
+In the chat, every `/help <page>` command, every `[[page]]` link a reply shows and every 📘 source
+chip can be clicked to open the page. A new page also needs a short chip label in
+`CHIP_LABELS` (`backend/src/localist/builtin_docs.py`); `TestChipLabels` fails without one.
+
 ## Writing a page
 
 - **One task or one problem per page.** The body is cut at 2,000 characters when it goes into the

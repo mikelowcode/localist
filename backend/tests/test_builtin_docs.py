@@ -20,6 +20,8 @@ from localist import main, paths
 from localist.builtin_docs import (
     BUILTIN_DOC_SETS,
     BUILTIN_DOC_TYPES,
+    CHIP_LABELS,
+    builtin_chip_label,
     builtin_docs_enabled,
     builtin_key,
     discover_builtin_docs,
@@ -320,10 +322,15 @@ class TestMemoryManager:
 
 class TestSourcesAndEndpoints:
     def test_source_entry_types(self):
-        assert _source_entry("builtin:wiki-seed/localist-planner-routing.md") == {
-            "path": "builtin:wiki-seed/localist-planner-routing.md",
-            "type": "builtin",
-            "name": "Localist Planner Routing",
+        # A short chip label, and the full title for the tooltip (2026-12-10).
+        entry = _source_entry("builtin:wiki-seed/localist-planner-routing.md")
+        assert entry["path"] == "builtin:wiki-seed/localist-planner-routing.md"
+        assert entry["type"] == "builtin"
+        assert entry["name"] == "Planner routing"
+        assert entry["title"].startswith("How the Localist Planner decides")
+        # A page with no label or file: a readable name, and no title.
+        assert _source_entry("builtin:wiki-seed/localist-gone.md") == {
+            "path": "builtin:wiki-seed/localist-gone.md", "type": "builtin", "name": "Localist gone",
         }
         assert _source_entry("/data/wiki/my-page.md")["type"] == "wiki"
         assert _source_entry("/data/raw/Notes.md")["type"] == "raw"
@@ -429,3 +436,28 @@ class TestBundledPagesParse:
         meta = parse_wiki_doc(page.read_text(encoding="utf-8")).frontmatter
         assert isinstance(meta, dict)
         assert meta.get("title") and meta.get("description")
+
+
+class TestChipLabels:
+    """Every built-in page has a short chip label (CHIP_LABELS), and no label
+    is left over from a page that's gone (2026-12-10, Phase 3)."""
+
+    def _names(self):
+        return {
+            p.stem for pages in discover_builtin_docs(REPO_ROOT / "docs").values() for p in pages
+        }
+
+    def test_every_page_has_a_label(self):
+        missing = self._names() - set(CHIP_LABELS)
+        assert not missing, f"add these pages to builtin_docs.CHIP_LABELS: {sorted(missing)}"
+
+    def test_no_label_for_a_missing_page(self):
+        assert not set(CHIP_LABELS) - self._names()
+
+    def test_labels_are_short_and_unique(self):
+        labels = list(CHIP_LABELS.values())
+        assert len(set(labels)) == len(labels)
+        assert all(0 < len(label) <= 28 for label in labels)
+
+    def test_label_lookup_by_key(self):
+        assert builtin_chip_label("builtin:user-setup-guide/setup-api-keys.md") == "API keys"

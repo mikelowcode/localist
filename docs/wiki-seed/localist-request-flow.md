@@ -4,7 +4,7 @@ title: What happens when you send Localist a message
 description: The path of one message through Localist. The controller asks the Planner for a route, runs any tools through localist-mcp, gathers documents and memories, builds the prompt, calls the chat model, then may save a memory.
 tags: [localist, request-flow, controller, architecture]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 Each message goes from the app to the backend (port 8001) and through these steps.
@@ -28,6 +28,6 @@ Each message goes from the app to the backend (port 8001) and through these step
    preference, correction or decision. See [[localist-episodic-memory]].
 
 The reply streams into the chat with its route label and source chips: 📄 a wiki page, 📁 a raw
-file, 🌐 a web page, 📘 one of Localist's built-in docs.
+file, 🌐 a web page, 📘 one of Localist's built-in docs (click it to open that page).
 
 Related: [[localist-overview]], [[localist-tools]].

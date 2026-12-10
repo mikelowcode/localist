@@ -45,7 +45,7 @@ from . import session_files as _session_files
 # calibrated degenerate for it) still gets real signal instead of nothing.
 from . import bm25 as _bm25
 from .builtin_docs import BUILTIN_DOC_TYPES
-from .setup_help import SETUP_CUE_RE, help_query
+from .setup_help import SETUP_CUE_RE, is_doc_command
 
 if TYPE_CHECKING:
     from .memory_manager import MemoryManager
@@ -149,8 +149,9 @@ class RoutingPlan:
         directly from a single wiki-pinned SessionFile, skipping
         resolve_graph_target() entirely — see Planner._priority1c_pinned_diff().
     setup_help :
-        True for "/help" (Priority 0): ControllerAgent answers from the
-        built-in setup guide (setup_help.py) without inference.
+        True for "/help" and "/docs" (Priority 0): ControllerAgent answers
+        from the built-in setup guide or architecture pages (setup_help.py)
+        without inference.
     rag_doc_types :
         Limits the RAG fetch to these corpus document types; empty means
         all. The "questions about Localist" rule (Priority 0b) sets the
@@ -1869,8 +1870,8 @@ class Planner:
         Returns a RoutingPlan or None if no match.
         """
         lowered_stripped = lowered.strip()
-        if help_query(lowered_stripped) is not None:
-            logger.debug("Planner: Priority 0 matched — /help (setup guide, no inference).")
+        if is_doc_command(lowered_stripped):
+            logger.debug("Planner: Priority 0 matched — /help or /docs (built-in docs, no inference).")
             return RoutingPlan(
                 agent              = "conversational_agent",
                 fetch_episodic     = False,

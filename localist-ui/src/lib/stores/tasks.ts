@@ -14,6 +14,8 @@ export interface Source {
   // builtin_docs.py); its path is a "builtin:<set>/<file>" key, not a file.
   type: 'wiki' | 'raw' | 'session' | 'web' | 'builtin';
   relevance_score?: number;
+  // 'builtin' only: the page's full title (the chip shows a short name).
+  title?: string;
 }
 
 export interface PendingDiff {
@@ -44,9 +46,10 @@ export interface Task {
     tools_fired?:      string[];
     agent?:            string;
     // Routes that aren't told apart by priority alone (2026-12-09):
-    // "setup_help" (/help), "setup_help_no_model" (no model could answer, so
-    // the reply came from the setup guide), "localist_docs" (a question
-    // about Localist, answered from the built-in docs).
+    // "setup_help" (/help), "docs" (/docs, 2026-12-10), "setup_help_no_model"
+    // (no model could answer, so the reply came from the setup guide),
+    // "localist_docs" (a question about Localist, answered from the
+    // built-in docs).
     route?:            string;
     grounded?:         boolean;
     file_op_deferred?: boolean;

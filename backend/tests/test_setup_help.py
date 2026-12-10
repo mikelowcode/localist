@@ -11,6 +11,7 @@ query_corpus filtering, and built-in source labels in the prompt.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -34,10 +35,15 @@ from localist.planner import Planner
 from localist.prompt_builder import PromptBuilder, RagSource
 from localist.setup_help import (
     MATCH_FLOOR,
+    answer_command,
+    answer_docs,
     answer_help,
+    docs_query,
     answer_without_model,
     help_query,
+    is_doc_command,
     is_setup_question,
+    load_app_pages,
     load_setup_pages,
     rank_pages,
 )
@@ -52,6 +58,11 @@ _UNREACHABLE = {"reason": "unreachable", "backend": "oMLX", "base_url": "http://
 @pytest.fixture(scope="module")
 def pages():
     return load_setup_pages(_DOCS_ROOT)
+
+
+@pytest.fixture(scope="module")
+def app_pages():
+    return load_app_pages(_DOCS_ROOT)
 
 
 def _questions(prefix: str) -> list[dict]:
@@ -249,6 +260,102 @@ class TestAnswerHelp:
     def test_no_pages(self):
         assert "isn't available" in answer_help("anything", []).answer
 
+    def test_links_to_architecture_pages_become_docs_commands(self, pages):
+        """Setup pages linking an architecture page used to show its bare
+        name; it's now a /docs command (2026-12-10, Phase 2)."""
+        with patch("localist.setup_help.get_builtin_docs_root", return_value=_DOCS_ROOT):
+            for page in pages:
+                answer = answer_help(page.name, pages).answer
+                assert "[[" not in answer, page.name
+                for name in re.findall(r"\[\[([a-z0-9-]+)\]\]", page.body):
+                    cmd = "/help" if name.startswith(("setup-", "troubleshoot-")) else "/docs"
+                    assert f"`{cmd} {name}`" in answer, (page.name, name)
+
+
+# ---------------------------------------------------------------------------
+# 2b. /docs: the architecture pages (2026-12-10, PLAN_clickable_help_links.md)
+# ---------------------------------------------------------------------------
+
+class TestDocsQuery:
+
+    @pytest.mark.parametrize("text,expected", [
+        ("/docs", ""), ("  /DOCS  ", ""), ("/docs how does routing work", "how does routing work"),
+        ("/docsx", None), ("docs please", None), ("read the /docs", None),
+    ])
+    def test_parsing(self, text, expected):
+        assert docs_query(text) == expected
+
+    @pytest.mark.parametrize("text,expected", [
+        ("/help", True), ("/docs tools", True), ("/files", False), ("hello", False),
+    ])
+    def test_is_doc_command(self, text, expected):
+        assert is_doc_command(text) is expected
+
+    def test_answer_command_ignores_other_text(self):
+        assert answer_command("what is Localist?") is None
+
+
+class TestAnswerDocs:
+
+    def test_loads_every_architecture_page(self, app_pages):
+        assert len(app_pages) >= 15
+        assert all(p.name.startswith("localist-") for p in app_pages)
+        assert all(p.key.startswith("builtin:wiki-seed/") for p in app_pages)
+        assert all(p.command == "/docs" for p in app_pages)
+
+    def test_bare_docs_lists_every_page_and_points_to_help(self, app_pages):
+        answer = answer_docs("", app_pages, []).answer
+        for page in app_pages:
+            assert f"`/docs {page.name}`" in answer
+        assert "`/help`" in answer
+
+    def test_exact_name_shows_the_page(self, app_pages):
+        result = answer_docs("localist-planner-routing", app_pages, [])
+        assert result.matched
+        assert result.pages[0].name == "localist-planner-routing"
+        assert result.answer.startswith("## How the Localist Planner")
+        assert "---" not in result.answer.split("\n")[0]      # no front matter
+
+    def test_links_become_docs_commands(self, app_pages, pages):
+        with patch("localist.setup_help.get_builtin_docs_root", return_value=_DOCS_ROOT):
+            answer = answer_docs("localist-request-flow", app_pages, pages).answer
+        assert "`/docs localist-planner-routing`" in answer
+        assert "[[" not in answer
+
+    @pytest.mark.parametrize("query, expected", [
+        ("how does routing work",   "localist-planner-routing"),
+        ("planner",                 "localist-planner-routing"),
+        ("memory",                  "localist-episodic-memory"),
+        ("privacy",                 "localist-privacy-and-data"),
+        ("how are embeddings used", "localist-document-retrieval"),
+        ("what is the graph",       "localist-graph-retrieval"),
+        ("release history",         "localist-release-history"),
+    ])
+    def test_topics_open_the_right_page(self, app_pages, query, expected):
+        """Short topics used to land on the wrong page under BM25 alone;
+        a word from the file name now counts (2026-12-10)."""
+        result = answer_docs(query, app_pages, [])
+        assert result.matched
+        assert result.pages[0].name == expected
+
+    def test_and_in_a_query_boosts_nothing(self, app_pages):
+        plain = answer_docs("tools", app_pages, [])
+        with_and = answer_docs("tools and", app_pages, [])
+        assert plain.pages[0].name == with_and.pages[0].name == "localist-tools"
+
+    def test_setup_page_name_shows_the_setup_page(self, app_pages, pages):
+        result = answer_docs("setup-api-keys", app_pages, pages)
+        assert result.pages[0].name == "setup-api-keys"
+        assert result.pages[0].command == "/help"
+
+    def test_no_match_lists_the_pages(self, app_pages):
+        result = answer_docs("zzz qqq", app_pages, [])
+        assert not result.matched
+        assert "`/docs localist-overview`" in result.answer
+
+    def test_no_pages(self):
+        assert "aren't available" in answer_docs("anything", [], []).answer
+
 
 class TestAnswerWithoutModel:
 
@@ -307,6 +414,13 @@ class TestPlannerHelp:
 
     def test_helpme_is_not_help(self, planner):
         assert planner.route("/helpme", {}).setup_help is False
+
+    @pytest.mark.parametrize("text", ["/docs", "/docs how does routing work", "/DOCS localist-tools"])
+    def test_docs_is_priority_0_too(self, planner, text):
+        plan = planner.route(text, {})
+        assert plan.priority == 0
+        assert plan.setup_help is True
+        assert plan.tools_to_call == [] and not plan.fetch_rag
 
 
 class TestPlannerAboutLocalist:
@@ -369,6 +483,22 @@ class TestControllerHelp:
         assert result["answer"].startswith("## Where Localist keeps")
         assert result["metadata"]["route"] == "setup_help"
         assert result["sources"][0]["type"] == "builtin"
+        agent.run.assert_not_called()
+        runtime.infer.assert_not_called()
+        runtime.infer_stream.assert_not_called()
+        runtime.embed.assert_not_called()
+
+    def test_docs_answers_without_any_model_call(self):
+        runtime = MagicMock()
+        agent = MagicMock()
+        agent.name = "conversational_agent"
+        ctrl = ControllerAgent(runtime=runtime, agents=[agent], memory_manager=None)
+        with patch("localist.setup_help.get_builtin_docs_root", return_value=_DOCS_ROOT):
+            result = ctrl.handle_task({"instruction": "/docs localist-planner-routing"})
+        assert result["status"] == "complete"
+        assert result["answer"].startswith("## How the Localist Planner")
+        assert result["metadata"]["route"] == "docs"
+        assert result["sources"][0]["path"] == "builtin:wiki-seed/localist-planner-routing.md"
         agent.run.assert_not_called()
         runtime.infer.assert_not_called()
         runtime.infer_stream.assert_not_called()

@@ -1835,7 +1835,7 @@ These are the UI side of §26 (built-in docs and setup help).
   - `setup_help_no_model` → **Setup guide · no model** (`prov-tool`)
   - `localist_docs` → **P4 · Localist docs** (`prov-rag`)
 - **Source chips.** A built-in page arrives with source type `builtin` (`_source_entry`). It is shown
-  as a muted 📘 badge with the page name and no link, since there is no file to open.
+  as a muted 📘 badge with the page name. *(2026-12-10: clickable, with a short label; see §7.39.)*
 - **Model status banner** (`ModelStatusBanner.svelte`). Both the "can't reach" and the "no chat
   model" messages end with "Type /help in the chat for setup help."
 - **Tips** (`lib/data/tips.ts`). A `slash-help` entry, with example `/help where do I put my API key`.
@@ -1846,3 +1846,45 @@ These are the UI side of §26 (built-in docs and setup help).
 
 *Verified.* `npm run check` is clean. Built into a local DMG on 2026-12-09; the UI itself is still
 to be checked by the user in that build.
+
+### 7.39 Clickable `/help` and `/docs` Links, and Clickable 📘 Chips (2026-12-10)
+
+These are the UI side of §26.10. A new user never has to copy and paste a command to read a page.
+
+- **Command links** (`MarkdownRenderer.svelte`, new `onCommand` and `commandsDisabled` props).
+  - **What becomes a link:** an inline code span holding `/help` or `/docs`, alone or followed by a
+    page name or short question (`COMMAND_RE`, letters, digits, spaces, `-` and `?`). It renders as
+    a `<button class="help-link" data-cmd>`, styled like inline code with a dotted underline, and
+    shows the command itself.
+  - **Allowlist:** only those two commands are linked, so model text can't trigger any other
+    command.
+  - **Placeholders stay code:** `/help <question>` is escaped first, so it never matches.
+  - **Click handling:** one delegated click listener on the `.md-render` wrapper.
+  - **When links appear:** only when the caller passes `onCommand`, and only once the reply has
+    finished streaming. ResearchView passes none, so its code spans stay plain.
+- **`[[page]]` links in replies.**
+  - `[[setup-*]]` and `[[troubleshoot-*]]` become `/help <page>` links, and `[[localist-*]]` become
+    `/docs <page>` links, inside or outside a code span. Models copy these links from the pages
+    they read.
+  - Any other `[[page]]` (the user's own wiki) shows as its plain name.
+- **Sending** (`ChatPanel.runCommand`). The command goes through `submitInstruction`, exactly as if
+  it were typed. That makes a normal turn, kept in history, that works with no model. It's ignored
+  while a send is in progress (`submitting`, `finalizing`, `reading`), and links look disabled then.
+  The input box is left alone.
+- **📘 chips.**
+  - Each built-in chip is now a `<button>` that sends `/help <page>` (`builtin:user-setup-guide/…`)
+    or `/docs <page>` (`builtin:wiki-seed/…`), with the same guards as the links.
+  - The chip shows the short label (`name`), and the tooltip shows the full `title` (new optional
+    `Source.title` in `tasks.ts`).
+  - Chips on older turns work too, because the command comes from the path; they keep their old
+    names.
+- **Reply label.** `metadata.route = "docs"` shows as **P0 · /docs** (`priorityInfo()`).
+- **Tips.** A `slash-docs` entry, with example `/docs how does routing work`.
+
+*Verified.*
+- `npm run check` is clean.
+- `MarkdownRenderer` was server-rendered through Vite on real replies:
+  - today's `/help` list gave 17 links, none with no handler and none while streaming;
+  - turn 1728's `[[localist-planner-routing]]` became a `/docs` link;
+  - `/files`, placeholders and an attribute-injection string stayed plain.
+- Clicking in the app is checked by the user in the rebuilt draft DMG.

@@ -21,6 +21,10 @@
   export let composeActive: boolean = false;   // Compose Mode is on — show the "Add to document" control
   export let alreadyAdded: boolean = false;    // this turn has already been added to the compose draft
   export let onAddToDocument: () => void = () => {};
+  // Clickable /help links in the reply (MarkdownRenderer onCommand); null
+  // leaves them as plain code.
+  export let onCommand: ((cmd: string) => void) | null = null;
+  export let commandsDisabled: boolean = false;
 
   let editing = false;
   let draft = content;
@@ -186,7 +190,7 @@
         </button>
       {/if}
     </div>
-    <MarkdownRenderer {content} {streaming} />
+    <MarkdownRenderer {content} {streaming} {onCommand} {commandsDisabled} />
   {/if}
 </div>
 

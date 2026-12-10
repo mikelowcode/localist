@@ -116,7 +116,8 @@ wiki links and re-links active memories to pages (§8.10, §8.11).
 **Built-in docs** (§26): `docs/wiki-seed/` (how Localist works) and `docs/user-setup-guide/` (setup
 and troubleshooting) ship inside the app, are indexed at startup under `builtin:<set>/<file>` keys,
 and answer questions about Localist itself; `/help` and the no-model fallback (`setup_help.py`)
-show the setup guide with no inference. When a change alters behaviour one of these pages
+show the setup guide with no inference, and `/docs` shows the architecture pages the same way.
+A new page needs a `CHIP_LABELS` entry in `builtin_docs.py` (`TestChipLabels`). When a change alters behaviour one of these pages
 describes, update that page in the same change. Front matter must stay valid YAML
 (`TestBundledPagesParse`).
 

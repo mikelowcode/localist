@@ -21,6 +21,12 @@ alternatives under every answer.
 Pages are read from the bundle on each call (15 small files; this path only
 runs on /help or when no model is reachable), independent of the corpus index
 and of LOCALIST_BUILTIN_DOCS_ENABLED.
+
+"/docs" (2026-12-10, PLAN_clickable_help_links.md Phase 2) does the same for
+the architecture pages (docs/wiki-seed/): "/docs" lists them, "/docs <words>"
+or "/docs <page-name>" shows the best one. [[page]] links in either set
+render as the command that opens the page (/help for setup pages, /docs for
+architecture pages), which the chat shows as a clickable link.
 """
 
 from __future__ import annotations
@@ -31,14 +37,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import bm25
-from .builtin_docs import builtin_key, discover_builtin_docs
+from .builtin_docs import BUILTIN_DOC_SETS, builtin_key, discover_builtin_docs
 from .paths import get_builtin_docs_root
 from .wiki_doc import parse_wiki_doc
 
 logger = logging.getLogger(__name__)
 
 SETUP_DOC_TYPE: str = "setup_guide"
+APP_DOC_TYPE:   str = "app_docs"
 HELP_COMMAND:   str = "/help"
+DOCS_COMMAND:   str = "/docs"
 
 # How many pages an answer names: the one shown in full plus alternatives.
 _ALTERNATIVES: int = 2
@@ -96,17 +104,25 @@ def is_setup_question(text: str, pages: list["SetupPage"]) -> bool:
 
 @dataclass(frozen=True)
 class SetupPage:
+    """A built-in doc page: a setup-guide page, or (doc_type APP_DOC_TYPE) an
+    architecture page."""
     name:        str                      # file stem, e.g. "setup-api-keys"
     title:       str
     description: str
     body:        str
     content:     str                      # the whole file, for ranking
     asks:        tuple[str, ...] = field(default_factory=tuple)
+    doc_type:    str = SETUP_DOC_TYPE
 
     @property
     def key(self) -> str:
         """The page's corpus key, as source chips show it."""
-        return builtin_key("user-setup-guide", f"{self.name}.md")
+        return builtin_key(BUILTIN_DOC_SETS[self.doc_type], f"{self.name}.md")
+
+    @property
+    def command(self) -> str:
+        """The slash command that opens this page."""
+        return HELP_COMMAND if self.doc_type == SETUP_DOC_TYPE else DOCS_COMMAND
 
     @property
     def is_troubleshooting(self) -> bool:
@@ -122,9 +138,18 @@ class HelpAnswer:
 
 def load_setup_pages(root: Path | None = None) -> list[SetupPage]:
     """Every setup-guide page in the bundle, sorted by name. [] when missing."""
+    return _load_pages(SETUP_DOC_TYPE, root)
+
+
+def load_app_pages(root: Path | None = None) -> list[SetupPage]:
+    """Every architecture page (docs/wiki-seed) in the bundle, sorted by name."""
+    return _load_pages(APP_DOC_TYPE, root)
+
+
+def _load_pages(doc_type: str, root: Path | None) -> list[SetupPage]:
     root = root if root is not None else get_builtin_docs_root()
     pages: list[SetupPage] = []
-    for path in discover_builtin_docs(root).get(SETUP_DOC_TYPE, []):
+    for path in discover_builtin_docs(root).get(doc_type, []):
         try:
             content = path.read_text(encoding="utf-8")
         except OSError as exc:
@@ -140,6 +165,7 @@ def load_setup_pages(root: Path | None = None) -> list[SetupPage]:
             body        = doc.body.strip(),
             content     = content,
             asks        = tuple(str(a) for a in asks if isinstance(a, str)),
+            doc_type    = doc_type,
         ))
     return pages
 
@@ -162,32 +188,64 @@ def rank_pages(query: str, pages: list[SetupPage]) -> list[tuple[float, SetupPag
     return ranked
 
 
+def _command_query(instruction: str, command: str) -> str | None:
+    stripped = instruction.strip()
+    lowered  = stripped.lower()
+    if lowered == command:
+        return ""
+    if lowered.startswith(command + " "):
+        return stripped[len(command):].strip()
+    return None
+
+
 def help_query(instruction: str) -> str | None:
     """The text after a leading "/help", or None if the instruction isn't
     a /help command. "" means a bare "/help"."""
-    stripped = instruction.strip()
-    lowered  = stripped.lower()
-    if lowered == HELP_COMMAND:
-        return ""
-    if lowered.startswith(HELP_COMMAND + " "):
-        return stripped[len(HELP_COMMAND):].strip()
+    return _command_query(instruction, HELP_COMMAND)
+
+
+def docs_query(instruction: str) -> str | None:
+    """The text after a leading "/docs", or None; "" means a bare "/docs"."""
+    return _command_query(instruction, DOCS_COMMAND)
+
+
+def is_doc_command(instruction: str) -> bool:
+    """A /help or /docs command (planner Priority 0, answered with no model)."""
+    return help_query(instruction) is not None or docs_query(instruction) is not None
+
+
+def answer_command(instruction: str) -> HelpAnswer | None:
+    """The reply to a /help or /docs command; None for anything else."""
+    query = help_query(instruction)
+    if query is not None:
+        return answer_help(query)
+    query = docs_query(instruction)
+    if query is not None:
+        return answer_docs(query)
     return None
 
 
 def _command(page: SetupPage) -> str:
-    return f"`{HELP_COMMAND} {page.name}`"
+    return f"`{page.command} {page.name}`"
 
 
 def _render_links(body: str, pages: list[SetupPage]) -> str:
-    """[[setup-page]] → its /help command; [[other-page]] → the page's name as
-    plain text (architecture pages have no /help command)."""
-    names = {p.name for p in pages}
+    """[[page]] → the command that opens it (/help for a setup page, /docs for
+    an architecture page); a link to any other page → its name as plain text."""
+    by_name = {p.name: p for p in pages}
 
     def repl(m: re.Match[str]) -> str:
-        name = m.group(1)
-        return f"`{HELP_COMMAND} {name}`" if name in names else name
+        page = by_name.get(m.group(1))
+        return _command(page) if page else m.group(1)
 
     return _LINK_RE.sub(repl, body)
+
+
+def _linkable(pages: list[SetupPage]) -> list[SetupPage]:
+    """``pages`` plus the other doc set, so links across the sets work."""
+    doc_types = {p.doc_type for p in pages}
+    other = load_app_pages() if SETUP_DOC_TYPE in doc_types else load_setup_pages()
+    return pages + [p for p in other if p.doc_type not in doc_types]
 
 
 def _page_list(pages: list[SetupPage]) -> str:
@@ -208,7 +266,9 @@ _HEADING_RE = re.compile(r"^(#{1,5}) ", re.MULTILINE)
 def _show_page(page: SetupPage, alternatives: list[SetupPage], pages: list[SetupPage]) -> str:
     # The page title is the reply's "##" heading, so the page's own headings
     # move down one level.
-    body = _HEADING_RE.sub(lambda m: "#" + m.group(1) + " ", _render_links(page.body, pages))
+    body = _HEADING_RE.sub(
+        lambda m: "#" + m.group(1) + " ", _render_links(page.body, _linkable(pages)),
+    )
     text = f"## {page.title}\n\n{body}"
     if alternatives:
         text += "\n\n---\n\n**Other pages that may help:**\n" + "\n".join(
@@ -230,9 +290,10 @@ def answer_help(query: str, pages: list[SetupPage] | None = None) -> HelpAnswer:
         return HelpAnswer(
             answer = (
                 "**Localist setup guide.** These pages answer setup and troubleshooting "
-                "questions, and work even when no AI model is running. Type "
-                f"`{HELP_COMMAND}` followed by a question or a page name, for example "
-                f"`{HELP_COMMAND} where do I put my API key`.\n\n" + _page_list(pages)
+                "questions, and work even when no AI model is running. Click a page's "
+                f"command to open it, or type `{HELP_COMMAND}` followed by a question or a "
+                f"page name, for example `{HELP_COMMAND} where do I put my API key`. For how "
+                f"Localist works, type `{DOCS_COMMAND}`.\n\n" + _page_list(pages)
             ),
             pages   = [],
             matched = True,
@@ -257,6 +318,88 @@ def answer_help(query: str, pages: list[SetupPage] | None = None) -> HelpAnswer:
             answer = (
                 "I couldn't match that to a setup page. These are all the pages; type "
                 f"`{HELP_COMMAND}` and a page name to open one.\n\n" + _page_list(pages)
+            ),
+            pages   = [],
+            matched = False,
+        )
+    alternatives = [p for _, p in ranked[1:1 + _ALTERNATIVES]]
+    return HelpAnswer(
+        answer  = _show_page(best, alternatives, pages),
+        pages   = [best] + alternatives,
+        matched = True,
+    )
+
+
+def _rank_app_pages(query: str, pages: list[SetupPage]) -> list[tuple[float, SetupPage]]:
+    """rank_pages, plus MATCH_FLOOR for each query word in a page's file name.
+    Architecture pages have no `asks:` examples and are long, so BM25 alone
+    sends a short topic to the wrong page (2026-12-10: "planner" →
+    request-flow, "how does routing work" → graph-retrieval)."""
+    words = {w for w in re.findall(r"[a-z]+", query.lower()) if len(w) >= 3} - {"localist", "and", "the"}
+    boosted = [
+        (score + MATCH_FLOOR * len(words & set(p.name.split("-"))), p)
+        for score, p in rank_pages(query, pages)
+    ]
+    exact = query.strip().lower()
+    return sorted(
+        boosted,
+        key=lambda item: (item[1].name != exact, -item[0], item[1].name),
+    )
+
+
+def answer_docs(
+    query: str,
+    pages:       list[SetupPage] | None = None,
+    setup_pages: list[SetupPage] | None = None,
+) -> HelpAnswer:
+    """The reply to "/docs" (query "") or "/docs <query>": the architecture
+    pages, the same way answer_help shows the setup guide. A setup page's
+    exact name ("/docs setup-api-keys") shows that page too."""
+    pages = pages if pages is not None else load_app_pages()
+    if not pages:
+        return HelpAnswer(
+            answer  = "Localist's built-in docs aren't available in this installation.",
+            pages   = [],
+            matched = False,
+        )
+    listing = "**How Localist works**\n" + "\n".join(
+        f"- {p.title}: {_command(p)}" for p in pages
+    )
+    if not query:
+        return HelpAnswer(
+            answer = (
+                "**Localist's built-in docs.** These pages explain how Localist works, and "
+                "open even when no AI model is running. Click a page's command to open it, "
+                f"or type `{DOCS_COMMAND}` followed by a question or a page name, for example "
+                f"`{DOCS_COMMAND} how does routing work`. For setup and troubleshooting, "
+                f"type `{HELP_COMMAND}`.\n\n" + listing
+            ),
+            pages   = [],
+            matched = True,
+        )
+    wanted = query.strip().lower()
+    if wanted not in {p.name for p in pages}:
+        setup_pages = setup_pages if setup_pages is not None else load_setup_pages()
+        if wanted in {p.name for p in setup_pages}:
+            return answer_help(wanted, setup_pages)
+    ranked = _rank_app_pages(query, pages)
+    best_score, best = ranked[0]
+    if best_score < MATCH_FLOOR:
+        suggestions = [p for score, p in ranked if score > 0][:_SUGGESTIONS]
+        if suggestions:
+            return HelpAnswer(
+                answer = (
+                    "I couldn't pick one page for that. Did you mean one of these?\n\n"
+                    + "\n".join(f"- {p.title}: {_command(p)}" for p in suggestions)
+                    + f"\n\nType `{DOCS_COMMAND}` on its own to see every page."
+                ),
+                pages   = suggestions,
+                matched = False,
+            )
+        return HelpAnswer(
+            answer = (
+                "I couldn't match that to a page. These are all the pages; type "
+                f"`{DOCS_COMMAND}` and a page name to open one.\n\n" + listing
             ),
             pages   = [],
             matched = False,

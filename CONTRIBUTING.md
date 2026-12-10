@@ -30,7 +30,7 @@ deterministic rule engine before any model is called. It works with several infe
 | [`docs/architecture/NN-*.md`](docs/architecture/) | The spec itself, one file per section. Open only the section you need. Retired sections are in `archive/`. |
 | [`sessions-log.md`](sessions-log.md) | A dated log of past investigation and fix sessions, grouped by spec section. Search it for the history of a bug; it is long, so don't read it top to bottom. |
 | [`CHANGELOG.md`](CHANGELOG.md) | What changed in each released version. The release notes are built from it. |
-| [`docs/wiki-seed/`](docs/wiki-seed/), [`docs/user-setup-guide/`](docs/user-setup-guide/) | The built-in docs that ship inside the app: how Localist works, and the setup and troubleshooting guide. The assistant answers questions about Localist from them, and `/help` shows the guide even with no model. Each folder's `README.md` has its writing rules. Spec: §26. |
+| [`docs/wiki-seed/`](docs/wiki-seed/), [`docs/user-setup-guide/`](docs/user-setup-guide/) | The built-in docs that ship inside the app: how Localist works, and the setup and troubleshooting guide. The assistant answers questions about Localist from them, and `/help` (setup guide) and `/docs` (how Localist works) show them even with no model. Each folder's `README.md` has its writing rules. Spec: §26. |
 | [`PRIVACY.md`](PRIVACY.md) | What stays on the machine, what can leave it and when, and what a fresh clone contains. |
 | [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) | License audit of dependencies and model weights. The backend has no copyleft dependencies. |
 | [`NAMING.md`](NAMING.md) | The naming convention forks are asked to follow. |
@@ -430,7 +430,9 @@ change its output.
   in the same change. Users get these pages as answers, so a stale page means a wrong answer. Keep
   the subject in the title and description (only a page's first 500 characters are embedded), keep
   the body under 2,000 characters, and keep the front matter valid YAML: quote a value that contains
-  `: `. `TestBundledPagesParse` checks the last one.
+  `: `. `TestBundledPagesParse` checks the last one. A new page also needs a short label in
+  `CHIP_LABELS` (`backend/src/localist/builtin_docs.py`) for its 📘 source chip; `TestChipLabels`
+  checks that every page has one.
 - **Forks**: please follow [`NAMING.md`](NAMING.md).
 
 ---

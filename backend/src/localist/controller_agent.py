@@ -54,8 +54,10 @@ from .planner import (
     resolve_rag_floor,
 )
 from pathlib import Path
-from .builtin_docs import builtin_source_label, is_builtin_path
-from .setup_help import HelpAnswer, answer_help, answer_without_model, help_query
+from .builtin_docs import (
+    builtin_chip_label, builtin_page_title, builtin_source_label, is_builtin_path,
+)
+from .setup_help import HelpAnswer, answer_command, answer_without_model, docs_query
 from .paths import get_backend_root
 from .prompt_builder import PromptBuilder, Turn, EpisodeBullet, RagSource, UserProfileFact, GraphQueryResult, GraphNeighborhood, GraphLinkEntry, WorkingMemoryState
 from .context_profile import profile_for
@@ -124,9 +126,14 @@ def _source_entry(s: str) -> dict[str, str]:
     if s.startswith("session://"):
         name = s[len("session://"):]
         return {"path": name, "type": "session", "name": name}
-    name = s.split("/")[-1].replace(".md", "").replace("-", " ").title()
     if is_builtin_path(s):
-        return {"path": s, "type": "builtin", "name": name}
+        # A short chip label, plus the full page title for the tooltip (2026-12-10).
+        entry = {"path": s, "type": "builtin", "name": builtin_chip_label(s)}
+        title = builtin_page_title(s)
+        if title:
+            entry["title"] = title
+        return entry
+    name = s.split("/")[-1].replace(".md", "").replace("-", " ").title()
     return {"path": s, "type": "wiki" if "/wiki/" in s else "raw", "name": name}
 
 
@@ -1635,11 +1642,12 @@ class ControllerAgent:
         """
         # "/help" (planner Priority 0): the setup guide, with no inference,
         # embeddings, tools or memory writes (setup_help.py, 2026-12-09).
+        # "/docs" does the same for the architecture pages (2026-12-10).
         if plan.setup_help:
-            query = help_query(task.instruction) or ""
-            return self._setup_help_result(
-                task, plan, answer_help(query), route="setup_help",
-            )
+            help_ = answer_command(task.instruction)
+            if help_ is not None:
+                route = "docs" if docs_query(task.instruction) is not None else "setup_help"
+                return self._setup_help_result(task, plan, help_, route=route)
 
         db_path = getattr(self._memory_manager, "_db_path", None)
         mem_key = _memory_key(task)

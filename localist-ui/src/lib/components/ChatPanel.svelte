@@ -372,6 +372,23 @@
     submitting = false;
   }
 
+  // A clicked /help link in a reply (MarkdownRenderer): sent exactly as if
+  // typed, so it becomes a normal turn and works with no model running.
+  // Whatever is in the input box is left alone.
+  async function runCommand(cmd: string) {
+    if (submitting || $tasksStore.finalizing || reading) return;
+    await submitInstruction(cmd, {});
+  }
+
+  // The command that opens a built-in page from its source key
+  // ("builtin:<set>/<page>.md"): /help for the setup guide, /docs for the
+  // architecture pages. null for anything else.
+  function builtinCommand(path: string): string | null {
+    const m = /^builtin:(user-setup-guide|wiki-seed)\/([a-z0-9][a-z0-9-]*)\.md$/.exec(path);
+    if (!m) return null;
+    return `${m[1] === 'user-setup-guide' ? '/help' : '/docs'} ${m[2]}`;
+  }
+
   async function handleSubmit() {
     const text = instruction.trim();
     if (!text || submitting || $tasksStore.finalizing || reading) return;
@@ -460,6 +477,7 @@
     // Setup-guide replies and questions about Localist (backend
     // setup_help.py / planner Priority 0b, 2026-12-09).
     if (p.route === 'setup_help')          return { label: 'P0 · /help',             cls: 'prov-tool' };
+    if (p.route === 'docs')                return { label: 'P0 · /docs',             cls: 'prov-tool' };
     if (p.route === 'setup_help_no_model') return { label: 'Setup guide · no model', cls: 'prov-tool' };
     if (p.route === 'localist_docs')       return { label: 'P4 · Localist docs',     cls: 'prov-rag' };
     switch (p.priority) {
@@ -551,6 +569,8 @@
                   composeActive={turn.status === 'complete' && $composeDocument.active}
                   alreadyAdded={$composeDocument.addedTaskIds.includes(provKey(turn))}
                   onAddToDocument={() => addTurnToDocument(provKey(turn), turn.content)}
+                  onCommand={turn.role === 'assistant' && turn.status === 'complete' ? runCommand : null}
+                  commandsDisabled={submitting || $tasksStore.finalizing || reading}
                 />
               {:else if turn.status === 'planning'}
                 <span class="placeholder-pulse">···</span>
@@ -624,9 +644,20 @@
                             title={src.path}
                           >🌐 {src.name}</a>
                         {:else if src.type === 'builtin'}
-                          <span class="badge badge-muted source-badge" title="Built-in Localist docs">
-                            📘 {src.name}
-                          </span>
+                          {@const cmd = builtinCommand(src.path)}
+                          {#if cmd}
+                            <button
+                              type="button"
+                              class="badge badge-muted source-badge source-badge-link source-badge-button"
+                              title="{src.title ?? 'Built-in Localist docs'} (click to open)"
+                              disabled={submitting || $tasksStore.finalizing || reading}
+                              on:click={() => runCommand(cmd)}
+                            >📘 {src.name}</button>
+                          {:else}
+                            <span class="badge badge-muted source-badge" title="Built-in Localist docs">
+                              📘 {src.name}
+                            </span>
+                          {/if}
                         {:else}
                           <span class="badge badge-muted source-badge" title={src.path}>
                             {src.type === 'wiki' ? '📄' : '📁'} {src.name}
@@ -1051,6 +1082,18 @@
   }
   .source-badge-link:hover {
     background: var(--bg-hover);
+  }
+  /* A built-in doc chip: a <button>, so reset the browser's button look. */
+  .source-badge-button {
+    border: none;
+    line-height: inherit;
+  }
+  .source-badge-button:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+  .source-badge-button:disabled:hover {
+    background: var(--bg-active);
   }
 
   /* Wiki diff review block styles now live in DiffBlock.svelte. */

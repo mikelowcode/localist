@@ -4,7 +4,7 @@ title: A tour of the Localist app and its Settings page
 description: What's where in the Localist app, and what's in the Settings page (General and Advanced tabs). Also Chat with the Live Feed, the Memory, Episodes and Files tabs, and Compose Mode.
 tags: [localist, user-interface, settings, compose-mode, sidebar]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 ## Sidebar
@@ -36,7 +36,9 @@ Daily News Brief, Backend Connection, Logs (Show logs), Version.
 
 ## Slash commands
 
-`/research`, `/wikipedia`, `/files`, `/chart` (source version only) and `/help` (the setup
-guide, even with no model running). See [[localist-planner-routing]].
+`/research`, `/wikipedia`, `/files`, `/chart` (source version only), `/help` (the setup
+guide) and `/docs` (how Localist works). `/help` and `/docs` work even with no model running.
+Every `/help` and `/docs` command in a reply is a link, and so is a link to a built-in page: click
+it to open that page. See [[localist-planner-routing]].
 
 Related: [[localist-feeds]], [[localist-episodic-memory]], [[localist-desktop-app]].

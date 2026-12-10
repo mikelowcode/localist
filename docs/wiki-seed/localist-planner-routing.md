@@ -1,10 +1,10 @@
 ---
 type: SYSTEM
 title: How the Localist Planner decides how to handle your message (routing priorities P0 to P6, slash commands)
-description: How Localist decides what to do with each question. A fixed, priority-ordered list of rules (P0 to P6, starting with slash commands like /research) that never calls a model. The first rule that matches wins, and the reply's label names it, like "P4 · Vault". The slash commands are /research, /wikipedia, /files, /chart and /help.
+description: How Localist decides what to do with each question. A fixed, priority-ordered list of rules (P0 to P6, starting with slash commands like /research) that never calls a model. The first rule that matches wins, and the reply's label names it, like "P4 · Vault". The slash commands are /research, /wikipedia, /files, /chart, /help and /docs.
 tags: [localist, planner, routing, priorities, slash-commands]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 Routing is deterministic: the same message always takes the same route. The rules are checked in
@@ -12,7 +12,9 @@ this order, and the first match wins.
 
 - **P0, slash commands:** `/research` (several rounds of web research), `/wikipedia <topic>`,
   `/files` (lists your wiki, raw and generated files), `/chart` (draws a chart; source
-  version only) and `/help` (shows the setup guide; works with no model at all).
+  version only), `/help` (shows the setup guide) and `/docs` (shows these pages about how
+  Localist works). `/help` and `/docs` need no model at all. In a reply, each `/help` or `/docs`
+  command is a link: click it to open the page.
 - **Questions about Localist itself** are answered from its built-in docs, never the web
   (**P4 · Localist docs**). With no model reachable, the reply shows the best setup guide page
   (**Setup guide · no model**).
