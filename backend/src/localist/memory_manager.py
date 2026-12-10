@@ -3903,6 +3903,82 @@ class MemoryManager:
                 conn.close()
         return sorted(path for _, path in gone)
 
+    def prune_inactive_episode_nodes(self) -> list[int]:
+        """
+        Delete every episode node ("episode://<id>") whose memory is no
+        longer active (retracted, superseded, pending, rejected) or no
+        longer exists, and return those episode ids, sorted.
+
+        Until 2026-12-09 episode nodes were only ever upserted, so a
+        retracted or superseded memory kept its node for good. Harmless to
+        answers (get_by_ids() returns active memories only) but it left the
+        graph drifting from the memory table. build_graph() calls this
+        after clearing edges; like prune_missing_graph_nodes(), callers must
+        clear graph_edges first, since edges reference node ids.
+        """
+        prefix = "episode://"
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT id, doc_path FROM graph_nodes WHERE node_type = 'episode'"
+                ).fetchall()
+                active = {
+                    row["id"] for row in conn.execute(
+                        "SELECT id FROM episodes WHERE status = 'active'"
+                    ).fetchall()
+                }
+                gone: list[tuple[int, int | None]] = []
+                for row in rows:
+                    doc_path = row["doc_path"]
+                    tail = doc_path[len(prefix):] if doc_path.startswith(prefix) else ""
+                    episode_id = int(tail) if tail.isdigit() else None
+                    if episode_id is None or episode_id not in active:
+                        gone.append((row["id"], episode_id))
+                if gone:
+                    conn.executemany("DELETE FROM graph_nodes WHERE id = ?",
+                                     [(node_id,) for node_id, _ in gone])
+                    conn.commit()
+            finally:
+                conn.close()
+        return sorted(eid for _, eid in gone if eid is not None)
+
+    def list_active_episode_texts(self) -> list[tuple[int, str, str]]:
+        """
+        Return (id, subject, content) for every active episode, oldest
+        first, with no page cap (unlike list_episodes(), which stops at
+        200). Used by build_graph() to re-link every active memory to a
+        wiki page (episode_graph.relink_episodes()).
+        """
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT id, subject, content FROM episodes WHERE status = 'active' "
+                    "ORDER BY id"
+                ).fetchall()
+            finally:
+                conn.close()
+        return [(row["id"], row["subject"] or "", row["content"] or "") for row in rows]
+
+    def get_episode_content(self, episode_id: int) -> str | None:
+        """
+        Look up the ``content`` of a single episode by id, or None if no row
+        with that id exists. Used by episode_graph.link_episode_to_wiki():
+        subjects are stored cut to 80 characters, so the page match also
+        reads the memory's full text.
+        """
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT content FROM episodes WHERE id = ?",
+                    (episode_id,),
+                ).fetchone()
+            finally:
+                conn.close()
+        return row["content"] if row is not None else None
+
     def resolve_node_by_stem(self, stem: str) -> dict | None:
         """
         Look up a single graph_nodes row whose doc_path stem equals ``stem``.

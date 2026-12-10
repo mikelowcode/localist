@@ -171,6 +171,44 @@ def _make_wiki(base: Path, files: dict[str, str]) -> Path:
     return wiki
 
 
+def _add_episode(mm: MemoryManager, subject: str, status: str = "active",
+                 content: str | None = None) -> int:
+    """Insert one episode row directly (no embedding, no extractor) and
+    return its id. content defaults to the subject."""
+    conn = sqlite3.connect(str(mm._db_path))
+    cur = conn.execute(
+        "INSERT INTO episodes (episode_type, subject, content, source, status, created_at) "
+        "VALUES ('preference', ?, ?, 'explicit', ?, ?)",
+        (subject, subject if content is None else content, status, time.time()),
+    )
+    conn.commit()
+    eid = cur.lastrowid
+    conn.close()
+    return eid
+
+
+def _set_status(mm: MemoryManager, episode_id: int, status: str) -> None:
+    conn = sqlite3.connect(str(mm._db_path))
+    conn.execute("UPDATE episodes SET status = ? WHERE id = ?", (status, episode_id))
+    conn.commit()
+    conn.close()
+
+
+def _episode_edges(mm: MemoryManager) -> list[tuple[str, str]]:
+    rows = _raw_query(mm,
+        "SELECT source_doc_path, target_path FROM graph_edges "
+        "WHERE link_text = 'episodic_association' ORDER BY source_doc_path"
+    )
+    return [(r["source_doc_path"], r["target_path"]) for r in rows]
+
+
+def _episode_node_paths(mm: MemoryManager) -> list[str]:
+    rows = _raw_query(mm,
+        "SELECT doc_path FROM graph_nodes WHERE node_type = 'episode' ORDER BY doc_path"
+    )
+    return [r["doc_path"] for r in rows]
+
+
 def _raw_query(mm: MemoryManager, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
     db_path = mm._db_path  # access via the attribute set in __init__
     conn = sqlite3.connect(str(db_path))
@@ -531,14 +569,17 @@ class TestBuildGraphPrunesMissingPages:
         assert mm.resolve_node_by_stem("x") is not None
 
     def test_episode_nodes_are_kept(self, tmp_path):
+        """Page pruning never touches episode nodes; an active memory's node
+        survives the rebuild."""
         mm = _fresh_mm(tmp_path)
-        mm.upsert_graph_node_for_episode(7, "A remembered fact")
+        eid = _add_episode(mm, "A remembered fact")
+        mm.upsert_graph_node_for_episode(eid, "A remembered fact")
         wiki = _make_wiki(tmp_path, {"a.md": "# A\n"})
 
         build_graph(wiki, mm)
 
         rows = _raw_query(mm, "SELECT doc_path FROM graph_nodes WHERE node_type = 'episode'")
-        assert [r["doc_path"] for r in rows] == ["episode://7"]
+        assert [r["doc_path"] for r in rows] == [f"episode://{eid}"]
 
     def test_stale_duplicate_stem_no_longer_blocks_resolution(self, tmp_path):
         """A page moved to a new root left its old node behind, giving two
@@ -566,3 +607,149 @@ class TestBuildGraphPrunesMissingPages:
         assert summary["pruned"] == 1
         paths = [r["doc_path"] for r in _raw_query(mm, "SELECT doc_path FROM graph_nodes")]
         assert paths == [str((wiki / "a.md").resolve())]
+
+
+# ---------------------------------------------------------------------------
+# Re-linking memories (episodes) on every rebuild (2026-12-09, §8.11)
+# ---------------------------------------------------------------------------
+
+class TestBuildGraphRelinksEpisodes:
+    """The edge clear used to wipe every episode→wiki edge for good. Each
+    rebuild now prunes nodes for memories that are no longer active and
+    re-links every active memory with the write-time hook's own function."""
+
+    def test_rebuild_keeps_a_resolvable_episode_edge(self, tmp_path):
+        mm = _fresh_mm(tmp_path)
+        wiki = _make_wiki(tmp_path, {"build-order.md": "# Build order\n"})
+        eid = _add_episode(mm, "build order")
+
+        summary = build_graph(wiki, mm)
+        assert _episode_edges(mm) == [(f"episode://{eid}", "build-order")]
+
+        summary = build_graph(wiki, mm)   # a second rebuild clears edges again
+        assert _episode_edges(mm) == [(f"episode://{eid}", "build-order")]
+        assert summary["episode_nodes"] == 1
+        assert summary["episode_edges"] == 1
+        assert summary["episode_pruned"] == 0
+        # nodes/edges still count wiki pages and links only
+        assert summary["nodes"] == 1
+        assert summary["edges"] == 0
+
+    def test_deleting_the_page_drops_the_edge(self, tmp_path):
+        mm = _fresh_mm(tmp_path)
+        wiki = _make_wiki(tmp_path, {"build-order.md": "# Build order\n"})
+        eid = _add_episode(mm, "build order")
+        build_graph(wiki, mm)
+        (wiki / "build-order.md").unlink()
+
+        summary = build_graph(wiki, mm)
+
+        assert _episode_edges(mm) == []
+        assert summary["episode_edges"] == 0
+        assert _episode_node_paths(mm) == [f"episode://{eid}"]   # the node stays
+
+    def test_inactive_memories_lose_their_node(self, tmp_path):
+        mm = _fresh_mm(tmp_path)
+        wiki = _make_wiki(tmp_path, {"build-order.md": "# Build order\n"})
+        keep      = _add_episode(mm, "build order")
+        retracted = _add_episode(mm, "build order again")
+        replaced  = _add_episode(mm, "build order old")
+        build_graph(wiki, mm)
+        _set_status(mm, retracted, "retracted")
+        _set_status(mm, replaced, "superseded")
+        mm.upsert_graph_node_for_episode(999, "memory row deleted")   # no row at all
+
+        summary = build_graph(wiki, mm)
+
+        assert _episode_node_paths(mm) == [f"episode://{keep}"]
+        assert summary["episode_pruned"] == 3
+        assert summary["episode_nodes"] == 1
+
+    def test_pending_memories_get_no_node(self, tmp_path):
+        mm = _fresh_mm(tmp_path)
+        wiki = _make_wiki(tmp_path, {"build-order.md": "# Build order\n"})
+        _add_episode(mm, "build order", status="pending")
+
+        build_graph(wiki, mm)
+
+        assert _episode_node_paths(mm) == []
+        assert _episode_edges(mm) == []
+
+    def test_missing_node_is_backfilled(self, tmp_path):
+        """A memory written outside the controller hooks (no node yet)
+        gets one, and its edge, at the next rebuild."""
+        mm = _fresh_mm(tmp_path)
+        wiki = _make_wiki(tmp_path, {"build-order.md": "# Build order\n"})
+        linked   = _add_episode(mm, "build order")
+        unlinked = _add_episode(mm, "Prefers short answers in the morning")
+
+        summary = build_graph(wiki, mm)
+
+        assert _episode_node_paths(mm) == sorted([f"episode://{linked}", f"episode://{unlinked}"])
+        assert _episode_edges(mm) == [(f"episode://{linked}", "build-order")]
+        assert summary["episode_nodes"] == 2
+        assert summary["episode_edges"] == 1
+
+    def test_new_page_is_picked_up_at_the_next_rebuild(self, tmp_path):
+        mm = _fresh_mm(tmp_path)
+        wiki = _make_wiki(tmp_path, {"a.md": "# A\n"})
+        eid = _add_episode(mm, "build order")
+        build_graph(wiki, mm)
+        assert _episode_edges(mm) == []
+
+        (wiki / "build-order.md").write_text("# Build order\n", encoding="utf-8")
+        build_graph(wiki, mm)
+
+        assert _episode_edges(mm) == [(f"episode://{eid}", "build-order")]
+
+    def test_hook_and_rebuild_make_the_same_edge(self, tmp_path):
+        from localist.controller_agent import ControllerAgent
+
+        mm = _fresh_mm(tmp_path)
+        wiki = _make_wiki(tmp_path, {"build-order.md": "# Build order\n", "a.md": "# A\n"})
+        build_graph(wiki, mm)
+        eid = _add_episode(mm, "build order")
+
+        controller = ControllerAgent.__new__(ControllerAgent)
+        controller._memory_manager = mm
+        controller._write_episode_graph_node(eid, "build order")
+        after_hook = _episode_edges(mm)
+        node_after_hook = _raw_query(mm,
+            "SELECT id, title FROM graph_nodes WHERE doc_path = ?", (f"episode://{eid}",))
+
+        build_graph(wiki, mm)
+
+        assert after_hook == [(f"episode://{eid}", "build-order")]
+        assert _episode_edges(mm) == after_hook
+        node_after_rebuild = _raw_query(mm,
+            "SELECT id, title FROM graph_nodes WHERE doc_path = ?", (f"episode://{eid}",))
+        assert [tuple(r) for r in node_after_rebuild] == [tuple(r) for r in node_after_hook]
+
+    def test_rebuild_links_through_the_full_text(self, tmp_path):
+        """Phase 2: the reversed-overlap tier reads the memory's content,
+        since subjects are cut to 80 characters."""
+        mm = _fresh_mm(tmp_path)
+        wiki = _make_wiki(tmp_path, {"ollama-cloud.md": "# Ollama Cloud\n",
+                                     "persona.md": "# Persona\n"})
+        subject = "The user utilizes Ollama as a runtime in their software stack and uses Ollama Cl"
+        eid = _add_episode(mm, subject, content=subject[:-2] + "Cloud for larger models.")
+
+        summary = build_graph(wiki, mm)
+
+        assert _episode_edges(mm) == [(f"episode://{eid}", "ollama-cloud")]
+        assert summary["episode_edges"] == 1
+
+    def test_hook_reads_the_full_text_too(self, tmp_path):
+        from localist.controller_agent import ControllerAgent
+
+        mm = _fresh_mm(tmp_path)
+        wiki = _make_wiki(tmp_path, {"ollama-cloud.md": "# Ollama Cloud\n"})
+        build_graph(wiki, mm)
+        subject = "Uses Ollama Cl"
+        eid = _add_episode(mm, subject, content="Uses Ollama Cloud for big models.")
+
+        controller = ControllerAgent.__new__(ControllerAgent)
+        controller._memory_manager = mm
+        controller._write_episode_graph_node(eid, subject)
+
+        assert _episode_edges(mm) == [(f"episode://{eid}", "ollama-cloud")]

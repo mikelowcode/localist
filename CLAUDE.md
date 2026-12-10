@@ -49,7 +49,7 @@ python -m pytest tests/test_planner_phase3.py -v    # one file
 python -m pytest tests/test_planner_phase3.py -k test_whats_up_with_question_mark_filtered -v   # one test
 ```
 All tests mock inference and SQLite — no live oMLX/Ollama server or API keys required to run them.
-Verified clean as of 2026-12-09: 2796 passed, 0 failed.
+Verified clean as of 2026-12-09: 2815 passed, 0 failed.
 
 ### Frontend
 ```bash
@@ -110,7 +110,8 @@ prefix compute. Full slot-by-slot detail lives in the architecture spec, not her
 The **Graph Retrieval Layer** (`build_graph.py`, `wiki_doc.py`) maintains an offline concept
 relationship graph over wiki pages (SQLite node/edge tables) that supplements RAG for
 cross-document reasoning. It is rebuilt at startup and after every WikiAgent write (not on
-every request); each rebuild prunes nodes for deleted pages and clears all edges (§8.10).
+every request); each rebuild prunes nodes for deleted pages, clears all edges, then re-creates
+wiki links and re-links active memories to pages (§8.10, §8.11).
 
 **Built-in docs** (§26): `docs/wiki-seed/` (how Localist works) and `docs/user-setup-guide/` (setup
 and troubleshooting) ship inside the app, are indexed at startup under `builtin:<set>/<file>` keys,

@@ -1070,10 +1070,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             graph_summary = build_graph(wiki_dir, memory_manager)
             logger.info(
                 "Graph rebuilt at startup — nodes=%d edges=%d resolved=%d unresolved=%d "
-                "pruned=%d",
+                "pruned=%d episode_nodes=%d episode_edges=%d episode_pruned=%d",
                 graph_summary["nodes"], graph_summary["edges"],
                 graph_summary["resolved"], graph_summary["unresolved"],
                 graph_summary.get("pruned", 0),
+                graph_summary.get("episode_nodes", 0),
+                graph_summary.get("episode_edges", 0),
+                graph_summary.get("episode_pruned", 0),
             )
         except Exception as exc:
             logger.warning("Graph build failed at startup (non-fatal): %s", exc)

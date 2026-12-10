@@ -1135,7 +1135,9 @@ so `docs` is always empty).
   `resolve_node_by_stem()`/`list_graph_node_stems()` (both used by P3c and by the new episode
   edge-resolution hook below) now filter out `node_type = 'episode'` rows unconditionally —
   their doc_path stems are synthetic ids, never meaningful P3c resolution targets.
-- `ControllerAgent._write_episode_graph_node(episode_id, subject)` — new post-response hook:
+- `ControllerAgent._write_episode_graph_node(episode_id, subject)` — new post-response hook
+  (**since 2026-12-09** its node/resolve/edge steps live in `episode_graph.link_episode_to_wiki()`,
+  which every rebuild also runs, and matching gained a second tier; see §8.11):
   upserts the episode's graph node, then resolves an episode→wiki edge using
   `resolve_graph_target()` (the same three-tier stem/token-overlap pipeline P3c uses,
   `planner.py`) against `list_graph_node_stems()`. Embedding-based resolution was explicitly
@@ -1181,5 +1183,78 @@ every non-episode node whose file no longer exists, or whose name is in `META_WI
 (§8.5). The build summary gains `"pruned"`, and the startup log shows `pruned=%d`. Tests:
 `TestBuildGraphPrunesMissingPages` (5).
 
-**Still open, deferred by the user until after that plan:** each rebuild also clears episode→wiki
-edges (§8.9). They come back only when an episode is next written.
+**Closed 2026-12-09 (§8.11):** each rebuild also cleared episode→wiki edges (§8.9), which came
+back only when an episode was next written. Every rebuild now re-links active memories itself.
+
+
+### 8.11 Rebuilds Re-link Memories; a Matcher for Sentences (2026-12-09)
+
+Plan: `PLAN_graph_episode_edges.md` (3 phases, approved 2026-12-09 with decisions A–D as
+recommended).
+
+**What was wrong.**
+- **Rebuilds lost the links.** `build_graph()` clears every edge at startup and after every
+  WikiAgent write, but re-created only wiki→wiki edges. An episode→wiki edge (§8.9) lasted until
+  the next rebuild.
+- **The links almost never formed.** `resolve_graph_target()` was built for P3c's short page
+  names: tier 2 needs half of the *query's* words in a page stem. A memory subject is a sentence of
+  about 12 words, so it can't get there. Measured, read-only: 0 of 22 live memories resolved, and
+  0 of 23 on a backup with 11 Localist pages.
+- **Node drift.** Nodes for retracted or superseded memories were never removed (live: 10), and a
+  memory written outside the controller hooks had no node (live: 2, #82 and #83).
+- **Result.** The live graph had 0 episode edges, so recall's Mode 4 never fired. Mode 4 takes the
+  top similar memory, follows its edge to a page, and adds the other memories linked to that page
+  (`_execute_plan`).
+
+**Fix, Phase 1: the rebuild re-links.**
+- `episode_graph.py` (new) holds `link_episode_to_wiki(mm, episode_id, subject, candidate_stems=None,
+  content=None)`: upsert the `episode://<id>` node, resolve one page, upsert the
+  `episodic_association` edge.
+  - The write-time hook (`_write_episode_graph_node`) and the rebuild both call it, so they always
+    make the same edge.
+  - The hook still swallows and logs errors.
+- `build_graph()` gains a **Pass 3**, `relink_episodes(mm)`, after the wiki edges:
+  - **Prune:** `MemoryManager.prune_inactive_episode_nodes()` deletes nodes whose memory is not
+    `active` or no longer exists. Edges are already cleared, so no edge points at them.
+  - **Re-link:** `list_active_episode_texts()` returns every active memory with no 200 cap, and
+    each one is linked. This also backfills missing nodes.
+  - Pending (write-approval-gated) memories get no node and no edge, as before.
+- **Why re-link rather than keep the old edges:** it heals on its own. New, renamed and deleted
+  pages are picked up at the next rebuild, and no edge outlives its page. It costs no inference:
+  string matching over N memories × M page stems.
+- **Summary and logs.** The build summary gains `episode_nodes`, `episode_edges` and
+  `episode_pruned`. `nodes` and `edges` still count wiki pages and wiki links only. The startup log
+  shows all three, and the after-write log shows `episode_edges`.
+
+**Fix, Phase 2: a matcher that fits sentences** (`resolve_episode_target(subject, content, stems)`,
+for episodes only; P3c's `resolve_graph_target()` is unchanged).
+1. **Tier 1:** `resolve_graph_target(subject)`, as before.
+2. **Tier 2, reversed word overlap:**
+   - It considers only page stems with 2 or more meaningful words (`_GRAPH_STOPWORDS` removed).
+     One-word stems are left to tier 1.
+   - It scores the share of the stem's words found in subject + content: lowercased alphanumeric
+     words, so punctuation and case don't matter.
+   - A score of `REVERSED_OVERLAP_MIN` (⅔) or more qualifies, and the single top score wins. A tie
+     links nothing, which matches tier 1's "never break ambiguity".
+- **Content is read** because subjects are cut to 80 characters by the extractor. The hook gets it
+  from `MemoryManager.get_episode_content()`.
+- **Embeddings were measured and rejected.** On the backup, memory-vs-page cosine picked the right
+  *topic*, but the top two Localist pages were within 0.00–0.06 of each other. Using them would
+  also need per-model cutoffs.
+
+**Verification.**
+- **Tests:**
+  - `TestBuildGraphRelinksEpisodes` (9) in `test_build_graph.py`. `test_episode_nodes_are_kept`
+    now uses a real active memory: a node with no memory behind it is exactly what is pruned now.
+  - `tests/test_episode_graph.py` (10).
+  - Full suite: 2,815 passed.
+- **Live checks:** dev backend started in sandbox copies, with cwd = the sandbox.
+  - **Live data** (only `persona.md` in the wiki): `episode_nodes=22 episode_edges=0
+    episode_pruned=10`. That is 30 nodes − 10 inactive + 2 backfilled.
+  - **The 11-page backup:** 1 edge, #66 → `localist-software-stack`.
+  - **Live data plus a test page `ollama-cloud.md`:** 4 edges (#19, #24, #66, #71), all about
+    Ollama Cloud. Phase 1 alone made 1. The edges survived a second startup.
+
+**Still to watch (decision C).** Links remain rare: tier 2 fires only when a multi-word page name
+is mostly spelled out in a memory. The decision was to keep the episode nodes and Mode 4 and watch
+whether real links form in use (the startup log's `episode_edges`). Retire both if they don't.

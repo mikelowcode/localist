@@ -1638,9 +1638,11 @@ class WikiAgent:
         try:
             graph_summary = build_graph(wiki_dir, self._memory_manager)
             logger.info(
-                "[%s] Graph rebuilt after write — nodes=%d edges=%d resolved=%d unresolved=%d",
+                "[%s] Graph rebuilt after write — nodes=%d edges=%d resolved=%d "
+                "unresolved=%d episode_edges=%d",
                 self.name, graph_summary["nodes"], graph_summary["edges"],
                 graph_summary["resolved"], graph_summary["unresolved"],
+                graph_summary.get("episode_edges", 0),
             )
         except Exception as exc:
             logger.warning("[%s] Graph rebuild failed after write (non-fatal): %s", self.name, exc)

@@ -22,6 +22,9 @@ after every wiki write.
   similar are answered directly from the graph, without a document search.
 - **Finding a page by name:** when you ask to update a page, the graph's list of pages is used to
   work out which page you mean.
+- **Related memories:** a memory that mostly spells out a wiki page's name is linked to that page.
+  When that memory is recalled for a question, other memories linked to the same page come with
+  it. These links are redone at every rebuild, so they follow page changes.
 
 Raw files and Localist's built-in docs aren't part of the graph.
 

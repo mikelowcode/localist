@@ -133,8 +133,9 @@ The old Localist pages were deleted from the wiki in Phase 6. Their graph nodes 
 runs after `clear_graph_edges()` in every build (§8). It deletes non-episode nodes whose file is gone
 or whose name is in `META_WIKI_FILENAMES`. The build summary and startup log report `pruned`.
 
-**Open:** every rebuild still clears *all* edges, including episode→wiki edges, which are only
-re-created when an episode is next written. This was deferred by the user until after this plan.
+**Closed 2026-12-09 (§8.11):** every rebuild cleared all edges, including episode→wiki edges,
+which came back only when an episode was next written. The rebuild now re-links every active
+memory itself and drops nodes for inactive ones.
 
 ## 26.7 Front matter that isn't valid YAML
 

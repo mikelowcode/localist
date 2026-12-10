@@ -33,6 +33,12 @@ Design notes
 - clear_graph_edges() is used (not clear_graph_for_doc()) because this
   is a full offline rebuild, not an incremental per-document update.
   clear_graph_for_doc() is available for future per-document hooks.
+
+- Pass 3 (2026-12-09, §8.11): the edge clear also removes every
+  episode→wiki edge, so the rebuild re-links memories itself:
+  episode_graph.relink_episodes() drops nodes for memories that are no
+  longer active and re-links every active memory with the same function
+  the write-time hook uses.
 """
 from __future__ import annotations
 
@@ -42,6 +48,7 @@ from .paths import get_backend_root
 
 _BACKEND_DIR = get_backend_root()
 
+from .episode_graph import relink_episodes
 from .memory_manager import MemoryManager
 from .wiki_doc import META_WIKI_FILENAMES, load_wiki_doc
 
@@ -67,7 +74,9 @@ def build_graph(wiki_dir: Path, mm: MemoryManager) -> dict[str, int]:
     Returns
     -------
     dict with keys: nodes, edges, resolved, unresolved, pruned (page nodes
-    dropped because their file is gone)
+    dropped because their file is gone), plus episode_nodes, episode_edges
+    and episode_pruned from relink_episodes(). nodes/edges count wiki pages
+    and wiki links only.
     """
     wiki_files = sorted(
         p for p in wiki_dir.iterdir()
@@ -137,12 +146,18 @@ def build_graph(wiki_dir: Path, mm: MemoryManager) -> dict[str, int]:
             if resolved:
                 resolved_count += 1
 
+    # ---- Pass 3: re-link memories (episodes) to wiki pages ----------------
+    # The edge clear above removed every episode→wiki edge too. See
+    # episode_graph.relink_episodes() and §8.11.
+    episode_summary = relink_episodes(mm)
+
     return {
         "nodes":      len(node_ids),
         "edges":      total_edges,
         "resolved":   resolved_count,
         "unresolved": total_edges - resolved_count,
         "pruned":     len(pruned),
+        **episode_summary,
     }
 
 
@@ -156,3 +171,5 @@ if __name__ == "__main__":
     print(f"  Edges:      {summary['edges']}")
     print(f"  Resolved:   {summary['resolved']}")
     print(f"  Unresolved: {summary['unresolved']}")
+    print(f"  Memories:   {summary['episode_nodes']} "
+          f"({summary['episode_edges']} linked, {summary['episode_pruned']} pruned)")

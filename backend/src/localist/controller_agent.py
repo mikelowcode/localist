@@ -52,7 +52,6 @@ from .planner import (
     resolve_episodic_recall_floor,
     resolve_profile_fact_threshold,
     resolve_rag_floor,
-    resolve_graph_target,
 )
 from pathlib import Path
 from .builtin_docs import builtin_source_label, is_builtin_path
@@ -79,6 +78,7 @@ from .episodic_extractor import (
 from .mcp_tool_dispatcher import MCPToolDispatcher, _wikipedia_globally_enabled
 from .prompt_builder import ToolResult as _ToolResult
 from .wiki_doc import load_wiki_doc, parse_wiki_doc
+from .episode_graph import link_episode_to_wiki
 from . import session_files as _session_files
 from .conversational_agent import _EMPTY_RESPONSE_FALLBACK, classify_non_answer
 
@@ -1244,6 +1244,10 @@ class ControllerAgent:
         pending episode is approved, since that's the moment a
         previously-skipped episode actually becomes eligible for one.
 
+        The node/resolve/edge steps live in episode_graph.link_episode_to_wiki(),
+        which build_graph() also runs for every active memory on each rebuild
+        (§8.11), so the hook and the rebuild always make the same edge.
+
         Best-effort and silent on failure, matching every other
         post-response hook in this class — a broken graph write must never
         surface as a failed turn. No-op if episode_id is None (content-
@@ -1252,24 +1256,11 @@ class ControllerAgent:
         if episode_id is None or self._memory_manager is None:
             return
         try:
-            episode_node_id = self._memory_manager.upsert_graph_node_for_episode(
-                episode_id, title=subject,
+            resolved_stem = link_episode_to_wiki(
+                self._memory_manager, episode_id, subject,
             )
-            candidate_stems = self._memory_manager.list_graph_node_stems()
-            resolved_stem = resolve_graph_target(subject, candidate_stems)
             if resolved_stem is None:
                 return
-            wiki_node = self._memory_manager.resolve_node_by_stem(resolved_stem)
-            if wiki_node is None:
-                return
-            self._memory_manager.upsert_graph_edge(
-                source_node_id  = episode_node_id,
-                source_doc_path = f"episode://{episode_id}",
-                target_path     = resolved_stem,
-                target_node_id  = wiki_node["id"],
-                target_resolved = True,
-                link_text       = "episodic_association",
-            )
             logger.debug(
                 "_write_episode_graph_node: linked episode id=%d to wiki page %r.",
                 episode_id, resolved_stem,
