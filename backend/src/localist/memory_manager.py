@@ -1955,14 +1955,18 @@ class MemoryManager:
 
     def add_agent_result(
         self,
-        result:  Any,           # AgentResult — typed Any to avoid circular import
-        task_id: str = "global",
+        result:         Any,           # AgentResult — typed Any to avoid circular import
+        task_id:        str = "global",
+        extra_metadata: dict[str, Any] | None = None,
     ) -> None:
         """
         Convenience wrapper matching the existing MemoryManager API.
 
         Serialises result.output as the content string, preserving the same
         format the Synthesizer's format_for_prompt() already expects.
+        `extra_metadata` is merged into the entry's metadata (meta_json),
+        which no prompt reads — e.g. {"github_repo": "owner/repo"}, the repo
+        a GitHub tool confirmed this turn (PLAN_remember_stated_repo.md).
         """
         self.add(
             role     = "agent",
@@ -1970,6 +1974,7 @@ class MemoryManager:
             metadata = {
                 "agent":      result.agent_name,
                 "subtask_id": result.subtask_id,
+                **(extra_metadata or {}),
             },
             task_id  = task_id,
         )

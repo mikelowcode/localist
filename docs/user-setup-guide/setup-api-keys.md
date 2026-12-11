@@ -9,7 +9,7 @@ asks:
   - "OpenRouter key"
 tags: [localist, setup, api-keys, web-search, langsearch, brave, newsapi, github-token, openrouter]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-11
 ---
 
 All keys go in **Settings → Advanced → API Keys**. Each field has a link to the page where you
@@ -22,7 +22,7 @@ your Mac and never written to the logs.
 | LANGSEARCH_API_KEY | Web search. The only key web search needs. |
 | BRAVE_API_KEY | Web search through Brave instead of LangSearch (see below). |
 | NEWSAPI_API_KEY | The Daily News Brief and news questions. |
-| GITHUB_TOKEN | The GitHub Watch Feed and higher GitHub rate limits. Use a **classic** token with **no scopes** selected: Localist only reads public data. |
+| GITHUB_TOKEN | The GitHub Watch Feed, higher GitHub rate limits, and knowing which repos are yours when you say "my repo" in chat. Use a **classic** token with **no scopes** selected: Localist only reads public data. |
 | OPENROUTER_API_KEY | Choosing OpenRouter as the Runtime Backend. Checked with OpenRouter before it's saved. |
 
 Hacker News and Wikipedia need no key.

@@ -17,6 +17,9 @@ updated: 2026-12-11
   GitHub token raises the rate limits. Name a repo as `owner/repo` (for example
   `ollama/ollama`) for an exact match; a bare name searches by that name, and common names can
   match other people's repos first. If a search finds nothing, the reply says what was searched.
+  Name a repo once per chat: later requests like "read me the release notes" or "my repo" use it.
+  Repos you watch or pin on GitHub are recognised by name ("release notes for oMLX"), and come
+  first in searches.
 - **hacker_news_search:** Hacker News stories and their comments. No key needed.
 - **wikipedia_search, wikipedia_read:** Wikipedia articles and their cited sources. No key needed.
   Can be turned off in Settings → Advanced → Wikipedia, but `/wikipedia` always works.

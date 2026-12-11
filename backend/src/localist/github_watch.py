@@ -24,8 +24,10 @@ module, same as news_brief.py.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import time
 from datetime import date
 from typing import Any
 
@@ -74,6 +76,41 @@ def _headers(token: str) -> dict[str, str]:
         "X-GitHub-Api-Version": _GITHUB_API_VERSION,
         "User-Agent":           _GITHUB_USER_AGENT,
     }
+
+
+# The token's GitHub username, for "my repo" requests in chat
+# (PLAN_remember_stated_repo.md, Phase 3). One GET /user per token per
+# process, with the same token the Watch feed already sends to GitHub.
+# Keyed by a hash so the token itself isn't kept as a dict key; a new token
+# (Settings, live key reload) looks up afresh. A failure is remembered for
+# _LOGIN_RETRY_SECONDS so a GitHub outage doesn't slow every "my repo" turn.
+_LOGIN_CACHE: dict[str, tuple[str | None, float]] = {}
+_LOGIN_RETRY_SECONDS: float = 600.0
+
+
+def github_login(token: str | None = None) -> str | None:
+    """The username GitHub reports for `token` (default: GITHUB_TOKEN), or
+    None with no token or on any failure. Never raises. Synchronous, 5 s
+    timeout: it runs on the chat request path, at most once per token."""
+    token = token if token is not None else os.environ.get("GITHUB_TOKEN", "")
+    if not token:
+        return None
+    key = hashlib.sha256(token.encode()).hexdigest()[:16]
+    cached = _LOGIN_CACHE.get(key)
+    if cached is not None:
+        login, at = cached
+        if login is not None or time.monotonic() - at < _LOGIN_RETRY_SECONDS:
+            return login
+    login: str | None = None
+    try:
+        resp = httpx.get(f"{_GITHUB_API_BASE}/user", headers=_headers(token), timeout=5)
+        resp.raise_for_status()
+        value = resp.json().get("login")
+        login = value if isinstance(value, str) and value else None
+    except Exception as exc:
+        logger.info("github_watch: GitHub login lookup failed — %s", exc)
+    _LOGIN_CACHE[key] = (login, time.monotonic())
+    return login
 
 
 def _is_rate_limited(resp: httpx.Response) -> bool:

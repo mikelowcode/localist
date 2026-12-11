@@ -4,7 +4,7 @@ title: The Localist Live Feed (News Brief, Hacker News, GitHub Watch Feed)
 description: The Live Feed panel beside the chat. It holds a Daily News Brief, the top Hacker News stories and a GitHub Watch Feed of new releases. "Tell me more" on a story brings it into the chat.
 tags: [localist, live-feed, news, hacker-news, github, feeds]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-11
 ---
 
 ## The three blocks
@@ -15,7 +15,8 @@ updated: 2026-12-09
 - **Hacker News:** today's top stories. No key needed.
 - **GitHub Watch Feed:** new releases from repos you watch on GitHub, plus repos you pin by
   `owner/repo` in Settings → Advanced → Pinned GitHub Repos. It needs a GitHub token in API Keys: a
-  classic token with no scopes selected, since Localist only reads public data.
+  classic token with no scopes selected, since Localist only reads public data. Chat uses the same
+  list: a watched or pinned repo is recognised by name, and "my repo" means your own one.
 
 Each block can be collapsed.
 

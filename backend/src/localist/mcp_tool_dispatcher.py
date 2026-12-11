@@ -396,6 +396,165 @@ _GITHUB_SEARCH_MISS_PREFIX = "ERROR: github_search found no"
 _GITHUB_OWN_REPO_QUERY_RE = re.compile(r"^\s*(?:my|our)\b", re.IGNORECASE)
 
 
+# Remembered repo (PLAN_remember_stated_repo.md, Phase 1, 2026-12-11).
+# controller_agent sets context["github_conversation_repo"] to the newest
+# owner/repo the user typed in this conversation (find_conversation_github_repo).
+# The dispatcher uses it only when the instruction names no repo itself and
+# no Feed-card pin is set, and only for a request that refers to the user's
+# own repo, points back at it, names no project, or names that repo — never
+# for a request about some other project.
+_GITHUB_OWN_REPO_MENTION_RE = re.compile(
+    r"\b(?:my|our)\s+(?:[\w.-]+\s+){0,3}?(?:repo|repository|project)\b", re.IGNORECASE,
+)
+_GITHUB_DEICTIC_WORDS: frozenset[str] = frozenset({"it", "its", "this", "that", "there"})
+_GITHUB_DEICTIC_REPO_RE = re.compile(
+    r"\b(?:the|this|that)\s+(?:repo|repository|project)\b", re.IGNORECASE,
+)
+# Words that say what to do or what kind of thing, not which project. What's
+# left after removing these (and the framing) is the request's subject.
+_GITHUB_NON_SUBJECT_WORDS: frozenset[str] = frozenset({
+    "a", "an", "the", "me", "us", "i", "you", "we", "my", "our", "your", "it", "its",
+    "this", "that", "these", "those", "there", "one", "ones",
+    "read", "show", "tell", "give", "get", "fetch", "summarize", "summarise", "check",
+    "find", "search", "look", "see", "open", "list", "explain", "describe", "compare",
+    "go", "want", "like", "need", "please", "can", "could", "would", "will", "do",
+    "does", "did", "is", "are", "was", "were", "be", "what", "whats", "what's", "how",
+    "about", "for", "of", "on", "in", "at", "to", "from", "with", "up", "out", "and",
+    "then", "also", "now", "again", "so", "ok", "okay", "no", "yes", "hey", "any",
+    "latest", "last", "newest", "new", "current", "recent", "release", "releases",
+    "notes", "note", "changelog", "changes", "changed", "version", "tag",
+    "github", "repo", "repos", "repository", "repositories", "project", "page",
+})
+_GITHUB_SUBJECT_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9._'-]*")
+
+
+def find_conversation_github_repo(entries: list[dict[str, Any]]) -> str | None:
+    """
+    The newest repo in a conversation, as "owner/repo", or None. `entries`
+    are conversation-log dicts (role, content, metadata) in chronological
+    order, as get_context_window() returns them. Two kinds count, newest
+    first whichever it is:
+
+      - an owner/repo the user typed (Phase 1). The text of an answer never
+        counts: the model can name any repo.
+      - a repo a GitHub tool confirmed on an earlier turn (Phase 2): a
+        fetched release or an exact repo: hit, stored as
+        metadata["github_repo"] on that turn's answer entry. Never in the
+        answer text, so it never reaches a prompt.
+    """
+    for entry in reversed(entries):
+        role = entry.get("role")
+        if role == "user":
+            found = _extract_github_owner_repo(str(entry.get("content") or ""))
+            if found is not None:
+                return f"{found[0]}/{found[1]}"
+        elif role == "agent":
+            confirmed = (entry.get("metadata") or {}).get("github_repo")
+            if isinstance(confirmed, str) and "/" in confirmed:
+                return confirmed
+    return None
+
+
+def _github_subject_words(instruction: str) -> list[str]:
+    """What's left of the instruction once the GitHub framing, versions and
+    every _GITHUB_NON_SUBJECT_WORDS word are gone: the project it names, if
+    any. [] means it names none ("read me the release notes")."""
+    text = _strip_github_framing(instruction).lower()
+    text = _GITHUB_VERSION_RE.sub(" ", text)
+    return [
+        token.strip("'.-")
+        for token in _GITHUB_SUBJECT_TOKEN_RE.findall(text)
+        if token.strip("'.-") and token.strip("'.-") not in _GITHUB_NON_SUBJECT_WORDS
+    ]
+
+
+def _github_uses_remembered_repo(instruction: str, remembered: str, tool: str) -> bool:
+    """
+    Whether a GitHub request with no repo of its own means the remembered
+    one (owner/repo from earlier in the conversation). Rules, in order:
+
+      1. It refers to the user's own repo ("my public-beta repo"). For
+         github_release always; for github_search only when nothing else
+         is named ("search my repo", not "a PDF parser for my project").
+      2. It names nothing and points back: "it", "this", "that", "the repo".
+      3. It names nothing at all ("read me the release notes") —
+         github_release only; a search with no topic isn't a request.
+      4. It names the remembered repo: its name, owner, or "owner-repo"
+         ("release notes for Localist" when it's mikelowcode/localist).
+    """
+    owner, _, repo = remembered.partition("/")
+    subject = _github_subject_words(instruction)
+    own = bool(_GITHUB_OWN_REPO_MENTION_RE.search(instruction))
+    if own and (tool == "github_release" or not subject):
+        return True
+    if not subject:
+        words = set(_GITHUB_SUBJECT_TOKEN_RE.findall(instruction.lower()))
+        if words & _GITHUB_DEICTIC_WORDS or _GITHUB_DEICTIC_REPO_RE.search(instruction):
+            return True
+        return tool == "github_release"
+    joined = {"-".join(subject), "".join(subject), " ".join(subject)}
+    return bool(joined & {owner.lower(), repo.lower(), f"{owner}-{repo}".lower()})
+
+
+def _github_name_matches(query: str, repo: str) -> bool:
+    """Whether a search query is exactly a repo's name, ignoring case and
+    treating spaces as hyphens ("open webui" matches open-webui)."""
+    normalized = re.sub(r"\s+", "-", query.strip().lower())
+    return bool(normalized) and normalized == repo.lower()
+
+
+_NOTE_REMEMBERED = "the repo named earlier in this conversation"
+_NOTE_OWNED      = "the user's own repo (the only one of theirs they watch or pin on GitHub)"
+_NOTE_KNOWN      = "a repo the user watches or pins on GitHub"
+
+
+def _repo_note(full_name: str, why: str) -> str:
+    """First line of a result whose repo didn't come from the message
+    itself, so the reply can say where it came from and the user can
+    correct it."""
+    return f"(Using {full_name}, {why}.)\n"
+
+
+# Watched and pinned repos as a name book (PLAN_remember_stated_repo.md,
+# Phase 3). controller_agent passes context["github_known_repos"] (the
+# Watch feed cache plus Settings → Pinned repos, "owner/repo" strings) and,
+# only for a "my repo" request with nothing remembered,
+# context["github_login"] (the token's GitHub username).
+
+def _github_known_repos(context: dict[str, Any]) -> list[str]:
+    known = context.get("github_known_repos") or []
+    return [r for r in known if isinstance(r, str) and r.count("/") == 1]
+
+
+def _github_known_repo_for_name(query: str, known: list[str]) -> str | None:
+    """The one known repo whose name is exactly `query` (see
+    _github_name_matches), or None when there's none or more than one."""
+    matches = [r for r in known if _github_name_matches(query, r.partition("/")[2])]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _github_owned_known_repos(known: list[str], login: Any) -> list[str]:
+    """Known repos owned by the user's GitHub login ([] with no login)."""
+    if not isinstance(login, str) or not login:
+        return []
+    return [r for r in known if r.partition("/")[0].lower() == login.lower()]
+
+
+def _own_repo_unknown_text(query: str, owned: list[str]) -> str:
+    """Failure text for a "my repo" request that can't be pinned to one repo."""
+    if owned:
+        return (
+            f"ERROR: github_release — the request refers to the user's own repo ({query!r}), "
+            f"and they watch or pin several of their own: {', '.join(owned)}. Nothing was "
+            f"searched. Ask which one they mean."
+        )
+    return (
+        f"ERROR: github_release — the request refers to the user's own repo ({query!r}), and "
+        f"which repo that is isn't known, so nothing was searched. Ask the user for the exact "
+        f"owner/repo name."
+    )
+
+
 def _github_search_miss_text(query: str, kind: str) -> str:
     """The [TOOL FAILED] text for a GitHub search with zero hits."""
     noun = "repositories" if kind == "repositories" else "code results"
@@ -1000,7 +1159,9 @@ class MCPToolDispatcher:
         "file_op", "url_fetch", and "web_search" are served over MCP; any
         other tool name is unrecognized and produces an error ToolResult.
         """
-        ctx = context or {}
+        # The caller's own dict, not a copy (even when empty): tools can
+        # report back through it, e.g. github_confirmed_repo.
+        ctx = context if context is not None else {}
         return asyncio.run(self._dispatch_async(tools_to_call, instruction, ctx))
 
     async def _dispatch_async(
@@ -2337,13 +2498,72 @@ class MCPToolDispatcher:
             if kind == "repositories" and not context.get("web_search_queries")
             else None
         )
+        # Remembered repo (Phase 1 of PLAN_remember_stated_repo.md): only
+        # when nothing more specific applies; see _github_uses_remembered_repo.
+        remembered = str(context.get("github_conversation_repo") or "")
+        used_remembered = False
+        if (
+            owner_repo is None
+            and kind == "repositories"
+            and not context.get("web_search_queries")
+            and "/" in remembered
+            and _github_uses_remembered_repo(instruction, remembered, "github_search")
+        ):
+            r_owner, _, r_repo = remembered.partition("/")
+            owner_repo = (r_owner, r_repo, remembered)
+            used_remembered = True
+        known_repos = _github_known_repos(context)
+        own_note = ""
+        if (
+            owner_repo is None
+            and kind == "repositories"
+            and not context.get("web_search_queries")
+            and _GITHUB_OWN_REPO_MENTION_RE.search(instruction)
+            and not _github_subject_words(instruction)
+        ):
+            # "search my repo" with nothing remembered (Phase 3): the user's
+            # one watched/pinned repo; several → ask which; none → the
+            # normal search below, whose miss is reported honestly.
+            owned = _github_owned_known_repos(known_repos, context.get("github_login"))
+            if len(owned) == 1:
+                o_owner, _, o_repo = owned[0].partition("/")
+                owner_repo = (o_owner, o_repo, owned[0])
+                own_note = _repo_note(owned[0], _NOTE_OWNED)
+            elif len(owned) > 1:
+                return ToolResult(
+                    tool_name  = "github_search",
+                    parameters = f"query={instruction[:60]!r} kind={kind!r}",
+                    result     = _own_repo_unknown_text(instruction.strip()[:60], owned).replace(
+                        "github_release", "github_search", 1,
+                    ),
+                    success    = False,
+                )
         if owner_repo is None:
             query = (
                 context["web_search_queries"][0]
                 if context.get("web_search_queries")
                 else _derive_github_query(instruction)
             )
-            return await self._execute_github_search_query(session, connect_error, query, kind)
+            result = await self._execute_github_search_query(session, connect_error, query, kind)
+            known_match = (
+                _github_known_repo_for_name(query, known_repos)
+                if kind == "repositories" and not context.get("web_search_queries")
+                else None
+            )
+            if known_match is not None:
+                result = await self._put_known_repo_first(
+                    session, connect_error, result, known_match,
+                )
+            # A bare-name search confirms its top hit only when that repo's
+            # name is exactly what was searched ("Ollama" -> ollama/ollama;
+            # not "Localist" -> clips/metameric). Without this, "Search
+            # GitHub for Ollama" then "read me the release notes" used an
+            # older confirmed repo (live check, 2026-12-11).
+            if result.success and kind == "repositories":
+                top = self._extract_owner_repo_from_search_result(result.result)
+                if top is not None and _github_name_matches(query, top[1]):
+                    context["github_confirmed_repo"] = f"{top[0]}/{top[1]}"
+            return result
 
         owner, repo, _ = owner_repo
         query  = f"repo:{owner}/{repo}"
@@ -2356,7 +2576,50 @@ class MCPToolDispatcher:
                     f"{owner}/{repo} (it doesn't exist, or it's private)"
                 ),
             )
+        if result.success:
+            # An exact repo: hit confirms the repo (Phase 2 of PLAN_remember_
+            # stated_repo.md); controller_agent logs it with this turn.
+            context["github_confirmed_repo"] = f"{owner}/{repo}"
+        if used_remembered and result.success:
+            result = replace(result, result=_repo_note(f"{owner}/{repo}", _NOTE_REMEMBERED) + result.result)
+        elif own_note and result.success:
+            result = replace(result, result=own_note + result.result)
         return result
+
+    async def _put_known_repo_first(
+        self,
+        session:       ClientSession | None,
+        connect_error: Exception | None,
+        result:        ToolResult,
+        known:         str,
+    ) -> ToolResult:
+        """
+        A bare-name search whose name is exactly one of the user's watched
+        or pinned repos (Phase 3 of PLAN_remember_stated_repo.md): that repo
+        goes first, the other hits stay. Nothing changes when it's already
+        the top hit. Otherwise one repo: lookup fetches its entry, which
+        replaces any lower copy of it. If that lookup fails (private, gone),
+        the search result is returned unchanged.
+        """
+        top = self._extract_owner_repo_from_search_result(result.result) if result.success else None
+        if top is not None and f"{top[0]}/{top[1]}".lower() == known.lower():
+            return result
+        exact = await self._execute_github_search_query(
+            session, connect_error, f"repo:{known}", "repositories",
+        )
+        if not exact.success:
+            return result
+        marker = f"[https://github.com/{known}]".lower()
+        others = [
+            block for block in (result.result.split("\n\n") if result.success else [])
+            if marker not in block.lower()
+        ]
+        merged = "\n\n".join([exact.result, *others])
+        return replace(
+            result,
+            result  = _repo_note(known, _NOTE_KNOWN) + merged,
+            success = True,
+        )
 
     async def _execute_github_search_query(
         self,
@@ -2637,28 +2900,54 @@ class MCPToolDispatcher:
         tag_source = instruction.replace(typed[2], " ", 1) if typed else instruction
         tag = self._derive_github_release_tag(tag_source, context)
         search_result: ToolResult | None = None
+        # Remembered repo (Phase 1 of PLAN_remember_stated_repo.md): after a
+        # Feed pin and a typed repo, before any search or the own-repo guard.
+        remembered = str(context.get("github_conversation_repo") or "")
+        used_remembered = (
+            "/" not in repo_spec
+            and typed is None
+            and "/" in remembered
+            and _github_uses_remembered_repo(instruction, remembered, "github_release")
+        )
+
+        known_repos = _github_known_repos(context)
+        note = _repo_note(remembered, _NOTE_REMEMBERED) if used_remembered else ""
+        query = ""
+        resolved_without_search = True
 
         if "/" in repo_spec:
             owner, _, repo = repo_spec.partition("/")
         elif typed is not None:
             owner, repo, _ = typed
+        elif used_remembered:
+            owner, _, repo = remembered.partition("/")
         else:
             query = self._derive_github_release_query(instruction)
-            # "my public-beta repo" names the user's own repo, which isn't
-            # known here (no repo memory yet). Searching it resolved a
-            # stranger's repo live (2026-12-11, Phase E check), so stop and
-            # ask instead.
+            known_match = _github_known_repo_for_name(query, known_repos)
             if _GITHUB_OWN_REPO_QUERY_RE.match(query):
-                return [ToolResult(
-                    tool_name  = "github_release",
-                    parameters = f"query={query!r} tag={tag!r}",
-                    result     = (
-                        f"ERROR: github_release — the request refers to the user's own repo "
-                        f"({query!r}), and which repo that is isn't known, so nothing was "
-                        f"searched. Ask the user for the exact owner/repo name."
-                    ),
-                    success    = False,
-                )]
+                # "my public-beta repo" names the user's own repo. Searching
+                # it resolved a stranger's repo live (2026-12-11), so it is
+                # never searched: use the user's one watched/pinned repo
+                # (Phase 3 of PLAN_remember_stated_repo.md), else ask.
+                owned = _github_owned_known_repos(known_repos, context.get("github_login"))
+                if len(owned) != 1:
+                    return [ToolResult(
+                        tool_name  = "github_release",
+                        parameters = f"query={query!r} tag={tag!r}",
+                        result     = _own_repo_unknown_text(query, owned),
+                        success    = False,
+                    )]
+                owner, _, repo = owned[0].partition("/")
+                note = _repo_note(owned[0], _NOTE_OWNED)
+            elif known_match is not None:
+                # A bare name that is exactly one watched/pinned repo's name:
+                # that repo, not whatever tops a search (Phase 3).
+                owner, _, repo = known_match.partition("/")
+                note = _repo_note(known_match, _NOTE_KNOWN)
+            else:
+                resolved_without_search = False
+
+        if not resolved_without_search:
             search_result = await self._execute_github_search_query(
                 session, connect_error, query, "repositories"
             )
@@ -2695,6 +2984,15 @@ class MCPToolDispatcher:
         params_str = f"owner={owner!r} repo={repo!r} tag={tag!r}"
 
         def _finish(release_result: ToolResult) -> list[ToolResult]:
+            if release_result.success:
+                # A fetched release confirms the repo, however it was found
+                # (Phase 2); a bare-name search alone never does.
+                context["github_confirmed_repo"] = f"{owner}/{repo}"
+            if note and release_result.success:
+                release_result = replace(
+                    release_result,
+                    result = note + release_result.result,
+                )
             if search_result is None:
                 return [release_result]
             workflow_id = str(uuid.uuid4())

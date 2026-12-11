@@ -77,7 +77,13 @@ from .episodic_extractor import (
     process_implicit_extraction,
     process_working_state_update,
 )
-from .mcp_tool_dispatcher import MCPToolDispatcher, _wikipedia_globally_enabled
+from . import github_watch as _github_watch
+from .mcp_tool_dispatcher import (
+    _GITHUB_OWN_REPO_MENTION_RE,
+    MCPToolDispatcher,
+    _wikipedia_globally_enabled,
+    find_conversation_github_repo,
+)
 from .prompt_builder import ToolResult as _ToolResult
 from .wiki_doc import load_wiki_doc, parse_wiki_doc
 from .episode_graph import link_episode_to_wiki
@@ -598,13 +604,17 @@ class _EphemeralMemory:
 
     def add_agent_result(
         self,
-        result:  AgentResult,
-        task_id: str = "global",         # accepted, ignored
+        result:         AgentResult,
+        task_id:        str = "global",         # accepted, ignored
+        extra_metadata: dict[str, Any] | None = None,
     ) -> None:
         self.add(
             role     = "agent",
             content  = str(result.output),
-            metadata = {"agent": result.agent_name, "subtask_id": result.subtask_id},
+            metadata = {
+                "agent": result.agent_name, "subtask_id": result.subtask_id,
+                **(extra_metadata or {}),
+            },
             task_id  = task_id,
         )
 
@@ -629,6 +639,31 @@ class _EphemeralMemory:
 
 # Union type used for internal type hints — both objects satisfy this duck type.
 _AnyMemory = Any   # MemoryManager | _EphemeralMemory
+
+
+def _answer_log_metadata(context: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Extra metadata for a turn's answer entry in the conversation log.
+    Today only the repo a GitHub tool confirmed this turn
+    (PLAN_remember_stated_repo.md, Phase 2); read back by
+    _conversation_github_repo on later GitHub turns, never shown to a model."""
+    repo = (context or {}).get("github_confirmed_repo")
+    return {"github_repo": repo} if isinstance(repo, str) and "/" in repo else None
+
+
+def _conversation_github_repo(memory: _AnyMemory, mem_key: str) -> str | None:
+    """Newest owner/repo the user typed in this conversation (see
+    mcp_tool_dispatcher.find_conversation_github_repo), or None. Reads up to
+    the log's own per-conversation cap. Never raises: a read failure just
+    means nothing is remembered this turn."""
+    try:
+        entries = memory.get_context_window(task_id=mem_key, limit=200)
+    except Exception as exc:
+        logger.debug("_conversation_github_repo: log read failed (%s).", exc)
+        return None
+    repo = find_conversation_github_repo(entries)
+    if repo:
+        logger.debug("_conversation_github_repo: %r for conversation %s.", repo, mem_key)
+    return repo
 
 
 # ---------------------------------------------------------------------------
@@ -1027,6 +1062,32 @@ class ControllerAgent:
     # -----------------------------------------------------------------------
     # Private helpers
     # -----------------------------------------------------------------------
+
+    def _known_github_repos(self) -> list[str]:
+        """The user's watched repos (the Watch feed's cached list) plus
+        Settings → Pinned repos, as "owner/repo", deduplicated ignoring
+        case. Database reads only, no GitHub call; [] with no persistent
+        memory or on any read failure (PLAN_remember_stated_repo.md, Phase 3)."""
+        mm = self._memory_manager
+        if mm is None:
+            return []
+        names: list[str] = []
+        try:
+            cache = mm.get_github_watch_cache() or {}
+            names += [
+                str(item.get("key", "")) for item in cache.get("content") or []
+                if isinstance(item, dict)
+            ]
+            names += [str(n) for n in mm.get_pinned_github_repos()]
+        except Exception as exc:
+            logger.debug("_known_github_repos: read failed (%s).", exc)
+        seen: set[str] = set()
+        known: list[str] = []
+        for name in names:
+            if name.count("/") == 1 and name.lower() not in seen:
+                seen.add(name.lower())
+                known.append(name)
+        return known
 
     def _load_persona(self) -> str | None:
         """
@@ -1753,6 +1814,25 @@ class ControllerAgent:
                 # another turn's choice. Empty = all three.
                 if "list_files" in plan.tools_to_call:
                     task.context["list_files_kinds"] = list(plan.list_files_kinds)
+                # The repo named earlier in this conversation (PLAN_remember_
+                # stated_repo.md, Phase 1): scanned only on GitHub turns, and
+                # always reset so a reused context can't carry another
+                # conversation's repo. The dispatcher decides whether the
+                # request means it.
+                for key in (
+                    "github_conversation_repo", "github_confirmed_repo",
+                    "github_known_repos", "github_login",
+                ):
+                    task.context.pop(key, None)
+                if {"github_search", "github_release"} & set(plan.tools_to_call):
+                    remembered = _conversation_github_repo(memory, _memory_key(task)) or ""
+                    task.context["github_conversation_repo"] = remembered
+                    # Phase 3: watched/pinned repos as a name book, and the
+                    # GitHub login only for a "my repo" turn with nothing
+                    # remembered (the one case that needs it).
+                    task.context["github_known_repos"] = self._known_github_repos()
+                    if not remembered and _GITHUB_OWN_REPO_MENTION_RE.search(task.instruction):
+                        task.context["github_login"] = _github_watch.github_login()
                 dispatched_tool_results = dispatcher.dispatch(
                     tools_to_call = plan.tools_to_call,
                     instruction   = task.instruction,
@@ -2872,7 +2952,10 @@ class ControllerAgent:
                     error      = str(exc),
                 )
 
-            memory.add_agent_result(result, task_id=task_id)
+            memory.add_agent_result(
+                result, task_id=task_id,
+                extra_metadata=_answer_log_metadata(subtask.context),
+            )
             results.append(result)
 
         return results
@@ -3156,7 +3239,10 @@ class ControllerAgent:
         if hybrid_info is not None:
             result.diagnostics["hybrid"] = dict(hybrid_info)
 
-        memory.add_agent_result(result, task_id=mem_key)
+        memory.add_agent_result(
+            result, task_id=mem_key,
+            extra_metadata=_answer_log_metadata(subtask.context),
+        )
         return [result]
 
 

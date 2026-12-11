@@ -2440,7 +2440,7 @@ persona's own "If a tool fails…" line is user data (`wiki/persona.md`).
   hits, but other repos with that name outrank mikelowcode/localist.
 - Resolving a bare name for release notes takes the top hit, as before ("changelog for httpie" →
   httpie/http-prompt).
-- Remembering a repo the user stated for later turns is deferred to its own plan.
+- Remembering a repo the user stated for later turns: built the same day, see §14.24.
 
 **Verified.**
 - Tests: `TestGithubOwnerRepoExtraction`, `TestGithubTypedOwnerRepo`, `TestGithubQueryDerivation` and
@@ -2460,3 +2460,76 @@ persona's own "If a tool fails…" line is user data (`wiki/persona.md`).
   gemma4:31b-cloud. Typed `owner/repo` release requests fetched and summarized v0.1.9, "Search Github
   for Ollama." led with ollama/ollama, "My repository is …" ran no tool, and the "my public-beta repo"
   request got "I need the exact owner/repo name". The full suite passed 2,929.
+
+### 14.24 GitHub — The Repo You Named in This Conversation, and Your Own Repos (2026-12-11)
+
+**Why.** After §14.23, "My repository is mikelowcode/localist" correctly ran no tool, but the repo was
+forgotten. Next turn, "Read me the release notes." named no repo, and "…my public-beta repo. Compare the
+release notes" could only ask for `owner/repo`. Planned in PLAN_remember_stated_repo.md (four phases).
+Nothing here calls a model, and nothing adds a database table.
+
+**Where the repo comes from**, checked in this order (first match wins):
+1. A Feed-card pin (`context["github_repo"]`, unchanged).
+2. An `owner/repo` in the message itself (§14.23).
+3. **This conversation's repo**, from `find_conversation_github_repo()`. It scans the conversation log
+   newest-first (`get_context_window(mem_key, limit=200)`, the log's own per-conversation cap) and takes
+   the first of:
+   - an `owner/repo` the user typed (user turns only: the text of an answer never counts), or
+   - a repo a GitHub tool **confirmed** on an earlier turn: a fetched release, an exact `repo:` hit, or
+     a bare-name search whose top hit's name is exactly the query ("Ollama" → ollama/ollama, not
+     "Localist" → clips/metameric). The dispatcher writes `context["github_confirmed_repo"]`.
+     `dispatch()` now keeps the caller's context dict even when it's empty (it used to be
+     `context or {}`), so the value reaches the controller. The controller stores it as
+     `metadata["github_repo"]` on that turn's answer entry (`add_agent_result(…,
+     extra_metadata=…)`, both answer-logging sites). `meta_json` never reaches a prompt.
+4. **Your watched and pinned repos** (`ControllerAgent._known_github_repos()`: the Watch feed cache keys
+   (§7.20) plus Settings → Pinned GitHub Repos, deduplicated, database reads only), and your GitHub
+   login (`github_watch.github_login()`: one `GET /user` with the saved token, cached per token hash for
+   the process; a failure is cached for 10 minutes, and it never raises). The login is looked up only
+   for a "my/our … repo" message with nothing remembered.
+
+The controller sets `github_conversation_repo` and `github_known_repos` (and `github_login` when needed)
+on GitHub turns only, after popping all four keys on every dispatch.
+
+**When this conversation's repo is used** (`_github_uses_remembered_repo()`): never for a request that
+names another project. Only when the message
+1. refers to the user's own repo ("my/our … repo"; for search, only if nothing else is named),
+2. points back ("it", "this", "the repo") and names nothing, or
+3. names nothing at all (release notes only), or
+4. names that repo (its name or owner).
+
+"Names" means `_github_subject_words()`: what's left once the framing, versions and a stop-list of
+action, release and pronoun words are removed.
+
+**Your repos.**
+- `github_release`: a "my/our" request with nothing remembered uses the one known repo owned by your
+  login. With several, the failure lists them and asks which; with none, or no token, it asks for
+  `owner/repo` (§14.23). A bare name that is exactly one known repo's name is fetched directly, with no
+  search, which also avoids a wrong top hit.
+- `github_search`: "search my repo" → `repo:` for the one owned repo. A bare name matching one known
+  repo goes through `_put_known_repo_first()`: if that repo is already the top hit, nothing changes;
+  otherwise one extra `repo:` lookup puts it first, any lower copy is dropped, and the other hits stay.
+  If that lookup fails, the result is unchanged.
+
+Every result whose repo didn't come from the message starts with a note, for example "(Using
+mikelowcode/localist, the repo named earlier in this conversation.)", or "…the user's own repo…", or
+"…a repo the user watches or pins on GitHub.", so the reply can say where the repo came from.
+
+**Not covered.**
+- A follow-up with no GitHub words ("what changed in it?") isn't routed to a GitHub tool. The planner
+  has no GitHub follow-up rule, and its tool-fallback classifier skips any turn after a tool turn.
+- In the live checks the replies used the right notes but seldom repeated the note's "named earlier"
+  wording.
+
+**Verified.**
+- Tests: `tests/test_github_remembered_repo.py`, 68 tests: rules, the conversation scan, confirmation,
+  dispatcher order, known and owned repos, the merge, controller turns through `handle_task` with a real
+  `MemoryManager`, and the login cache. The full suite passed 2,997.
+- Live (in-memory conversations, real planner, real GitHub, gemma4:31b-cloud; the watched list read-only
+  from the app database; the login from the real lookup):
+  - "My repository is mikelowcode/localist", then "…my public-beta repo. Compare the release notes", then
+    "Read me the release notes." → v0.1.9 notes, no search.
+  - "Search GitHub for ollama/ollama", then "Read me its release notes." → Ollama v0.40.22.
+  - "Search GitHub for Ollama.", then "Now read me the release notes." → Ollama, not the older oMLX.
+  - "Search Github for Localist." → mikelowcode/localist first, the other 4 hits kept.
+  - New chat, "Compare the release notes of my public-beta repo" → mikelowcode/localist via the login.

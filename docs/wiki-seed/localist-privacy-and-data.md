@@ -4,7 +4,7 @@ title: What stays on your Mac and what leaves it when you use Localist
 description: Localist's privacy model. Your data stays on your Mac. Only searches, fetched links and requests to online services go out, plus your conversation when you choose a cloud chat model.
 tags: [localist, privacy, data, local-first, cloud-models]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-11
 ---
 
 ## Always on your Mac
@@ -23,6 +23,8 @@ A tool goes online only when a route calls for it, and sends only what that call
 - **News** (NewsAPI) and the **Daily News Brief:** the search terms, your country, local area and
   topics.
 - **GitHub, Hacker News and Wikipedia:** read-only public data, requested by the query or title.
+  With a GitHub token saved, Localist also asks GitHub once for your username, to know which
+  repos are yours when you say "my repo".
 
 ## The chat model
 

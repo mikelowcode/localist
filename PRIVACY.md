@@ -71,7 +71,10 @@ wiki, memory, or raw documents wholesale:
   keyword and topics you chose in Settings.
 - **`github_search`** / **`github_read`** / **`github_release`** and the
   GitHub Watch Feed: public GitHub data only, read-only; nothing is ever
-  written back to GitHub.
+  written back to GitHub. With a token saved, Localist also asks GitHub for
+  the token's username (once each time it starts, retried later if GitHub
+  can't be reached; only when you say "my repo" in chat), so it knows which
+  repos are yours. The token is sent only to GitHub.
 - **Hacker News**: `hacker_news_search` (Algolia's public HN Search API) and
   the Live Feed's top stories (Hacker News' public API).
 - **Wikipedia** (Wikipedia's public API): the topic or article title being
