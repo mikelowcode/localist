@@ -63,6 +63,8 @@ from localist.mcp_tool_dispatcher import (
     _RESEARCH_CLASSIFIER_TIMEOUT,
     _RESEARCH_GATE_SYSTEM_PROMPT,
     _RESEARCH_REFORMULATE_SYSTEM_PROMPT,
+    _derive_github_query,
+    _extract_github_owner_repo,
     _format_fetch_result_text,
 )
 from localist.prompt_builder import ToolResult
@@ -1549,6 +1551,10 @@ class TestGithubSearch:
             )
         assert len(results) == 1
         assert results[0].success is False
+        # Phase C: a miss names the query and starts with "ERROR:" so
+        # controller_agent routes it to [TOOL FAILED] instead of dropping it.
+        assert results[0].result.startswith("ERROR: github_search found no repositories for 'some obscure'")
+        assert "owner/repo" in results[0].result
 
     def test_tool_level_error_normalized_via_shared_helper(self, dispatcher: MCPToolDispatcher):
         async def fake_call(session, name, arguments):
@@ -2085,6 +2091,400 @@ class TestGithubRelease:
             )
         assert results[0].success is False
         assert "unreachable" in results[0].result
+
+
+class TestGithubOwnerRepoExtraction:
+    """
+    _extract_github_owner_repo (github query fixes, Phase A, 2026-12-11):
+    a typed owner/repo is used directly instead of searching the whole
+    sentence. The first two cases are the shapes of real 2026-12-11 chat
+    turns that found nothing because the full sentence was searched.
+    """
+
+    @pytest.mark.parametrize("instruction, expected", [
+        ("Search Github for octo-org/sample-repo and read me the release notes.", ("octo-org", "sample-repo")),
+        ("My repository is octo-org/sample-repo", ("octo-org", "sample-repo")),
+        ("what's new in vercel/next.js", ("vercel", "next.js")),
+        ("check (ollama/ollama) please", ("ollama", "ollama")),
+        ("look at `cli/cli`.", ("cli", "cli")),
+        ("the repo is octo-org/sample-repo.", ("octo-org", "sample-repo")),
+        ("github.com/ollama/ollama/releases has it", ("ollama", "ollama")),
+        ("clone https://github.com/ollama/ollama.git", ("ollama", "ollama")),
+        ("www.github.com/octo-org/sample-repo", ("octo-org", "sample-repo")),
+        ("play gabrielecirulli/2048", ("gabrielecirulli", "2048")),
+        ("compare a_b/c and octo-org/sample-repo", ("octo-org", "sample-repo")),
+    ])
+    def test_matches(self, instruction: str, expected: tuple[str, str]):
+        found = _extract_github_owner_repo(instruction)
+        assert found is not None
+        assert found[:2] == expected
+
+    @pytest.mark.parametrize("instruction", [
+        "open src/main.py",
+        "what changed in backend/pyproject.toml",
+        "the meeting is 12/11",
+        "24/7 support",
+        "use and/or here",
+        "TCP/IP basics",
+        "look in a/b/c",
+        "read docs/setup",
+        "see https://example.com/owner/repo",
+        "No, the .dmg file is just the packaged Mac app available on my public-beta repo.",
+        "compare v0.1.9/v0.1.10",
+        "-bad/repo",
+        "search github for ollama",
+        "edit .github/workflows",
+    ])
+    def test_non_matches(self, instruction: str):
+        assert _extract_github_owner_repo(instruction) is None
+
+
+def _github_search_ok(query: str, full_name: str = "octo-org/sample-repo") -> str:
+    return json.dumps({
+        "query": query, "result_count": 1, "is_miss": False,
+        "result_text": f"• {full_name} — GitHub\n  desc\n  [https://github.com/{full_name}]",
+    })
+
+
+class TestGithubTypedOwnerRepo:
+    """Phase A dispatch behavior: a typed owner/repo becomes an exact
+    lookup (github_search) or skips the resolving search (github_release)."""
+
+    def test_search_uses_repo_qualifier(self, dispatcher: MCPToolDispatcher):
+        seen: list[dict] = []
+
+        async def fake_call(session, name, arguments):
+            seen.append(arguments)
+            return _github_search_ok(arguments["query"]), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["github_search"],
+                instruction   = "Search Github for octo-org/sample-repo and tell me about it.",
+                context       = {},
+            )
+        assert seen == [{"query": "repo:octo-org/sample-repo", "kind": "repositories"}]
+        assert results[0].success is True
+
+    def test_search_without_owner_repo_uses_cleaned_query(self, dispatcher: MCPToolDispatcher):
+        seen: list[str] = []
+
+        async def fake_call(session, name, arguments):
+            seen.append(arguments["query"])
+            return _github_search_ok(arguments["query"]), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            dispatcher.dispatch(
+                tools_to_call = ["github_search"],
+                instruction   = "look up the FastAPI github repo",
+                context       = {},
+            )
+        # Phase B: the "github repo" wording and filler are removed.
+        assert seen == ["FastAPI"]
+
+    def test_explicit_query_in_context_wins(self, dispatcher: MCPToolDispatcher):
+        seen: list[str] = []
+
+        async def fake_call(session, name, arguments):
+            seen.append(arguments["query"])
+            return _github_search_ok(arguments["query"]), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            dispatcher.dispatch(
+                tools_to_call = ["github_search"],
+                instruction   = "search github for octo-org/sample-repo",
+                context       = {"web_search_queries": ["topic:mcp language:python"]},
+            )
+        assert seen == ["topic:mcp language:python"]
+
+    def test_code_search_not_rewritten(self, dispatcher: MCPToolDispatcher):
+        seen: list[str] = []
+
+        async def fake_call(session, name, arguments):
+            seen.append(arguments["query"])
+            return _github_search_ok(arguments["query"]), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            dispatcher.dispatch(
+                tools_to_call = ["github_search"],
+                instruction   = "octo-org/sample-repo",
+                context       = {"github_search_kind": "code"},
+            )
+        assert seen == ["octo-org/sample-repo"]
+
+    def test_unknown_repo_422_becomes_plain_error(self, dispatcher: MCPToolDispatcher):
+        async def fake_call(session, name, arguments):
+            return (
+                "Error executing tool github_search: ERROR: github_search failed — "
+                "Client error '422 Unprocessable Entity' for url 'https://api.github.com/search/repositories'"
+            ), True
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["github_search"],
+                instruction   = "My repository is octo-org/no-such-repo",
+                context       = {},
+            )
+        assert results[0].success is False
+        assert results[0].result.startswith("ERROR:")
+        assert "no public GitHub repository named octo-org/no-such-repo" in results[0].result
+
+    def test_other_search_errors_untouched(self, dispatcher: MCPToolDispatcher):
+        async def fake_call(session, name, arguments):
+            return "Error executing tool github_search: ERROR: github_search failed — boom", True
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["github_search"],
+                instruction   = "search github for octo-org/sample-repo",
+                context       = {},
+            )
+        assert results[0].result == "ERROR: github_search failed — boom"
+
+    def test_release_skips_search(self, dispatcher: MCPToolDispatcher):
+        seen: list[tuple[str, dict]] = []
+
+        async def fake_call(session, name, arguments):
+            seen.append((name, arguments))
+            return json.dumps({
+                "owner": "octo-org", "repo": "sample-repo", "tag_name": "v1.0", "name": "v1.0",
+                "body": "notes", "published_at": "x", "html_url": "y",
+            }), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["github_release"],
+                instruction   = "Search Github for octo-org/sample-repo and read me the release notes.",
+                context       = {},
+            )
+        assert seen == [("github_release", {"owner": "octo-org", "repo": "sample-repo"})]
+        assert len(results) == 1
+        assert results[0].success is True
+        assert results[0].workflow_id is None
+
+    def test_release_tag_not_taken_from_repo_name(self, dispatcher: MCPToolDispatcher):
+        seen: list[dict] = []
+
+        async def fake_call(session, name, arguments):
+            seen.append(arguments)
+            return json.dumps({
+                "owner": "octo-org", "repo": "sdk-2.0", "tag_name": "1.4.0", "name": "1.4.0",
+                "body": "notes", "published_at": "x", "html_url": "y",
+            }), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            dispatcher.dispatch(
+                tools_to_call = ["github_release"],
+                instruction   = "octo-org/sdk-2.0 release notes for 1.4.0",
+                context       = {},
+            )
+        assert seen == [{"owner": "octo-org", "repo": "sdk-2.0", "tag": "1.4.0"}]
+
+    def test_context_pin_beats_typed_repo(self, dispatcher: MCPToolDispatcher):
+        seen: list[dict] = []
+
+        async def fake_call(session, name, arguments):
+            seen.append(arguments)
+            return json.dumps({
+                "owner": "pinned-org", "repo": "pinned", "tag_name": "v2", "name": "v2",
+                "body": "notes", "published_at": "x", "html_url": "y",
+            }), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            dispatcher.dispatch(
+                tools_to_call = ["github_release"],
+                instruction   = "release notes for octo-org/sample-repo",
+                context       = {"github_repo": "pinned-org/pinned", "github_tag": "v2"},
+            )
+        assert seen == [{"owner": "pinned-org", "repo": "pinned", "tag": "v2"}]
+
+
+class TestGithubQueryDerivation:
+    """
+    _derive_github_query / github_release's query (github query fixes,
+    Phase B, 2026-12-11): the "GitHub" wording, follow-on requests and
+    filler are removed so GitHub's every-word-must-match repo search gets
+    just the topic. The first two cases are 2026-12-11 chat turns that
+    found nothing (or the wrong repo) when sent verbatim.
+    """
+
+    @pytest.mark.parametrize("instruction, expected", [
+        ("Search Github for Localist.", "Localist"),
+        ("Search Github for Ollama.", "Ollama"),
+        ("search github for mcp servers please", "mcp servers"),
+        ("look up the FastAPI github repo", "FastAPI"),
+        ("find the repo for http-prompt", "http-prompt"),
+        ("show me the github repository called ripgrep", "ripgrep"),
+        ("Search Github for Localist and read me the release notes.", "Localist"),
+        ("Search github for Localist. Then summarize it", "Localist"),
+        ("Search GitHub for Localist, and tell me what it does", "Localist"),
+        ("search github for github actions examples", "github actions examples"),
+        ("Can you search GitHub for a rust web framework?", "rust web framework"),
+        ("Is there a markdown linter on GitHub?", "markdown linter"),
+        ("what's the most popular rust web framework on github?", "most popular rust web framework"),
+        ("search github for topic:mcp language:python stars:>100", "topic:mcp language:python stars:>100"),
+        ("search github", "search github"),
+    ])
+    def test_search_query(self, instruction: str, expected: str):
+        assert _derive_github_query(instruction) == expected
+
+    @pytest.mark.parametrize("instruction, expected", [
+        ("Search Github for Localist and read me the release notes.", "Localist"),
+        ("Search GitHub for the latest release of Ollama.", "Ollama"),
+        ("release notes for octo-tool and summarize them", "octo-tool"),
+        ("compare the release notes and show me what changed in ollama", "ollama"),
+        # Unchanged from before Phase B:
+        ("fetch the oMLX 0.5.3 release notes and summarize them", "oMLX"),
+        ("check the changelog for httpie", "httpie"),
+        ("what's the latest release for oMLX", "oMLX"),
+        ("Summarize the release notes for the latest release of ollama", "ollama"),
+    ])
+    def test_release_query(self, dispatcher: MCPToolDispatcher, instruction: str, expected: str):
+        assert dispatcher._derive_github_release_query(instruction) == expected
+
+    def test_release_dispatch_searches_cleaned_name(self, dispatcher: MCPToolDispatcher):
+        seen: list[tuple[str, dict]] = []
+
+        async def fake_call(session, name, arguments):
+            seen.append((name, arguments))
+            if name == "github_search":
+                return _github_search_ok(arguments["query"], "octo-org/localist"), False
+            return json.dumps({
+                "owner": "octo-org", "repo": "localist", "tag_name": "v1", "name": "v1",
+                "body": "notes", "published_at": "x", "html_url": "y",
+            }), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["github_release"],
+                instruction   = "Search Github for Localist and read me the release notes.",
+                context       = {},
+            )
+        assert seen[0] == ("github_search", {"query": "Localist", "kind": "repositories"})
+        assert seen[1] == ("github_release", {"owner": "octo-org", "repo": "localist"})
+        assert results[-1].success is True
+
+
+class TestGithubMissReachesModel:
+    """Phase C (github query fixes, 2026-12-11): a GitHub search with no
+    hits used to come back as result="", which never reached the model, so
+    it made up an explanation for the empty answer."""
+
+    def _miss(self):
+        async def fake_call(session, name, arguments):
+            return json.dumps({
+                "query": arguments["query"], "result_text": "", "result_count": 0, "is_miss": True,
+            }), False
+        return fake_call
+
+    def test_code_search_miss_wording(self, dispatcher: MCPToolDispatcher):
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=self._miss()):
+            results = dispatcher.dispatch(
+                tools_to_call = ["github_search"],
+                instruction   = "search github for frobnicate",
+                context       = {"github_search_kind": "code"},
+            )
+        assert results[0].result.startswith("ERROR: github_search found no code results for")
+
+    def test_miss_renders_in_tool_failed_slot(self, dispatcher: MCPToolDispatcher):
+        from datetime import datetime
+
+        from localist.prompt_builder import PromptBuilder
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=self._miss()):
+            results = dispatcher.dispatch(
+                tools_to_call = ["github_search"],
+                instruction   = "Search Github for Localist.",
+                context       = {},
+            )
+        # The same filter controller_agent applies when building the prompt.
+        failures = [r for r in results if r.result.startswith("ERROR:")]
+        assert failures == results
+        system, user = PromptBuilder().build(
+            instruction      = "Search Github for Localist.",
+            tool_failures    = failures,
+            current_datetime = datetime.now().astimezone(),
+        )
+        block = system + user
+        assert "[TOOL FAILED]" in block
+        assert "found no repositories for 'Localist'" in block
+        assert "[truncated]" not in block
+
+    def test_release_search_miss_says_no_repo_matched(self, dispatcher: MCPToolDispatcher):
+        seen: list[str] = []
+
+        async def fake_call(session, name, arguments):
+            seen.append(name)
+            return json.dumps({
+                "query": arguments["query"], "result_text": "", "result_count": 0, "is_miss": True,
+            }), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["github_release"],
+                instruction   = "release notes for frobnicate",
+                context       = {},
+            )
+        assert seen == ["github_search"]
+        assert len(results) == 1
+        assert results[0].tool_name == "github_release"
+        assert results[0].success is False
+        assert results[0].result.startswith("ERROR: github_release — no GitHub repo matched 'frobnicate'")
+
+    @pytest.mark.parametrize("instruction", [
+        "No, the .dmg file is just the packaged Mac app available on my public-beta repo. Compare the release notes",
+        "what's the latest release of our main repo",
+    ])
+    def test_release_for_own_repo_asks_instead_of_searching(
+        self, dispatcher: MCPToolDispatcher, instruction: str
+    ):
+        """Phase E live finding (2026-12-11): "my public-beta repo" was
+        searched and resolved to a stranger's repo."""
+        async def fake_call(session, name, arguments):
+            raise AssertionError(f"no MCP call expected, got {name}")
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["github_release"],
+                instruction   = instruction,
+                context       = {},
+            )
+        assert len(results) == 1
+        assert results[0].success is False
+        assert results[0].result.startswith("ERROR: github_release — the request refers to the user's own repo")
+        assert "owner/repo" in results[0].result
+
+    def test_release_named_repo_containing_my_still_searches(self, dispatcher: MCPToolDispatcher):
+        seen: list[str] = []
+
+        async def fake_call(session, name, arguments):
+            seen.append(name)
+            if name == "github_search":
+                return _github_search_ok(arguments["query"], "octo-org/mypy"), False
+            return json.dumps({
+                "owner": "octo-org", "repo": "mypy", "tag_name": "v1", "name": "v1",
+                "body": "notes", "published_at": "x", "html_url": "y",
+            }), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            dispatcher.dispatch(
+                tools_to_call = ["github_release"],
+                instruction   = "release notes for mypy",
+                context       = {},
+            )
+        assert seen == ["github_search", "github_release"]
+
+    def test_release_search_network_error_passes_through(self, dispatcher: MCPToolDispatcher):
+        async def fake_call(session, name, arguments):
+            return "Error executing tool github_search: ERROR: github_search failed — boom", True
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["github_release"],
+                instruction   = "release notes for frobnicate",
+                context       = {},
+            )
+        assert results[0].result == "ERROR: github_search failed — boom"
 
 
 def _fetch_url_ok(url: str, cleaned_text: str = "Full article body text.") -> tuple[str, bool]:

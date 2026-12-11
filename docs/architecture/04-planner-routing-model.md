@@ -82,6 +82,17 @@ All lower priorities are skipped.
 
 ---
 
+**PRIORITY 3-GITHUB-RELEASE / 3-GITHUB — GITHUB QUERY** *(added 2026-07-29; statement guard 2026-12-11)*
+
+| | |
+|---|---|
+| **Condition** | 3-github-release: `_GITHUB_RELEASE_KEYWORDS` (`"release notes"`, `"changelog"`, `"latest release"`, `"new release"`; bare `"release"` deliberately excluded). 3-github: `_GITHUB_KEYWORDS` (`"github"`, `"repo"`, `"repository"`, `"repositories"`, `"pull request"`, `"readme"`, `"github issue"`, `"github repo"`). Both have the same inline file_op/url_fetch/raw-URL guard as Priority 3-news; 3-github-release also defers on a chart keyword (§14.12). |
+| **Action** | Route to `ConversationalAgent` with `tools_to_call = ["github_release"]` or `["github_search"]`, `compound = True`, `priority = 3`, `tool_signal_source = "keyword"`. |
+| **Rationale** | The Planner only detects a GitHub-shaped request. Which repo it means, and the search text, are the dispatcher's job (§14.11, §14.12, §14.23). |
+| **Notes** | **Statement guard (2026-12-11):** 3-github returns None when only a weak keyword (`_GITHUB_WEAK_KEYWORDS`: `repo`, `repository`, `repositories`, `readme`) matches, the turn is a statement about a repo (`_GITHUB_REPO_STATEMENT_RE`: an optional "no/ok/fyi/btw/just so you know…", then "my/our/the/this/that [up to 3 words] repo(sitory)" followed by is/was/lives/sits/can be found/name is or `=`/`:`), and there's no "?". "My repository is mikelowcode/localist" was firing a search nobody asked for. "My repo is X, what's in it?" and "my github repo is X" still search. Order: after P3-hacker-news and P3-news, release before plain GitHub. `_priority3_github_release()`, `_priority3_github()`; tests in `TestPlannerP3Github`/`TestPlannerP3GithubRelease` (`tests/test_planner_phase3.py`). |
+
+---
+
 **PRIORITY 3-WIKIPEDIA — INSTRUCTION NAMES WIKIPEDIA** *(added 2026-11-15)*
 
 | | |

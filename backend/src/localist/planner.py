@@ -388,6 +388,23 @@ _GITHUB_KEYWORDS: frozenset[str] = frozenset({
     "github repo",
 })
 
+# Priority 3-github statement guard (github query fixes, Phase D,
+# 2026-12-11). "My repository is mikelowcode/localist" matched the bare
+# keyword "repository" and fired a github_search the user never asked for:
+# they were giving context. When only these weak keywords match (no
+# "github", "pull request", …) and the turn is a statement about "my/our/
+# the … repo" rather than a request or question, P3-github stands down and
+# the turn routes as normal conversation.
+_GITHUB_WEAK_KEYWORDS: frozenset[str] = frozenset({
+    "repo", "repository", "repositories", "readme",
+})
+_GITHUB_REPO_STATEMENT_RE = re.compile(
+    r"^\s*(?:(?:no|yes|ok|okay|well|so|fyi|btw|actually|just so you know)[,.!]?\s+)*"
+    r"(?:my|our|the|this|that)\s+(?:[\w./-]+\s+){0,3}?(?:repo|repository)"
+    r"(?:\s+(?:is|was|lives|sits|can be found|name is)(?=\s|$)|\s*[=:])",
+    re.IGNORECASE,
+)
+
 # Priority 3-github-release — github_release trigger keywords, checked
 # before P3-github (a release-shaped instruction should get github_release,
 # not a plain repo/code search) and standalone from _GITHUB_KEYWORDS — the
@@ -3054,7 +3071,10 @@ class Planner:
             guard, same pattern P3-news/P3c use — an explicit "fetch this
             URL" or "read the file" instruction should never get hijacked
             into a github_search), OR
-          - no _GITHUB_KEYWORDS match is present.
+          - no _GITHUB_KEYWORDS match is present, OR
+          - only _GITHUB_WEAK_KEYWORDS match and the turn is a statement
+            about the user's repo ("My repository is owner/repo"), not a
+            request or question (_GITHUB_REPO_STATEMENT_RE, Phase D).
 
         On match, returns a RoutingPlan routing to github_search only —
         github_read is never scheduled here; it's reached only when a
@@ -3078,6 +3098,18 @@ class Planner:
         # 2. GitHub keyword match.
         github_kw = self._any_whole_word(_GITHUB_KEYWORDS, lowered)
         if not github_kw:
+            return None
+
+        # 3. Statement guard (Phase D): only weak keywords, the turn states
+        #    "my/our/the … repo is …", and it isn't a question.
+        if (
+            not self._any_whole_word(_GITHUB_KEYWORDS - _GITHUB_WEAK_KEYWORDS, lowered)
+            and _GITHUB_REPO_STATEMENT_RE.match(instruction)
+            and "?" not in instruction
+        ):
+            logger.debug(
+                "Planner: Priority 3-github — repo statement, not a request; no github_search."
+            )
             return None
 
         logger.debug("Planner: Priority 3-github — github_search signal detected (%r).", github_kw)

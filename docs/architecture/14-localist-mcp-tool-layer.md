@@ -1252,6 +1252,9 @@ this layer, matching the existing one-tool-per-verb convention `read_file`/`writ
 already established (an action-enum pattern does exist, but one layer up, client-side — see
 `MCPToolDispatcher`'s `_FILE_OP_TOOL_MAP` below).
 
+*Update 2026-12-11: `github_search` no longer uses `_derive_initial_query()`, a typed `owner/repo` becomes a
+`repo:` lookup, and a miss reaches the model. See §14.23.*
+
 **`MCPToolDispatcher._run_github_search()`/`_run_github_read()`.** `_run_github_search()` mirrors
 `_run_web_search()`'s query derivation (`_derive_initial_query()`, §14.3) but — like `news_search` — is
 single-query only, with no fallback tier at all (not even `news_search`'s Brave fallback): GitHub's Search
@@ -1325,6 +1328,10 @@ being pre-supplied, same pin convention `github_read` uses, skips it entirely, n
 reusable single-call helper specifically so this chain could reuse it, mirroring how
 `_execute_web_search_query()`/`_execute_news_search_query()` already exist as the equivalent extracted
 helpers for `web_search`/`news_search`.
+
+*Update 2026-12-11: a typed `owner/repo` skips the resolving search, the query is derived from the
+instruction with its "GitHub" wording removed, and a resolving-search miss has its own failure text.
+See §14.23.*
 
 **Query/tag derivation from free text** (`_derive_github_release_query()`/`_derive_github_release_tag()`)
 — two strategies tried in order: a trailing "release notes/changelog **for/of/on** X" object at the very
@@ -2367,3 +2374,89 @@ the user's choice (2026-12-08).
   created): both 2026-12-07 phrasings, "what's in my raw folder", "how many pages are in my wiki?"
   and `/files` answered with the exact real names and counts (9 wiki, 7 raw, 6 generated). "What
   does my wiki say about Localist's build order" still routed to P4.
+
+### 14.23 GitHub Queries — Typed `owner/repo`, Clean Search Text, Honest Misses (2026-12-11)
+
+**Found** (the user's chat, 2026-12-11, backend.log and mcp.log). On all 9 GitHub-shaped turns, the
+planner chose the right tool. Every failure came afterwards, in the text the dispatcher sent to GitHub,
+whose repo search requires every word to match:
+
+- `github_search` reused web search's `_derive_initial_query()` (§14.3), whose filler list has
+  `search for ` but not `search github for `. "Search Github for Localist." went to GitHub verbatim and
+  found nothing. "Search Github for Ollama." returned results only by luck; its top hit was an unrelated
+  repo.
+- A typed `owner/repo` was never used directly. Only a `context["github_repo"]` pin skipped the search,
+  and only the Watch Feed card sets one (`PreviewsPanel.svelte`). That's why the Feed-card clicks worked,
+  while "Search Github for mikelowcode/localist and read me the release notes." searched for
+  `Search Github for mikelowcode/localist and read me the`.
+- A miss came back as `result=""`. `controller_agent` sends a failure to `[TOOL FAILED]` (Slot 5a) only
+  when its text starts with `ERROR:`, so the miss reached neither slot. The model never learned that a
+  search had run, and blamed "the natural language of the request".
+- "My repository is mikelowcode/localist" fired a `github_search` on the bare keyword `repository` (§4.2).
+
+**Typed `owner/repo`** (`_extract_github_owner_repo()`). The function accepts `owner/repo` and
+`[https://][www.]github.com/owner/repo[/…]`, and drops a trailing `.git` and trailing punctuation. The
+owner must follow GitHub's username rule; the repo may contain `.`, `_` and `-` (`vercel/next.js` is a
+real repo). Rejected:
+- anything other than exactly two bare segments (paths, `12/11/2026`)
+- a digits-only owner (`24/7`, `12/11`)
+- another URL host
+- prose pairs (`and/or`, `TCP/IP`)
+- path-like owners (`src`, `docs`, `backend`, …)
+- a repo ending in a common file extension (`src/main.py`); `js` and `io` aren't on that list
+
+`github_search` (repositories kind, no explicit `web_search_queries`) sends `repo:owner/name`. Found live:
+GitHub answers a `repo:` search for a repo that doesn't exist, or is private, with **HTTP 422**, not an
+empty result, so that error is rewritten to "no public GitHub repository named owner/repo".
+`github_release` takes a typed repo directly, with no search and no `workflow_id`. A context pin still
+wins. The version tag is read with the repo token removed, so `octo-org/sdk-2.0` never yields tag `2.0`.
+
+**Clean search text** (`_strip_github_framing()`, `_derive_github_query()`). In order:
+1. Cut a follow-on clause: "and/then/,/." plus an action verb ("… and read me the release notes").
+2. Remove the framing: "search/look/check github for", "find the repo for", "on/in/from github", "the X
+   github repo".
+3. Remove leading filler ("what's the", "is there a", …), a leading article, a trailing "repo"/"project",
+   and trailing punctuation or "please".
+
+A bare "github" inside the topic stays ("github actions examples"), as do qualifiers (`language:python`).
+`_derive_github_release_query()` runs its two existing strategies on the framing-stripped text. The
+subject rule also gets one try on the original text, in case the cut clause held the name ("compare the
+release notes and show me what changed in ollama"). `_WEB_SEARCH_FILLER_PREFIXES` is unchanged.
+
+**Honest misses.** A `github_search` miss returns `ERROR: github_search found no repositories|code
+results for '<query>'`, plus a short instruction: say what was searched, ask for the exact `owner/repo`,
+and don't guess why. It therefore lands in `[TOOL FAILED]` with no controller change. When
+`github_release`'s resolving search misses, it says "no GitHub repo matched '<query>', so no release notes
+were fetched". Network and HTTP errors pass through as before. A derived release query that starts with
+"my"/"our" ("…available on my public-beta repo. Compare the release notes" → `my public-beta repo`) isn't
+searched at all (`_GITHUB_OWN_REPO_QUERY_RE`): it names the user's own repo, which Localist doesn't know
+yet. In the final live check, searching it resolved a stranger's repo with no releases, and the reply
+described that repo. The failure text asks the user for the exact `owner/repo` instead. The advice lives in the failure text, not
+the system prompt. It costs nothing on other turns and leaves the cached prompt prefix unchanged, and the
+persona's own "If a tool fails…" line is user data (`wiki/persona.md`).
+
+**Known limits.**
+- A common name still needs `owner/repo`: "Search Github for Localist." now sends `Localist` and gets 5
+  hits, but other repos with that name outrank mikelowcode/localist.
+- Resolving a bare name for release notes takes the top hit, as before ("changelog for httpie" →
+  httpie/http-prompt).
+- Remembering a repo the user stated for later turns is deferred to its own plan.
+
+**Verified.**
+- Tests: `TestGithubOwnerRepoExtraction`, `TestGithubTypedOwnerRepo`, `TestGithubQueryDerivation` and
+  `TestGithubMissReachesModel` (`test_mcp_tool_dispatcher.py`), plus the §4.2 statement-guard tests.
+  The full suite passed 2,929.
+- Live, through the real dispatcher → dev localist-mcp → GitHub (unauthenticated; the dev `.env` token
+  had gone stale with a 401):
+  - `repo:ollama/ollama` → 1 hit
+  - an unknown repo → the plain error
+  - "look up the FastAPI github repo" → fastapi/fastapi
+  - "Is there a markdown linter on GitHub?" → markdownlint/markdownlint
+- An A/B against gemma4:31b-cloud with a real miss: before, the reply was a fake
+  `_call:langsearch:search{…}` tool call; after, "I searched GitHub for repositories matching
+  "zqxjvplorb," but no results were found. If you are looking for a specific repository, please provide
+  the exact owner and repository name."
+- The final live check replayed the six 2026-12-11 messages through the real planner, GitHub and
+  gemma4:31b-cloud. Typed `owner/repo` release requests fetched and summarized v0.1.9, "Search Github
+  for Ollama." led with ollama/ollama, "My repository is …" ran no tool, and the "my public-beta repo"
+  request got "I need the exact owner/repo name". The full suite passed 2,929.

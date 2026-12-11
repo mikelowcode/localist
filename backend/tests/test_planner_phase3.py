@@ -970,6 +970,38 @@ class TestPlannerP3Github:
         plan = p.route(instruction, context={})
         assert plan.tools_to_call == ["github_search"]
 
+    # 2b. Phase D (github query fixes, 2026-12-11): a statement about the
+    #     user's repo, matched only by a weak keyword, isn't a search request.
+    #     The first case is the shape of a real 2026-12-11 turn that fired a
+    #     github_search nobody asked for.
+    @pytest.mark.parametrize("instruction", [
+        "My repository is octo-org/sample-repo",
+        "my repo is octo-org/sample-repo.",
+        "Our main repo is octo-org/sample-repo",
+        "FYI, the localist repo lives at octo-org/sample-repo",
+        "Just so you know, my repo is private",
+        "No, the repository is octo-org/sample-repo",
+        "That repo: octo-org/sample-repo",
+    ])
+    def test_repo_statement_does_not_route_to_github_search(self, instruction):
+        p = Planner(runtime=make_runtime())
+        plan = p.route(instruction, context={})
+        assert "github_search" not in plan.tools_to_call
+
+    @pytest.mark.parametrize("instruction", [
+        "show me my repo octo-org/sample-repo",
+        "search my repository for the config loader",
+        "what's in the localist repo?",
+        "my repo is octo-org/sample-repo, what's in it?",
+        "my github repo is octo-org/sample-repo",
+        "the repo is octo-org/sample-repo, any open pull request there",
+        "repo octo-org/sample-repo",
+    ])
+    def test_repo_requests_still_route_to_github_search(self, instruction):
+        p = Planner(runtime=make_runtime())
+        plan = p.route(instruction, context={})
+        assert plan.tools_to_call == ["github_search"]
+
     # 3. github_search wins over a web_search-only P3 match on the same turn —
     #    "recent" is a _WEB_SEARCH_KEYWORDS entry; P3-github runs before P3.
     def test_github_beats_web_search_p3(self):

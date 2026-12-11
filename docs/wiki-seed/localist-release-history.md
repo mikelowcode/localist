@@ -4,7 +4,7 @@ title: Localist release history (what's new in each version)
 description: What changed in each Localist release, newest first, from v0.1.10 back to v0.1.3. The built-in docs describe the latest version.
 tags: [localist, releases, changelog, whats-new, versions]
 created: 2026-12-09
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 - **v0.1.10:** questions about Localist are answered from built-in docs that ship inside the app.
@@ -12,7 +12,8 @@ updated: 2026-12-10
   model running. Every `/help` or `/docs` command, page link and 📘 source chip in a reply can be
   clicked to open the page. The profile can be any `.md`
   file in `wiki/users/`. Clearer Brave Search hint. A page with a broken header no longer blocks
-  document answers.
+  document answers. GitHub requests in plain words search for the right thing, and a typed
+  `owner/repo` is used directly.
 - **v0.1.9:** image understanding for attached photos (Apple Vision plus a vision model's
   description). Attached images and PDFs stay in the conversation, shown inline. "List the files in
   my wiki" and `/files`. The app download shrank from 189 MB to about 82 MB. Hacker News **Tell me

@@ -27,7 +27,9 @@ caller-supplied-pin convention as news_search's context["news_article_url"]),
 since Planner's keyword gates can only detect that a GitHub-shaped
 request was made, not which repo — github_release works around this for
 its own case by chaining a github_search call to resolve a bare project
-name to owner/repo (see _run_github_release). See mcp_server/github.py
+name to owner/repo (see _run_github_release). An owner/repo typed in the
+instruction skips that search, and makes github_search an exact
+"repo:owner/name" lookup (_extract_github_owner_repo). See mcp_server/github.py
 for the tool implementations — all three are read-only (GET-only), no
 archive/CLI paths.
 
@@ -229,6 +231,203 @@ _URL_RE = re.compile(rf"https?://(?:{_URL_CHAR}|\({_URL_CHAR}*\))+")
 # had happened to have two path segments instead of one. Anchoring to the
 # `[...]` wrapper specifically avoids this whole class of false match.
 _GITHUB_SEARCH_BRACKETED_URL_RE = re.compile(r"\[(https?://[^\s\]]+)\]")
+
+# Typed owner/repo in the instruction (github query fixes, Phase A,
+# 2026-12-11). Before this, only a context["github_repo"] pin (set by the
+# Watch Feed card) skipped the free-text search, so a user typing
+# "mikelowcode/localist" still had the whole sentence sent to GitHub's
+# repo search, which ANDs every word and found nothing. Owner: GitHub's
+# username rule (letters/digits, single inner hyphens, max 39). Repo:
+# letters/digits/"."/"_"/"-" (dots are real: vercel/next.js, socket.io).
+_GITHUB_OWNER_SEGMENT_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
+_GITHUB_REPO_SEGMENT_RE  = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+_GITHUB_HOST_PREFIX_RE   = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/", re.IGNORECASE)
+# Punctuation peeled off a whitespace-split token before it's checked:
+# prose wrapping ("(owner/repo)", "`owner/repo`", "owner/repo.") — not
+# part of either name.
+_GITHUB_TOKEN_STRIP = "\"'`()[]{}<>,;:!?*"
+# A bare "a/b" that's really a file path: the repo part ends in a common
+# file extension. "js"/"io" are deliberately absent (vercel/next.js,
+# socketio/socket.io are real repos).
+_GITHUB_FILE_EXTENSIONS: frozenset[str] = frozenset({
+    "py", "md", "txt", "json", "yaml", "yml", "toml", "ts", "tsx", "jsx",
+    "svelte", "html", "css", "sh", "swift", "c", "h", "cpp", "java", "rb",
+    "pdf", "png", "jpg", "jpeg", "gif", "heic", "csv", "log", "env", "lock",
+    "cfg", "ini", "xml", "sql", "dmg", "zip",
+})
+# Bare (no github.com prefix) slash pairs that are prose or paths, not
+# repos. Lowercased "owner/repo" compare, plus path-ish first segments.
+_GITHUB_NOT_REPO_PAIRS: frozenset[str] = frozenset({
+    "and/or", "either/or", "he/she", "his/her", "him/her", "she/her",
+    "he/him", "they/them", "w/o", "n/a", "i/o", "tcp/ip", "yes/no",
+    "on/off", "input/output", "read/write", "client/server", "true/false",
+    "pros/cons", "am/pm", "km/h", "mi/h",
+})
+_GITHUB_NOT_OWNER_SEGMENTS: frozenset[str] = frozenset({
+    "src", "lib", "docs", "doc", "tests", "test", "bin", "etc", "usr",
+    "home", "var", "tmp", "users", "volumes", "library", "applications",
+    "backend", "frontend", "scripts", "wiki", "raw",
+})
+
+
+def _extract_github_owner_repo(instruction: str) -> tuple[str, str, str] | None:
+    """
+    First typed owner/repo in the instruction, as (owner, repo, token) —
+    token is the raw whitespace-split text it came from, so callers can
+    drop it before other derivation (e.g. version-tag matching). None when
+    there isn't one.
+
+    Accepts "owner/repo" and "github.com/owner/repo[/...]" (with or
+    without https:// or www.; extra path segments after a github.com
+    prefix are ignored, so a releases/blob link still names its repo).
+    A bare token must be exactly two segments, so "a/b/c" paths and
+    "12/11/2026" dates never match. Also rejected: a digits-only owner
+    ("24/7", "12/11"), a repo with a common file extension ("src/main.py"),
+    prose pairs ("and/or"), path-ish owners ("docs/setup"), and any other
+    URL host. A trailing ".git" and sentence-ending "." are dropped.
+    """
+    for raw_token in instruction.split():
+        # Trailing "." goes with the other trailing punctuation (a
+        # sentence-ending "owner/repo." or "`owner/repo`."); a leading one
+        # stays, so ".github/workflows" never turns into "github/workflows".
+        token = raw_token.lstrip(_GITHUB_TOKEN_STRIP).rstrip(_GITHUB_TOKEN_STRIP + ".")
+        if "/" not in token:
+            continue
+        host_match = _GITHUB_HOST_PREFIX_RE.match(token)
+        if host_match:
+            segments = token[host_match.end():].split("/")[:2]
+        elif "://" in token or token.lower().startswith("www."):
+            continue
+        else:
+            segments = token.split("/")
+            if len(segments) != 2:
+                continue
+        if len(segments) != 2:
+            continue
+        owner, repo = segments
+        if repo.lower().endswith(".git"):
+            repo = repo[:-4]
+        if not owner or not repo or repo in (".", ".."):
+            continue
+        if not _GITHUB_OWNER_SEGMENT_RE.match(owner) or not _GITHUB_REPO_SEGMENT_RE.match(repo):
+            continue
+        if owner.isdigit():
+            continue
+        if not host_match:
+            if f"{owner}/{repo}".lower() in _GITHUB_NOT_REPO_PAIRS:
+                continue
+            if owner.lower() in _GITHUB_NOT_OWNER_SEGMENTS:
+                continue
+            if "." in repo and repo.rsplit(".", 1)[1].lower() in _GITHUB_FILE_EXTENSIONS:
+                continue
+        return owner, repo, raw_token
+    return None
+
+
+# GitHub query cleanup (github query fixes, Phase B, 2026-12-11). Before
+# this, github_search reused web search's _derive_initial_query, whose
+# filler list has "search for " but not "search github for ", so "Search
+# Github for Localist." went to GitHub verbatim, and GitHub's repo search
+# (every word must match) found nothing. Same idea as
+# _WIKIPEDIA_FRAMING_RES: remove the "GitHub" wording, keep the topic.
+# Kept apart from _WEB_SEARCH_FILLER_PREFIXES, which web/news search share.
+#
+# A follow-on clause asking for something else ("… and read me the release
+# notes", "…, then summarize it") is cut first: it's the request, not the
+# thing to search for.
+_GITHUB_ACTION_VERBS = (
+    r"(?:read|show|tell|summari[sz]e|give|list|explain|describe|compare|"
+    r"get|fetch|open|check|find)"
+)
+_GITHUB_FOLLOW_ON_RE = re.compile(
+    rf"(?:\s+(?:and|then)\s+|\s*,\s*(?:and\s+|then\s+)?|\s*[.;]\s+(?:and\s+|then\s+)?)"
+    rf"(?:also\s+)?{_GITHUB_ACTION_VERBS}\b.*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_GITHUB_REPO_NOUN = r"(?:repos?|repository|repositories|projects?)"
+_GITHUB_FRAMING_RES: tuple[re.Pattern[str], ...] = (
+    # "search github for X", "look on GitHub for X", "can you check github about X"
+    re.compile(
+        r"^\s*(?:(?:please|can you|could you|would you)\s+)*"
+        r"(?:search|look|check|browse|find|hunt)\s+(?:on\s+|in\s+|through\s+)?"
+        r"github(?:\.com)?(?:\s+(?:for|about))?\b\s*",
+        re.IGNORECASE,
+    ),
+    # "find the repo for X", "show me the github repository called X"
+    re.compile(
+        rf"^\s*(?:(?:please|can you|could you|would you)\s+)*"
+        rf"(?:find|show|get|look up|search for|search)\s+(?:me\s+)?(?:the\s+|a\s+)?"
+        rf"(?:github\s+)?{_GITHUB_REPO_NOUN}\s+(?:for|of|called|named|about|on)\s+",
+        re.IGNORECASE,
+    ),
+    # "… on GitHub", "… from github.com"
+    re.compile(r"\s*\b(?:on|in|from|via|at|using)\s+github(?:\.com)?\b", re.IGNORECASE),
+    # "the FastAPI github repo", "GitHub's project page"
+    re.compile(rf"\s*\bgithub(?:'s|’s)?\s+(?:{_GITHUB_REPO_NOUN}|page)\b", re.IGNORECASE),
+)
+_GITHUB_TRAILING_REPO_NOUN_RE = re.compile(rf"\s+{_GITHUB_REPO_NOUN}\s*$", re.IGNORECASE)
+_GITHUB_TRAILING_JUNK_RE      = re.compile(r"(?:[\s.,;:!?]|\bplease\b)+$", re.IGNORECASE)
+_GITHUB_QUERY_FILLER_PREFIXES: tuple[str, ...] = (
+    "what's the ", "what is the ", "what are the ", "what's ", "what is ",
+    "is there a ", "is there an ", "are there any ", "are there ",
+    "find me ", "find the ", "find ", "show me the ", "show me ",
+    "look up the ", "look up ", "search for ", "tell me about ",
+    "get me ", "get the ", "get ", "check out ",
+)
+
+
+def _strip_github_framing(instruction: str) -> str:
+    """The instruction with any follow-on clause cut and the "GitHub"
+    wording removed (see _GITHUB_FRAMING_RES). Filler words and articles
+    are left alone: github_release's own derivation still needs its
+    "release notes for X" shape intact. "" when nothing is left."""
+    text = _LEADING_SLASH_COMMAND_RE.sub("", instruction).strip()
+    text = _GITHUB_FOLLOW_ON_RE.sub("", text)
+    for pattern in _GITHUB_FRAMING_RES:
+        text = pattern.sub(" ", text, count=1)
+    text = _GITHUB_TRAILING_JUNK_RE.sub("", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+_GITHUB_SEARCH_MISS_PREFIX = "ERROR: github_search found no"
+
+# github_release: a derived repo query that starts with "my"/"our" ("my
+# public-beta repo") points at the user's own repo, not a searchable name.
+_GITHUB_OWN_REPO_QUERY_RE = re.compile(r"^\s*(?:my|our)\b", re.IGNORECASE)
+
+
+def _github_search_miss_text(query: str, kind: str) -> str:
+    """The [TOOL FAILED] text for a GitHub search with zero hits."""
+    noun = "repositories" if kind == "repositories" else "code results"
+    return (
+        f"{_GITHUB_SEARCH_MISS_PREFIX} {noun} for {query!r}. Tell the user what was "
+        f"searched; if they meant a specific repo, ask for its exact owner/repo name. "
+        f"Don't guess why the search missed."
+    )
+
+
+def _derive_github_query(instruction: str) -> str:
+    """
+    A GitHub search query from a chat instruction: _strip_github_framing,
+    then leading filler ("what's the", "find me", …), a leading article,
+    and a trailing "repo"/"project" are removed. GitHub qualifiers
+    ("language:python", "stars:>100") pass through untouched. Falls back
+    to the plain instruction (capped at 120) if cleanup leaves nothing.
+
+      "Search Github for Localist."                    -> "Localist"
+      "look up the FastAPI github repo"                -> "FastAPI"
+      "Is there a markdown linter on GitHub?"          -> "markdown linter"
+      "search github for github actions examples"      -> "github actions examples"
+    """
+    text = _strip_github_framing(instruction)
+    for filler in _GITHUB_QUERY_FILLER_PREFIXES:
+        if text.lower().startswith(filler):
+            text = text[len(filler):]
+            break
+    text = re.sub(r"^\s*(?:the|a|an)\b\s*", "", text, flags=re.IGNORECASE)
+    text = _GITHUB_TRAILING_REPO_NOUN_RE.sub("", text)
+    text = _GITHUB_TRAILING_JUNK_RE.sub("", text).strip()
+    return text[:120] or instruction.strip()[:120]
 
 # Maximum number of web_search queries per dispatch call — same cap as
 # legacy ToolDispatcher._run_web_search.
@@ -2118,14 +2317,46 @@ class MCPToolDispatcher:
         Execute one github_search query — public repo/code search via the
         GitHub Search API. Single query only, no _MAX_WEB_QUERIES-style
         loop and no NewsAPI-style fallback tier (GitHub's Search API has no
-        "miss vs. error" distinction worth a second provider) — reuses the
-        same query resolution web_search/news_search already use via
-        _derive_initial_query, so a "search github for X" instruction and a
-        plain "look up X" instruction derive the same query text.
+        "miss vs. error" distinction worth a second provider). The query is
+        context["web_search_queries"][0] when supplied, else
+        _derive_github_query(instruction), which removes the "search
+        github for …" wording web search's _derive_initial_query (used here
+        until Phase B, 2026-12-11) left in.
+
+        A typed owner/repo (see _extract_github_owner_repo) becomes a
+        "repo:owner/name" query instead, for a repositories search with no
+        explicit context["web_search_queries"] — an exact lookup that
+        returns just that repo. GitHub answers a repo: qualifier naming a
+        repo that doesn't exist (or is private) with HTTP 422, not an empty
+        result, so that one failure is rewritten into a plain "no public
+        repository" error the model can relay.
         """
-        query = self._derive_initial_query(instruction, context)
         kind  = context.get("github_search_kind") or "repositories"
-        return await self._execute_github_search_query(session, connect_error, query, kind)
+        owner_repo = (
+            _extract_github_owner_repo(instruction)
+            if kind == "repositories" and not context.get("web_search_queries")
+            else None
+        )
+        if owner_repo is None:
+            query = (
+                context["web_search_queries"][0]
+                if context.get("web_search_queries")
+                else _derive_github_query(instruction)
+            )
+            return await self._execute_github_search_query(session, connect_error, query, kind)
+
+        owner, repo, _ = owner_repo
+        query  = f"repo:{owner}/{repo}"
+        result = await self._execute_github_search_query(session, connect_error, query, kind)
+        if not result.success and "422" in (result.result or ""):
+            result = replace(
+                result,
+                result = (
+                    f"ERROR: github_search — no public GitHub repository named "
+                    f"{owner}/{repo} (it doesn't exist, or it's private)"
+                ),
+            )
+        return result
 
     async def _execute_github_search_query(
         self,
@@ -2188,10 +2419,16 @@ class MCPToolDispatcher:
             )
 
         if data.get("is_miss", False):
+            # Phase C (github query fixes, 2026-12-11): a miss used to be
+            # result="", which controller_agent drops from both Slot 5 and
+            # Slot 5a ([TOOL FAILED] only takes "ERROR:" text), so the model
+            # never learned a search ran and invented a reason. Now it gets
+            # the query and what to do next; the advice lives here rather
+            # than in the system prompt, so it costs nothing on other turns.
             return ToolResult(
                 tool_name  = "github_search",
                 parameters = params_str,
-                result     = "",
+                result     = _github_search_miss_text(query, kind),
                 success    = False,
             )
 
@@ -2307,9 +2544,20 @@ class MCPToolDispatcher:
              marker) -> truncate before the earliest marker/version match,
              strip filler.
         """
-        subject_match = _GITHUB_RELEASE_SUBJECT_RE.search(instruction.strip())
-        if subject_match:
-            return subject_match.group(1).strip()[:120]
+        # Phase B (2026-12-11): both strategies run on the instruction with
+        # its "GitHub" wording and follow-on clause removed first, so
+        # "Search Github for X and read me the release notes." derives "X"
+        # (it used to derive "Search Github for X and read me the"). The
+        # subject rule also gets one try on the original text, because a
+        # cut follow-on clause can be where the name was ("compare the
+        # release notes and show me what changed in ollama").
+        original = instruction
+        instruction = _strip_github_framing(instruction) or instruction
+
+        for text in (instruction, original):
+            subject_match = _GITHUB_RELEASE_SUBJECT_RE.search(text.strip())
+            if subject_match:
+                return subject_match.group(1).strip()[:120]
 
         marker_match  = _GITHUB_RELEASE_MARKER_RE.search(instruction)
         version_match = _GITHUB_VERSION_RE.search(instruction)
@@ -2375,28 +2623,62 @@ class MCPToolDispatcher:
         _enrich_top_result() already established for web_search/
         news_search — both ToolResults are returned (not just the
         winner), stamped with a shared workflow_id, mirroring that
-        convention. When context["github_repo"] is already known (same
-        caller-supplied-pin convention as news_search's
-        context["news_article_url"] — no chat UI sets this yet, same as
-        github_read), the search step is skipped entirely and only the
-        release ToolResult is returned, no workflow_id.
+        convention. The search step is skipped entirely, and only the
+        release ToolResult is returned (no workflow_id), when the repo is
+        already known: a context["github_repo"] pin (the Watch Feed card
+        sets one, PreviewsPanel.svelte), or else an owner/repo typed in the
+        instruction itself (_extract_github_owner_repo, Phase A of the
+        github query fixes, 2026-12-11). The typed token is removed before
+        the version tag is read from the instruction, so digits inside a
+        repo name can never become the tag.
         """
-        tag = self._derive_github_release_tag(instruction, context)
         repo_spec = context.get("github_repo") or ""
+        typed = None if "/" in repo_spec else _extract_github_owner_repo(instruction)
+        tag_source = instruction.replace(typed[2], " ", 1) if typed else instruction
+        tag = self._derive_github_release_tag(tag_source, context)
         search_result: ToolResult | None = None
 
         if "/" in repo_spec:
             owner, _, repo = repo_spec.partition("/")
+        elif typed is not None:
+            owner, repo, _ = typed
         else:
             query = self._derive_github_release_query(instruction)
+            # "my public-beta repo" names the user's own repo, which isn't
+            # known here (no repo memory yet). Searching it resolved a
+            # stranger's repo live (2026-12-11, Phase E check), so stop and
+            # ask instead.
+            if _GITHUB_OWN_REPO_QUERY_RE.match(query):
+                return [ToolResult(
+                    tool_name  = "github_release",
+                    parameters = f"query={query!r} tag={tag!r}",
+                    result     = (
+                        f"ERROR: github_release — the request refers to the user's own repo "
+                        f"({query!r}), and which repo that is isn't known, so nothing was "
+                        f"searched. Ask the user for the exact owner/repo name."
+                    ),
+                    success    = False,
+                )]
             search_result = await self._execute_github_search_query(
                 session, connect_error, query, "repositories"
             )
             if not search_result.success:
+                # A miss gets its own wording (Phase C): the user asked for
+                # release notes, so say no repo matched rather than relaying
+                # a search error they never asked for. Network/HTTP errors
+                # pass through as before.
+                if (search_result.result or "").startswith(_GITHUB_SEARCH_MISS_PREFIX):
+                    failure = (
+                        f"ERROR: github_release — no GitHub repo matched {query!r}, so no "
+                        f"release notes were fetched. Tell the user, and ask for the exact "
+                        f"owner/repo name. Don't guess why."
+                    )
+                else:
+                    failure = search_result.result or f"ERROR: could not resolve a repo for {query!r}"
                 return [ToolResult(
                     tool_name  = "github_release",
                     parameters = f"query={query!r} tag={tag!r}",
-                    result     = search_result.result or f"ERROR: could not resolve a repo for {query!r}",
+                    result     = failure,
                     success    = False,
                 )]
 

@@ -4,7 +4,7 @@ title: The tools the Localist assistant can use
 description: The tools Localist can use, all served by localist-mcp on port 8003. Web search, page reading, news, GitHub, Hacker News, Wikipedia, file reading and writing, listing your folders, charts, and reading images and PDFs.
 tags: [localist, tools, mcp, web-search, github, wikipedia, hacker-news]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-11
 ---
 
 - **web_search:** LangSearch, or Brave when `SEARCH_PROVIDER=brave` is set in the `.env` file,
@@ -14,7 +14,9 @@ updated: 2026-12-09
   Wikipedia's API. Pages that only work with JavaScript get an honest "can't be read".
 - **news_search:** NewsAPI (key in API Keys), falling back to web search.
 - **github_search, github_read, github_release:** public GitHub repos, files and release notes. A
-  GitHub token raises the rate limits.
+  GitHub token raises the rate limits. Name a repo as `owner/repo` (for example
+  `ollama/ollama`) for an exact match; a bare name searches by that name, and common names can
+  match other people's repos first. If a search finds nothing, the reply says what was searched.
 - **hacker_news_search:** Hacker News stories and their comments. No key needed.
 - **wikipedia_search, wikipedia_read:** Wikipedia articles and their cited sources. No key needed.
   Can be turned off in Settings → Advanced → Wikipedia, but `/wikipedia` always works.
