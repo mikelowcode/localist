@@ -12,15 +12,33 @@ updated: 2026-12-11
   search and fetch are a fallback when results come up empty.
 - **fetch_url:** reads a page you paste, or a search result. Wikipedia links are read through
   Wikipedia's API. Pages that only work with JavaScript get an honest "can't be read".
-- **news_search:** NewsAPI (key in API Keys), falling back to web search.
+- **news_search:** NewsAPI (key in API Keys), falling back to web search. Localist searches for
+  the subject of your request, not the whole sentence, and a quoted headline is searched as
+  written. "Top headlines" (optionally "tech", "business", "sports"…) gets the current top US
+  stories. Naming an outlet ("What is CNBC reporting about Nvidia?", "What's TechCrunch running?")
+  searches that outlet's own stories. NewsAPI's top-headlines list covers the US only; for another
+  country, name it as a topic ("news about the UK").
 - **github_search, github_read, github_release:** public GitHub repos, files and release notes. A
   GitHub token raises the rate limits. Name a repo as `owner/repo` (for example
   `ollama/ollama`) for an exact match; a bare name searches by that name, and common names can
   match other people's repos first. If a search finds nothing, the reply says what was searched.
   Name a repo once per chat: later requests like "read me the release notes" or "my repo" use it.
+  Ask for a repo's README, a summary of it, what it does, or a named file ("show me setup.py in
+  owner/repo") and Localist reads it from GitHub, not just the search listing. A bare name is read
+  only when the search finds a repo with exactly that name; otherwise the reply lists the matches
+  and asks which one. Logos, badges and HTML at the top of a README are removed first, so the text
+  Localist reads starts with the README's own words.
   Repos you watch or pin on GitHub are recognised by name ("release notes for oMLX"), and come
   first in searches.
-- **hacker_news_search:** Hacker News stories and their comments. No key needed.
+- **hacker_news_search:** Hacker News stories and their comments. No key needed. "Find me the
+  Skillworld Hacker News article" searches "Skillworld": the request wording around the name is
+  removed first. Stories that don't mention what you asked for are left out; if none do, the reply
+  says nothing was found rather than offering an unrelated story.
+- **Earlier results:** Localist remembers the titles and links its tools found in the last few
+  replies of a chat. Asking for "the Skillworld Hacker News article", "that Chipotle story" or "the
+  skillworld repo" uses the item already found (the article itself, or the repo a story linked to)
+  instead of starting a new search. Asking for "the latest" or "news about" something still
+  searches afresh.
 - **wikipedia_search, wikipedia_read:** Wikipedia articles and their cited sources. No key needed.
   Can be turned off in Settings → Advanced → Wikipedia, but `/wikipedia` always works.
 - **read_file, write_file, append_file:** files in Localist's `generated_files/` folder, for

@@ -59,6 +59,7 @@ from .builtin_docs import (
 )
 from .setup_help import HelpAnswer, answer_command, answer_without_model, docs_query
 from .paths import get_backend_root
+from .result_refs import extract_refs
 from .prompt_builder import PromptBuilder, Turn, EpisodeBullet, RagSource, UserProfileFact, GraphQueryResult, GraphNeighborhood, GraphLinkEntry, WorkingMemoryState
 from .context_profile import profile_for
 from .omlx_runtime_client import OMLXRuntimeClient
@@ -642,12 +643,56 @@ _AnyMemory = Any   # MemoryManager | _EphemeralMemory
 
 
 def _answer_log_metadata(context: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Extra metadata for a turn's answer entry in the conversation log.
-    Today only the repo a GitHub tool confirmed this turn
-    (PLAN_remember_stated_repo.md, Phase 2); read back by
-    _conversation_github_repo on later GitHub turns, never shown to a model."""
+    """Extra metadata for a turn's answer entry in the conversation log:
+    the repo a GitHub tool confirmed this turn (PLAN_remember_stated_repo.md,
+    Phase 2), read back by _conversation_github_repo, and the titles/links
+    of this turn's tool results (PLAN_tool_fetch_targeting.md, Phase C),
+    read back by _conversation_result_refs. Never shown to a model."""
+    meta: dict[str, Any] = {}
     repo = (context or {}).get("github_confirmed_repo")
-    return {"github_repo": repo} if isinstance(repo, str) and "/" in repo else None
+    if isinstance(repo, str) and "/" in repo:
+        meta["github_repo"] = repo
+    refs = (context or {}).get("result_refs")
+    if isinstance(refs, list) and refs:
+        meta["result_refs"] = refs
+    return meta or None
+
+
+# Tools whose requests can point back at an earlier result (Phase C).
+_REF_TOOLS: frozenset[str] = frozenset({
+    "hacker_news_search", "news_search", "github_search", "github_read", "github_release",
+})
+_EARLIER_RESULT_TURNS: int = 6
+_EARLIER_RESULTS_MAX: int = 40
+
+
+def _conversation_result_refs(memory: _AnyMemory, mem_key: str) -> list[dict[str, str]]:
+    """The result references (result_refs) logged with this conversation's
+    last _EARLIER_RESULT_TURNS answers, newest turn first, de-duplicated by
+    URL, at most _EARLIER_RESULTS_MAX. Never raises."""
+    try:
+        entries = memory.get_context_window(task_id=mem_key, limit=200)
+    except Exception as exc:
+        logger.debug("_conversation_result_refs: log read failed (%s).", exc)
+        return []
+    refs: list[dict[str, str]] = []
+    seen: set[str] = set()
+    turns = 0
+    for entry in reversed(entries):
+        if entry.get("role") != "agent":
+            continue
+        turns += 1
+        if turns > _EARLIER_RESULT_TURNS:
+            break
+        for ref in (entry.get("metadata") or {}).get("result_refs") or []:
+            url = ref.get("url") if isinstance(ref, dict) else None
+            if not isinstance(url, str) or url in seen:
+                continue
+            seen.add(url)
+            refs.append({k: str(v) for k, v in ref.items() if k in ("title", "url", "source", "tool")})
+            if len(refs) >= _EARLIER_RESULTS_MAX:
+                return refs
+    return refs
 
 
 def _conversation_github_repo(memory: _AnyMemory, mem_key: str) -> str | None:
@@ -1794,6 +1839,11 @@ class ControllerAgent:
 
         # -- Step 3: Tool dispatch ------------------------------------------
         dispatched_tool_results: list[_ToolResult] = []
+        # Earlier results as references (PLAN_tool_fetch_targeting.md,
+        # Phase C): reset every turn so a reused context can't carry another
+        # turn's (or conversation's) references.
+        task.context.pop("result_refs", None)
+        task.context.pop("earlier_results", None)
         if plan.tools_to_call:
             try:
                 dispatcher = MCPToolDispatcher(
@@ -1824,7 +1874,7 @@ class ControllerAgent:
                     "github_known_repos", "github_login",
                 ):
                     task.context.pop(key, None)
-                if {"github_search", "github_release"} & set(plan.tools_to_call):
+                if {"github_search", "github_read", "github_release"} & set(plan.tools_to_call):
                     remembered = _conversation_github_repo(memory, _memory_key(task)) or ""
                     task.context["github_conversation_repo"] = remembered
                     # Phase 3: watched/pinned repos as a name book, and the
@@ -1833,11 +1883,19 @@ class ControllerAgent:
                     task.context["github_known_repos"] = self._known_github_repos()
                     if not remembered and _GITHUB_OWN_REPO_MENTION_RE.search(task.instruction):
                         task.context["github_login"] = _github_watch.github_login()
+                # Phase C: the recent results of this conversation, for a
+                # request that points back at one ("the Skillworld Hacker
+                # News article", "that Chipotle story", "the repo").
+                if _REF_TOOLS & set(plan.tools_to_call):
+                    task.context["earlier_results"] = _conversation_result_refs(
+                        memory, _memory_key(task),
+                    )
                 dispatched_tool_results = dispatcher.dispatch(
                     tools_to_call = plan.tools_to_call,
                     instruction   = task.instruction,
                     context       = task.context,
                 )
+                task.context["result_refs"] = extract_refs(dispatched_tool_results)
                 logger.info(
                     "_execute_plan: tool dispatch complete — "
                     "tools=%s results=%d",
@@ -1873,8 +1931,17 @@ class ControllerAgent:
             (r.workflow_id for r in dispatched_tool_results if r.workflow_id is not None),
             None,
         )
+        # Every tool turn records its steps (PLAN_tool_fetch_targeting.md,
+        # Phase E, 2026-12-18): single-tool turns used to record none, so the
+        # query a GitHub or Hacker News turn actually sent could only be
+        # found in the backend log. A workflow's own steps when there is
+        # one; otherwise every tool result of the turn.
         workflow_steps = None
-        if workflow_id is not None:
+        step_results = (
+            [r for r in dispatched_tool_results if r.workflow_id == workflow_id]
+            if workflow_id is not None else list(dispatched_tool_results)
+        )
+        if step_results:
             workflow_steps = [
                 {
                     "tool_name":  r.tool_name,
@@ -1882,8 +1949,7 @@ class ControllerAgent:
                     "success":    r.success,
                     "result":     r.result[:500],
                 }
-                for r in dispatched_tool_results
-                if r.workflow_id == workflow_id
+                for r in step_results
             ]
 
         # -- Step 3b: Corpus fallback when web_search fails -----------------
@@ -2795,6 +2861,7 @@ class ControllerAgent:
             metadata["chart"] = chart_artifact
         if workflow_id is not None:
             metadata["workflow_id"] = workflow_id
+        if workflow_steps:
             metadata["workflow_steps"] = workflow_steps
         # From the answer guard: "completion" (how the reply ended — model,
         # finish_reason, token counts; §16.35) on every turn the runtime

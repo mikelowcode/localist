@@ -456,6 +456,25 @@ class TestNonAnswerGuard:
         assert result["answer"] == self._GOOD
         assert result["metadata"]["non_answer_reason"] == "intent_stub"
 
+    def test_long_stub_twice_is_not_recovered(self, mm):
+        """Phase E of PLAN_tool_fetch_targeting.md: on 2026-12-18 a ~63-word
+        "I will fetch … I need to access … I will use the page_fetch tool"
+        retry was logged as recovered. Both shapes are stubs now."""
+        stub = (
+            "I will fetch the README from the repository to provide a detailed summary.\n\n"
+            "**Reasoning**\nSince the previous search only provided a high-level description, "
+            "I need to access the actual content of the README file to understand the project's "
+            "purpose, features, and technical implementation in more depth than the tagline "
+            "allows. I will use the page_fetch tool on the repository's main page to retrieve "
+            "this information for you right away."
+        )
+        assert len(stub.split()) > 60
+        result, conv, _ = self._run(mm, [stub, stub])
+
+        assert result["answer"] == _EMPTY_RESPONSE_FALLBACK
+        assert result["metadata"]["non_answer_reason"] == "intent_stub"
+        assert result["metadata"]["non_answer_recovered"] is False
+
     def test_junk_twice_falls_back(self, mm):
         result, conv, _ = self._run(mm, ['那些"', "i.ζiusfrac.\n\nto.τ"])
 
@@ -1678,9 +1697,11 @@ class TestWorkflowStepsMetadata:
         assert "workflow_id" not in result["metadata"]
         assert "workflow_steps" not in result["metadata"]
 
-    def test_plain_web_search_without_workflow_id_omits_workflow_keys(self, mm):
+    def test_plain_web_search_without_workflow_id_omits_workflow_id(self, mm):
         """A non-research web_search tool call has workflow_id=None on its
-        ToolResult — must not be mistaken for a research-loop workflow."""
+        ToolResult — must not be mistaken for a research-loop workflow. Its
+        steps are still recorded (Phase E of PLAN_tool_fetch_targeting.md:
+        every tool turn records what it sent)."""
         rt   = make_runtime(infer_return="no")
         conv = make_conv_agent("Zebras are striped.")
         ctrl = ControllerAgent(runtime=rt, agents=[conv], memory_manager=mm)
@@ -1708,7 +1729,10 @@ class TestWorkflowStepsMetadata:
             result = ctrl.handle_task({"instruction": "tell me about zebras"})
 
         assert "workflow_id" not in result["metadata"]
-        assert "workflow_steps" not in result["metadata"]
+        assert result["metadata"]["workflow_steps"] == [{
+            "tool_name": "web_search", "parameters": "query='zebras'",
+            "success": True, "result": "Zebras are striped equines.",
+        }]
 
 
 # ---------------------------------------------------------------------------

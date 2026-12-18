@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Callable
 # mcp_tool_dispatcher.py; reused here (not duplicated) so Priority 3's
 # content-present-vs-generation-required split can never drift from what
 # actually runs at dispatch time.
+from .news_targets import find_outlet
 from .mcp_tool_dispatcher import (
     _FILE_OP_PATH_PATTERNS,
     _derive_file_op_action,
@@ -372,6 +373,18 @@ _NEWS_KEYWORDS: frozenset[str] = frozenset({
     "top stories",
 })
 
+# P3-news secondary signals (Phase F of PLAN_tool_fetch_targeting.md).
+_OUTLET_NEWS_WORDING_RE = re.compile(
+    r"\b(?:report(?:s|ing|ed)?|running|runs|cover(?:s|ing|ed|age)?|say(?:s|ing)?|said|"
+    r"front ?page|homepage|stor(?:y|ies)|headlines?|articles?|wrote|writ(?:es|ing)|"
+    r"publish(?:es|ed|ing)?|leading with|lead story)\b",
+    re.IGNORECASE,
+)
+_TOP_STORIES_RE = re.compile(
+    r"\b(?:biggest|big|top|main|major|latest|breaking|today'?s)\s+(?:\w+\s+)?stories\b",
+    re.IGNORECASE,
+)
+
 # Priority 3-github — github_search trigger keywords (checked alongside
 # _NEWS_KEYWORDS, before P3, so a github match wins over the generic
 # web_search-only P3 branch — same rationale as _NEWS_KEYWORDS above).
@@ -404,6 +417,27 @@ _GITHUB_REPO_STATEMENT_RE = re.compile(
     r"(?:\s+(?:is|was|lives|sits|can be found|name is)(?=\s|$)|\s*[=:])",
     re.IGNORECASE,
 )
+
+# Priority 3-github read intent (PLAN_tool_fetch_targeting.md, Phase D,
+# 2026-12-18). On 2026-12-18 "summarize the owner/repo repo" and "fetch
+# the owner/repo README" each got only a github_search (a line of repo
+# metadata): github_read was never scheduled from chat, so the model
+# promised fetches it couldn't make. A P3-github turn that asks for a
+# README, a summary/overview, what a repo contains or does, or a named
+# file now schedules github_search then github_read; the dispatcher reads
+# the repo the search confirmed (or a typed/pinned one) and says plainly
+# when no single repo was identified.
+_GITHUB_READ_INTENT_RE = re.compile(
+    r"\b(?:read[\s-]?me|summ?ar(?:y|ies|ize|ise|ized|ised|izing|ising)|summery|overview|"
+    r"what(?:'s|\s+is)\s+in\b|what\s+(?:does|do)\b.{0,80}?\bdo\b|"
+    r"what(?:'s|\s+is)\s+(?:it|(?:this|that|the)(?:\s+(?:repo|repository|project))?)\s+(?:about|for)\b|"
+    r"contents?\s+of|(?:show|open|read|get|fetch)\s+(?:me\s+)?(?:the\s+)?(?:file|source)\b)",
+    re.IGNORECASE,
+)
+# "read me the release notes" is release-shaped and handled by
+# P3-github-release first; this keeps a stray "read me the …" out of the
+# README gate if that gate ever stands down.
+_GITHUB_READ_ME_THE_RE = re.compile(r"\bread\s+me\s+(?:the|a|an|its|their|this|that)\b", re.IGNORECASE)
 
 # Priority 3-github-release — github_release trigger keywords, checked
 # before P3-github (a release-shaped instruction should get github_release,
@@ -2976,10 +3010,19 @@ class Planner:
         ):
             return None
 
-        # 2. News keyword match.
+        # 2. News keyword match — or (Phase F of PLAN_tool_fetch_targeting.md)
+        #    a named outlet with news wording ("What is CNBC reporting about
+        #    Nvidia?", "the front page of the New York Times"), or "the
+        #    biggest/top … stories". All three went untooled on 2026-12-18's
+        #    replay and were answered from the model's memory.
         news_kw = self._any_whole_word(_NEWS_KEYWORDS, lowered)
         if not news_kw:
-            return None
+            if find_outlet(instruction) is not None and _OUTLET_NEWS_WORDING_RE.search(instruction):
+                news_kw = "outlet"
+            elif _TOP_STORIES_RE.search(instruction):
+                news_kw = "top stories"
+            else:
+                return None
 
         logger.debug("Planner: Priority 3-news — news_search signal detected (%r).", news_kw)
 
@@ -3076,12 +3119,13 @@ class Planner:
             about the user's repo ("My repository is owner/repo"), not a
             request or question (_GITHUB_REPO_STATEMENT_RE, Phase D).
 
-        On match, returns a RoutingPlan routing to github_search only —
-        github_read is never scheduled here; it's reached only when a
-        caller supplies context["github_repo"] directly (same
-        caller-supplied-pin convention as news_search's
-        context["news_article_url"] — see MCPToolDispatcher._run_github_read),
-        not via a keyword gate.
+        On match, returns a RoutingPlan routing to github_search — plus
+        github_read after it when the turn asks to read the repo (README,
+        summary/overview, what it contains or does, a named file;
+        _github_read_intent, Phase D of PLAN_tool_fetch_targeting.md). The
+        planner can't know which repo; the dispatcher reads the one the
+        search confirmed, a typed owner/repo, or a caller-pinned
+        context["github_repo"] (MCPToolDispatcher._run_github_read).
         """
         # 1. Inline file_op/url_fetch guard — duplicates _priority3_tool()'s
         #    file_op/url_fetch detection, same deliberate duplication
@@ -3112,17 +3156,30 @@ class Planner:
             )
             return None
 
-        logger.debug("Planner: Priority 3-github — github_search signal detected (%r).", github_kw)
+        tools = ["github_search"]
+        if self._github_read_intent(instruction):
+            tools.append("github_read")
+        logger.debug(
+            "Planner: Priority 3-github — github_search signal detected (%r)%s.",
+            github_kw, " with read intent → github_read" if len(tools) > 1 else "",
+        )
 
         return RoutingPlan(
             agent              = "conversational_agent",
             fetch_episodic     = False,
             fetch_rag          = False,
-            tools_to_call      = ["github_search"],
+            tools_to_call      = tools,
             compound           = True,
             priority           = 3,
             tool_signal_source = "keyword",
         )
+
+    @staticmethod
+    def _github_read_intent(instruction: str) -> bool:
+        """Whether a P3-github turn asks to read a repo, not just find it
+        (see _GITHUB_READ_INTENT_RE). "read me the …" alone isn't a README."""
+        text = _GITHUB_READ_ME_THE_RE.sub(lambda m: "read " + m.group(0).split()[-1], instruction)
+        return _GITHUB_READ_INTENT_RE.search(text) is not None
 
     @staticmethod
     def _list_files_enabled() -> bool:

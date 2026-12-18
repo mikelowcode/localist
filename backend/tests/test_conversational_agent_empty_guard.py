@@ -246,3 +246,53 @@ class TestClassifyNonAnswer:
         assert classify_non_answer(
             answer, had_tool_results=had_tools, instruction=instruction,
         ) is None
+
+
+# ── Long intent stubs (PLAN_tool_fetch_targeting.md, Phase E, 2026-12-18) ──
+
+_STUB_2026_12_18_A = (
+    'I will fetch the README from the `Hitendra1632/skillworld` repository to provide a detailed summary.'
+    '\n\n**Reasoning**\nSince the previous search only provided a high-level description ("World\'s best '
+    'skills"), I need to access the actual content of the `README.md` file to understand the project\'s '
+    'purpose, features, and technical implementation. I will use the `page_fetch` tool on the repository\'s '
+    'main page to retrieve this information.'
+)
+_STUB_2026_12_18_B = (
+    'I will fetch the `README.md` from the `Hitendra1632/skillworld` repository to provide a summary.'
+    '\n\n**Reasoning**\nThe previous search result only provided a brief tagline ("World\'s best skills"). '
+    'To provide a meaningful summary, I need to access the actual content of the repository\'s main page, '
+    'where the README is hosted. I will use the `page_fetch` tool on the repository URL found in the '
+    'previous search.'
+)
+
+
+class TestLongIntentStub:
+
+    @pytest.mark.parametrize("answer", [_STUB_2026_12_18_A, _STUB_2026_12_18_B])
+    def test_2026_12_18_replies_are_stubs(self, answer):
+        assert len(answer.split()) > 60
+        assert classify_non_answer(answer, had_tool_results=True) == "intent_stub"
+
+    def test_real_answer_opening_with_let_me_is_fine(self):
+        answer = (
+            "Let me summarize what the search found. Skillworld is a GitHub project that scores "
+            + "public agent skills every day and keeps one winner per job. " * 6
+            + "It currently lists 290 skills out of 2,727 scored."
+        )
+        assert len(answer.split()) > 60
+        assert classify_non_answer(answer, had_tool_results=True) is None
+
+    def test_offer_at_the_end_is_fine(self):
+        answer = (
+            "The Hitendra1632/skillworld repository is described as \"World's best skills,\" updated daily, "
+            "with 2 stars. The search gave only that description, not the README. "
+            "Ask me to read the README of Hitendra1632/skillworld for more."
+        )
+        assert classify_non_answer(answer, had_tool_results=True) is None
+
+    def test_very_long_reply_is_never_a_stub(self):
+        answer = "I will search the docs. I will check the code. " + "Real content here. " * 120
+        assert classify_non_answer(answer, had_tool_results=True) is None
+
+    def test_only_on_tool_turns(self):
+        assert classify_non_answer(_STUB_2026_12_18_A, had_tool_results=False) is None

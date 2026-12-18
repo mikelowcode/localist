@@ -961,7 +961,7 @@ had_tool_results, instruction)` returns the first matching reason, or
 | `empty` | Blank after strip (the original rule). | Every turn |
 | `script_mismatch` | More than 20% of the reply's letters are non-Latin while the instruction is Latin-script. Also: a short reply (fewer than 3 words) that contains any non-Latin letter. A user writing in another script is never flagged. | Every turn |
 | `degenerate` | Token soup, measured outside ``` code fences on 12+ non-space characters: under 80% of the content characters belong to words or numbers (markdown syntax and sentence punctuation are not counted), or more than 35% of the text is whitespace. | Every turn |
-| `intent_stub` | Under 60 words, opening with "let me / I'll / I will / I'm going to / searching / looking up / one moment" followed by search/look/check/find/fetch/pull. | Tool-result turns only |
+| `intent_stub` | Opening with "let me / I'll / I will / I'm going to / searching / looking up / one moment" followed by search/look/check/find/fetch/pull, and either under 60 words, or under 200 words with at least two promised actions in all ("I will use…", "I need to access…"; added 2026-12-18, see below). | Tool-result turns only |
 | `too_short` | Fewer than 3 words. A word is 2+ Latin letters or a number; non-Latin replies are measured in letters and digits instead (fewer than 4). | Tool-result turns only |
 
 Validated read-only against all 94 stored assistant turns (55 with
@@ -1023,6 +1023,30 @@ context):
 
 Not seen live: the `answer_reset` event clearing text in the desktop UI
 (type-checked only).
+
+**Long intent stubs (2026-12-18, `PLAN_tool_fetch_targeting.md` Phase E).** Two replies made only of
+promises ("I will fetch the README … **Reasoning** … I need to access the actual content … I will use the
+`page_fetch` tool …") ran 62–63 words, so the 60-word limit let them through. The retry's equally long
+stub was then logged `non_answer_recovered: true`, because the retry is judged by the same classifier. A
+reply under 200 words that opens like a stub and makes at least two promised actions
+(`_FUTURE_ACTION_PATTERN`, `_INTENT_STUB_MIN_PROMISES = 2`) is now a stub too. A real answer that opens
+"Let me summarize what the search found" makes one promise and passes. Two such stubs in a row end in the
+fallback reply with `non_answer_recovered: false`. Tests: `TestLongIntentStub` (the two verbatim replies)
+and `test_long_stub_twice_is_not_recovered`.
+
+**Tool steps on every tool turn (2026-12-18).** `workflow_steps` (tool, parameters, success, first 500
+chars of the result) used to be saved only for research-loop workflows (those with a `workflow_id`). The
+2026-12-18 Hacker News and GitHub turns therefore stored no record of the query they sent. Every tool turn
+now records its steps: a workflow's own when there is one, otherwise all of the turn's results.
+`workflow_id` and the "Workflow" badge are unchanged. The Episode Browser's step view now also appears
+for single-tool turns.
+
+**P3-news secondary signals (2026-12-18, `PLAN_tool_fetch_targeting.md` Phase F).** With no
+`_NEWS_KEYWORDS` match, `_priority3_news` also routes to `news_search` on either of two signals:
+- a named outlet (`news_targets.find_outlet`) together with news wording (`_OUTLET_NEWS_WORDING_RE`);
+- "the biggest/top/main/latest … stories" (`_TOP_STORIES_RE`).
+"What is CNBC reporting about Nvidia?" and "the front page of the New York Times" had gone untooled. See
+§14.30 for how the dispatcher then targets the outlet or the top headlines.
 
 ### 4.7 Gemma 4B Behavioral Constraints
 

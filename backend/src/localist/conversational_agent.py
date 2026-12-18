@@ -161,6 +161,23 @@ _INTENT_STUB_PATTERN = re.compile(
     r".{0,200}?\b(?:search|look|check|find|fetch|pull)",
     re.IGNORECASE | re.DOTALL,
 )
+# Phase E of PLAN_tool_fetch_targeting.md (2026-12-18): two replies that
+# were nothing but "I will fetch the README … I need to access … I will use
+# the page_fetch tool …" ran 62–63 words, just over _INTENT_STUB_MAX_WORDS,
+# so they passed — and the retry's equally long stub counted as
+# "recovered". A longer reply is a stub too when it opens with an
+# announcement and makes at least _INTENT_STUB_MIN_PROMISES such promises
+# in all; a real answer that opens "Let me summarize what the search found"
+# makes one.
+_INTENT_STUB_LONG_MAX_WORDS = 200
+_INTENT_STUB_MIN_PROMISES = 2
+_FUTURE_ACTION_PATTERN = re.compile(
+    r"\b(?:i will|i'll|i'm going to|i am going to|let me|i need to|i would need to|"
+    r"i'd need to|i must|i have to)\s+(?:[\w`'.-]+\s+){0,3}?"
+    r"(?:fetch|search|look|check|find|pull|use|access|retrieve|read|open|browse|"
+    r"query|visit|call|run|consult|grab)\b",
+    re.IGNORECASE,
+)
 # A "word" for too_short: 2+ Latin letters, or a number ("87,000" is one) —
 # so a terse factual answer like "Bitcoin is $87,000." still counts as 3.
 _LATIN_WORD_PATTERN = re.compile(r"[A-Za-z]{2,}|\d[\d,.]*")
@@ -233,9 +250,13 @@ def classify_non_answer(
         return "degenerate"
     if not had_tool_results:
         return None
-    if (
-        len(stripped.split()) < _INTENT_STUB_MAX_WORDS
-        and _INTENT_STUB_PATTERN.search(stripped)
+    words = len(stripped.split())
+    if _INTENT_STUB_PATTERN.search(stripped) and (
+        words < _INTENT_STUB_MAX_WORDS
+        or (
+            words < _INTENT_STUB_LONG_MAX_WORDS
+            and len(_FUTURE_ACTION_PATTERN.findall(stripped)) >= _INTENT_STUB_MIN_PROMISES
+        )
     ):
         return "intent_stub"
     if _non_latin_letter_ratio(stripped) > _NON_LATIN_LETTER_RATIO:

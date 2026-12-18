@@ -21,11 +21,12 @@ github_search/github_read/github_release: public-repo GitHub REST reads
 counterpart to news_search, minus a fallback tier (GitHub's Search API
 has no NewsAPI-style miss/error split worth a second provider).
 github_search and github_release are routed by Planner keyword gates
-(P3-github, P3-github-release); github_read is reached only when a
-caller supplies context["github_repo"] directly (same
-caller-supplied-pin convention as news_search's context["news_article_url"]),
-since Planner's keyword gates can only detect that a GitHub-shaped
-request was made, not which repo — github_release works around this for
+(P3-github, P3-github-release); github_read follows github_search when a
+P3-github turn asks to read a repo (README, summary, a named file —
+PLAN_tool_fetch_targeting.md, Phase D) and reads the repo that search
+confirmed, a typed owner/repo, or a caller-pinned context["github_repo"]
+(the Feed panel's pin), since Planner's keyword gates can only detect that
+a GitHub-shaped request was made, not which repo — github_release works around this for
 its own case by chaining a github_search call to resolve a bare project
 name to owner/repo (see _run_github_release). An owner/repo typed in the
 instruction skips that search, and makes github_search an exact
@@ -176,6 +177,15 @@ from mcp.client.sse import sse_client
 from .chart_tool_schema import KNOWN_TOOL_NAMES, SYSTEM_PROMPT_FEWSHOT, validate_chart_arguments
 from .json_envelope_repair import repair_envelope
 from . import wikipedia_match
+from .news_targets import NewsShape, news_request_shape
+from .result_refs import find_repo_ref, find_story_ref, hn_story_id, refers_back
+from .query_text import (
+    mentions_subject,
+    narrower_query,
+    quoted_title,
+    result_blocks,
+    strip_request_framing,
+)
 from .mcp_server.news_search import _normalize_article_url
 from .prompt_builder import ToolResult
 
@@ -376,6 +386,39 @@ _GITHUB_QUERY_FILLER_PREFIXES: tuple[str, ...] = (
 )
 
 
+# Read wording around the repo name (Phase D of PLAN_tool_fetch_targeting.md):
+# "summarize the ollama repo" searched for "summarize the ollama", which no
+# repo name matches exactly, so the follow-on github_read had nothing
+# confirmed to read. Only _derive_github_query uses these; github_release's
+# derivation keeps its own shape.
+_GITHUB_READ_FRAMING_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"^(?:(?:yes|ok|okay|please|now|so)[,.!]?\s+)*(?:i\s+(?:want|need|would like|'d like)\s+"
+        r"|can you\s+|could you\s+|give me\s+|get me\s+|show me\s+)?"
+        r"(?:(?:a|an|the)\s+)?(?:quick\s+|short\s+|brief\s+)?"
+        r"(?:summ?ar(?:y|ize|ise)|summery|overview|rundown)\s+(?:on|of|for|about)?\s*",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^(?:summ?ari[sz]e|summery|explain|describe)\s+", re.IGNORECASE),
+    re.compile(
+        r"^(?:(?:yes|ok|okay|please|now|so)[,.!]?\s+)*(?:can you\s+|could you\s+)?"
+        r"(?:fetch|read|get|show me|open|pull up|search for)\s+(?:me\s+)?(?:the\s+)?"
+        r"read[\s-]?me(?:\.\w+)?\s+(?:of|for|from|in)\s+",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^(?:(?:yes|ok|okay|please|now|so)[,.!]?\s+)*(?:can you\s+|could you\s+)?"
+        r"(?:fetch|read|get|show me|pull up)\s+(?:me\s+)?",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^what(?:'s|\s+is)\s+in\s+", re.IGNORECASE),
+    re.compile(r"^what\s+(?:does|do)\s+", re.IGNORECASE),
+    re.compile(r"\s+(?:do|about|for)\s*\??\s*$", re.IGNORECASE),
+    re.compile(r"\s+read[\s-]?me(?:\.\w+)?\b.*$", re.IGNORECASE),
+    re.compile(r"\s+and\s+(?:summ?ari[sz]e|explain|describe)\b.*$", re.IGNORECASE),
+)
+
+
 def _strip_github_framing(instruction: str) -> str:
     """The instruction with any follow-on clause cut and the "GitHub"
     wording removed (see _GITHUB_FRAMING_RES). Filler words and articles
@@ -506,6 +549,7 @@ def _github_name_matches(query: str, repo: str) -> bool:
 _NOTE_REMEMBERED = "the repo named earlier in this conversation"
 _NOTE_OWNED      = "the user's own repo (the only one of theirs they watch or pin on GitHub)"
 _NOTE_KNOWN      = "a repo the user watches or pins on GitHub"
+_NOTE_EARLIER    = "the repo an earlier result in this conversation linked to"
 
 
 def _repo_note(full_name: str, why: str) -> str:
@@ -565,6 +609,55 @@ def _github_search_miss_text(query: str, kind: str) -> str:
     )
 
 
+# github_read from chat (PLAN_tool_fetch_targeting.md, Phase D). A file the
+# user names: a token with a "/" (other than the repo itself) or a known
+# source/doc extension. "js"/"io"-style project names ("Node.js",
+# "socket.io") are only taken with a folder ("src/index.js").
+_GITHUB_READ_FILE_EXTENSIONS: frozenset[str] = frozenset({
+    "md", "rst", "txt", "py", "ts", "tsx", "jsx", "json", "toml", "yaml", "yml",
+    "cfg", "ini", "rs", "go", "java", "kt", "swift", "c", "h", "cpp", "hpp", "rb",
+    "php", "sh", "html", "css", "svelte", "vue", "lock", "xml", "gradle", "mod",
+    "sum", "env", "sql", "ipynb", "cs", "m", "mm", "zig", "lua", "ex", "exs",
+})
+_GITHUB_READ_PATH_TOKEN_RE = re.compile(r"^\.?[\w.-]+(?:/[\w.-]+)*/?$")
+_GITHUB_README_TOKEN_RE = re.compile(r"^read[-_]?me(?:\.\w+)?$", re.IGNORECASE)
+_GITHUB_READ_UNRESOLVED_PREFIX = "ERROR: github_read — nothing was read"
+
+
+def _derive_github_read_path(instruction: str, repo_token: str | None) -> str | None:
+    """
+    The file or folder a chat request names inside a repo, or None for
+    the README. A README token ("README", "README.md", "readme") is the
+    README itself, so None. URLs, the repo's own owner/repo token and
+    version numbers are skipped.
+
+      "show me the file setup.py in o/r"   -> "setup.py"
+      "what's in src/localist/ of o/r"     -> "src/localist/"
+      "summarize the o/r README.md"        -> None
+      "what does Node.js do"               -> None
+    """
+    for raw in instruction.split():
+        token = raw.strip(_GITHUB_TOKEN_STRIP).rstrip(".")
+        if not token or "://" in token or token.lower().startswith(("www.", "github.com")):
+            continue
+        if repo_token and token.strip(_GITHUB_TOKEN_STRIP + ".") == repo_token.strip(_GITHUB_TOKEN_STRIP + "."):
+            continue
+        if _GITHUB_README_TOKEN_RE.match(token) or not _GITHUB_READ_PATH_TOKEN_RE.match(token):
+            continue
+        if not re.search(r"[A-Za-z]", token):
+            continue
+        if "/" in token:
+            # A two-segment token is the repo itself unless it ends in a
+            # file extension ("docs/setup.md").
+            if _extract_github_owner_repo(token) is not None:
+                continue
+            return token.lstrip("/")
+        stem, dot, ext = token.rpartition(".")
+        if dot and stem and ext.lower() in _GITHUB_READ_FILE_EXTENSIONS:
+            return token
+    return None
+
+
 def _derive_github_query(instruction: str) -> str:
     """
     A GitHub search query from a chat instruction: _strip_github_framing,
@@ -579,6 +672,16 @@ def _derive_github_query(instruction: str) -> str:
       "search github for github actions examples"      -> "github actions examples"
     """
     text = _strip_github_framing(instruction)
+    for pattern in _GITHUB_READ_FRAMING_RES:
+        text = pattern.sub(" ", text)
+    # Shared request cleanup (Phase A of PLAN_tool_fetch_targeting.md):
+    # "I want you to find the skillworld repo" searched "I want you to find
+    # the skillworld". Read framing runs again after it, since a preamble
+    # can hide a "summarize" ("please summarize the ollama repo").
+    text = strip_request_framing(text)
+    for pattern in _GITHUB_READ_FRAMING_RES:
+        text = pattern.sub(" ", text)
+    text = re.sub(r"\s+", " ", text).strip()
     for filler in _GITHUB_QUERY_FILLER_PREFIXES:
         if text.lower().startswith(filler):
             text = text[len(filler):]
@@ -763,6 +866,54 @@ _WIKIPEDIA_LEADING_FILLER_RE = re.compile(
     re.IGNORECASE,
 )
 
+# news_search query derivation (PLAN_tool_fetch_targeting.md, Phase A,
+# 2026-12-18). news_search used _derive_initial_query, which only strips a
+# few "what is the" prefixes, so NewsAPI (every word must match) got "What
+# top stories is TechCrunch running right now?" and "I want you to get live
+# top headlines in the US right now." word for word: the first matched
+# nothing, the second matched unrelated stories. These remove the news
+# framing; strip_request_framing removes the request around it.
+_NEWS_NOUN = r"(?:news|headlines?|stories|story|articles?|reports?|coverage|updates?)"
+_NEWS_FRAMING_RES: tuple[re.Pattern[str], ...] = (
+    # "what (top) stories is TechCrunch running" -> "TechCrunch"
+    re.compile(
+        rf"^\s*what(?:'s|\s+is|\s+are)?\s+(?:the\s+)?(?:top|latest|main|big(?:gest)?|breaking\s+)?\s*"
+        rf"{_NEWS_NOUN}\s+(?:is|are|does|do|has|have)\s+(.+?)\s+"
+        r"(?:running|reporting|covering|saying|publishing|posting|got|have|has|leading with|featuring)\b.*$",
+        re.IGNORECASE,
+    ),
+    # "what's happening with/in X", "what's going on with X"
+    re.compile(r"^\s*what(?:'s|\s+is)\s+(?:happening|going on|new)\s+(?:with|in|at|on)\s+", re.IGNORECASE),
+    # "(the) (latest|top|breaking|live) (news|headlines…) (about|on|from|for|regarding)"
+    re.compile(
+        rf"\b(?:the\s+)?(?:(?:latest|top|breaking|recent|current|today's|todays|live|major|big)\s+)*"
+        rf"{_NEWS_NOUN}(?:\s+(?:about|on|from|for|regarding|concerning|involving|of))?\b",
+        re.IGNORECASE,
+    ),
+    # "the latest on/about X", "any updates on X"
+    re.compile(r"\b(?:the\s+)?latest\s+(?:on|about|from|regarding)\b", re.IGNORECASE),
+)
+# "What is CNBC reporting about Nvidia?" -> "CNBC Nvidia" (Phase F narrows
+# to the outlet's own domain).
+_NEWS_OUTLET_REPORTING_RE = re.compile(
+    r"^\s*what(?:'s|\s+is|\s+are|\s+does|\s+do)?\s+(?:the\s+)?(\S+(?:\s+\S+)?)\s+"
+    r"(?:reporting|saying|running|covering|publishing|posting|report|say|cover)"
+    r"(?:\s+(?:about|on|regarding|concerning))?\s+(.+?)[\s?.!]*$",
+    re.IGNORECASE,
+)
+# Politeness and "I want you to" only, before the news patterns (which
+# need their own leading "what's …" intact).
+_PREAMBLE_ONLY_RE = re.compile(
+    r"^(?:(?:yes|ok|okay|so|now|please|(?:can|could|would) you(?: please)?|"
+    r"i\s+(?:want|need|would like|'d like)(?:\s+you)?(?:\s+to)?)[,.!]?\s+)+",
+    re.IGNORECASE,
+)
+# What the noun patterns leave in front: "in the US", "any AI …".
+_NEWS_LEADING_LEFTOVER_RE = re.compile(
+    r"^(?:(?:in|from|on|about|for|at|of|regarding|concerning|any|some|with)\s+)+(?:the\s+)?",
+    re.IGNORECASE,
+)
+
 # hacker_news_search query derivation (§14.13) — Algolia's HN search only
 # returns stories containing every query word, so a whole sentence ("Tell
 # me more about this Hacker News story: ...", "what is hacker news saying
@@ -799,7 +950,36 @@ _HACKER_NEWS_LEADING_FILLER_RE = re.compile(
     r"^(?:(?:please|can you|could you|show me|give me|get me|find|look up|"
     r"tell me more about|tell me about|tell me|what's|what is|what are|"
     r"is there|are there|any|anything|the latest|latest|new|top|"
+    r"(?:posts?|stories|story|threads?|articles?|discussions?|links?|submissions?)"
+    r"(?=\s+(?:about|on|regarding|of)\b)|"
     r"about|on|regarding|today|right now|now|currently|this week)(?:\s+|$))+",
+    re.IGNORECASE,
+)
+
+def _earlier_note(ref: dict[str, str]) -> str:
+    """First line of a result found through an earlier result (Phase C),
+    so the reply can say which item it took and the user can correct it."""
+    return f"(This is the item listed earlier in this conversation: {ref['title']!r}.)\n"
+
+
+def _hn_miss_text(query: str, *, off_topic: bool = False) -> str:
+    """[TOOL FAILED] text for a Hacker News search with nothing on topic."""
+    what = f" for {query!r}" if query else ""
+    why = " (the search returned only stories about something else)" if off_topic else ""
+    return (
+        f"ERROR: no Hacker News story matched this search{what}{why}. Say that "
+        "nothing was found on Hacker News; do not describe the story, "
+        "its points or its comments, and do not say you will search."
+    )
+
+
+# An outlet's front page counts only with at least this many extracted
+# words (Phase F; see _run_news_search).
+_OUTLET_PAGE_MIN_WORDS: int = 80
+
+# "the Skillworld post on HN" -> "Skillworld" once "on HN" is gone.
+_HACKER_NEWS_TRAILING_NOUN_RE = re.compile(
+    r"\s+(?:posts?|stories|story|threads?|articles?|discussions?|submissions?|links?)\s*$",
     re.IGNORECASE,
 )
 
@@ -2342,9 +2522,48 @@ class MCPToolDispatcher:
         outlet's copy. Search-result enrichment runs only if that fetch
         fails.
         """
-        query = self._derive_initial_query(instruction, context)
+        # Phase C: "that Chipotle story" names an article an earlier result
+        # listed. Pin it like a Live Feed click (§14.19): its title is the
+        # query and its own page is fetched.
+        earlier = (
+            None if context.get("news_article_url")
+            else self._earlier_story_ref(instruction, context)
+        )
+        if earlier is not None:
+            context = {
+                **context,
+                "web_search_queries": [earlier["title"]],
+                "news_article_url": earlier["url"],
+            }
+            logger.info(
+                "MCPToolDispatcher: news_search pinned to an earlier result — %r.", earlier["url"],
+            )
+        query = self._derive_news_query(instruction, context)
         article_url = context.get("news_article_url") or None
-        news_result = await self._execute_news_search_query(session, connect_error, query, article_url)
+        # Phase F of PLAN_tool_fetch_targeting.md: a typed request for top
+        # headlines goes to NewsAPI's top-headlines endpoint, and one that
+        # names an outlet searches only that outlet's site (news_targets).
+        # A Live Feed click (pinned URL or headline) stays a plain search.
+        shape = (
+            NewsShape(query=query) if article_url or context.get("web_search_queries")
+            else news_request_shape(instruction, query)
+        )
+        query = shape.query or (shape.outlet.name if shape.outlet else "top headlines")
+        news_result = await self._execute_news_search_query(
+            session, connect_error, shape.query, article_url, shape=shape,
+        )
+        # Relevance check (Phase B of PLAN_tool_fetch_targeting.md): NewsAPI
+        # also matches article bodies we don't see, so only an all-off-topic
+        # result is treated as a miss, which sends the search to the Brave
+        # tier below. A Live Feed pin (article_url) is the user's own pick.
+        if news_result.success and not article_url and shape.query:
+            blocks = result_blocks(news_result.result)
+            if blocks and not any(mentions_subject(b, query) for b in blocks):
+                logger.info(
+                    "MCPToolDispatcher: news_search hits for query=%r are all off-topic — "
+                    "treating as a miss.", query,
+                )
+                news_result = replace(news_result, result="", success=False)
         tried_urls: set[str] = set()
         results: list[ToolResult] = [news_result]
 
@@ -2371,6 +2590,7 @@ class MCPToolDispatcher:
                 results = [replace(r, workflow_id=workflow_id) for r in results]
             return results
 
+        query = shape.fallback_query or query
         logger.info(
             "MCPToolDispatcher: news_search miss/failure for query=%r — "
             "falling back to web_search (Brave).",
@@ -2382,6 +2602,32 @@ class MCPToolDispatcher:
         # so this stays visible to it even after the rename.
         brave_result = replace(brave_result, tool_name="news_search:brave_fallback")
         results.append(brave_result)
+
+        # An outlet NewsAPI and the web search both missed: its front page,
+        # as a last resort (Phase F). Only a page that extracts to real text
+        # counts — live 2026-12-18, readability got 25 words from
+        # techcrunch.com, 5 words of ticker labels from cnbc.com, and a 403
+        # from apnews.com, which is why this runs after the web search
+        # rather than before it.
+        if shape.outlet is not None and not brave_result.success:
+            page = await self._run_url_fetch(
+                session, connect_error, "", {"fetch_url": shape.outlet.front_page},
+                search_fallback=False,
+            )
+            tried_urls.add(shape.outlet.front_page)
+            words = re.search(r"^Words:\s*(\d+)", page.result or "", re.MULTILINE)
+            if page.success and words and int(words.group(1)) >= _OUTLET_PAGE_MIN_WORDS:
+                clipped = self._clip_enrichment(page)
+                results.append(replace(
+                    clipped,
+                    tool_name = "news_search:outlet_page",
+                    result    = (
+                        f"{shape.outlet.name}'s front page right now "
+                        f"({shape.outlet.front_page}):\n{clipped.result}"
+                    ),
+                ))
+                workflow_id = str(uuid.uuid4())
+                return [replace(r, workflow_id=workflow_id) for r in results]
 
         enrichment = pinned_fetch or await self._enrich_top_result(
             session, connect_error, brave_result, tried_urls
@@ -2401,8 +2647,20 @@ class MCPToolDispatcher:
         connect_error: Exception | None,
         query:         str,
         url:           str | None = None,
+        *,
+        shape:         NewsShape | None = None,
     ) -> ToolResult:
         params_str = f"query={query!r}" if not url else f"query={query!r}, url={url!r}"
+        extra_args: dict[str, Any] = {}
+        if shape is not None and shape.domains:
+            extra_args["domains"] = shape.domains
+        if shape is not None and shape.top_headlines:
+            extra_args["top_headlines"] = True
+            extra_args["country"] = shape.country or "us"
+            if shape.category:
+                extra_args["category"] = shape.category
+        for key, value in extra_args.items():
+            params_str += f", {key}={value!r}"
 
         if session is None:
             return ToolResult(
@@ -2415,6 +2673,7 @@ class MCPToolDispatcher:
         tool_args: dict[str, Any] = {"query": query}
         if url:
             tool_args["url"] = url
+        tool_args.update(extra_args)
 
         try:
             text, is_error = await self._call_mcp_tool(session, "news_search", tool_args)
@@ -2502,6 +2761,7 @@ class MCPToolDispatcher:
         # when nothing more specific applies; see _github_uses_remembered_repo.
         remembered = str(context.get("github_conversation_repo") or "")
         used_remembered = False
+        own_note = ""
         if (
             owner_repo is None
             and kind == "repositories"
@@ -2512,8 +2772,24 @@ class MCPToolDispatcher:
             r_owner, _, r_repo = remembered.partition("/")
             owner_repo = (r_owner, r_repo, remembered)
             used_remembered = True
+        # Phase C: a bare name matching the one repo an earlier result
+        # linked to ("Look up the skillworld repo" after the Show HN story
+        # linking Hitendra1632/skillworld). Pointing back ("the … repo")
+        # makes it the exact lookup; otherwise it just goes first.
+        earlier_repo = None
+        if (
+            owner_repo is None
+            and kind == "repositories"
+            and not context.get("web_search_queries")
+            and context.get("earlier_results")
+        ):
+            earlier_repo = find_repo_ref(context["earlier_results"], _derive_github_query(instruction))
+            if earlier_repo and refers_back(instruction):
+                e_owner, _, e_repo = earlier_repo.partition("/")
+                owner_repo = (e_owner, e_repo, earlier_repo)
+                own_note = _repo_note(earlier_repo, _NOTE_EARLIER)
+                earlier_repo = None
         known_repos = _github_known_repos(context)
-        own_note = ""
         if (
             owner_repo is None
             and kind == "repositories"
@@ -2545,6 +2821,8 @@ class MCPToolDispatcher:
                 else _derive_github_query(instruction)
             )
             result = await self._execute_github_search_query(session, connect_error, query, kind)
+            if kind == "repositories":
+                result = await self._github_relevance_check(session, connect_error, result, query)
             known_match = (
                 _github_known_repo_for_name(query, known_repos)
                 if kind == "repositories" and not context.get("web_search_queries")
@@ -2553,6 +2831,10 @@ class MCPToolDispatcher:
             if known_match is not None:
                 result = await self._put_known_repo_first(
                     session, connect_error, result, known_match,
+                )
+            elif earlier_repo is not None:
+                result = await self._put_known_repo_first(
+                    session, connect_error, result, earlier_repo, why=_NOTE_EARLIER,
                 )
             # A bare-name search confirms its top hit only when that repo's
             # name is exactly what was searched ("Ollama" -> ollama/ollama;
@@ -2586,12 +2868,52 @@ class MCPToolDispatcher:
             result = replace(result, result=own_note + result.result)
         return result
 
+    async def _github_relevance_check(
+        self,
+        session:       ClientSession | None,
+        connect_error: Exception | None,
+        result:        ToolResult,
+        query:         str,
+    ) -> ToolResult:
+        """
+        Phase B of PLAN_tool_fetch_targeting.md: a bare-name repo search
+        whose hits *all* fail to mention what was searched (name,
+        description or URL) is treated as a miss. GitHub also matches on
+        README text we can't see, so a mix is left alone; one search where
+        nothing is on topic is retried with the key terms alone
+        ("Skillworld launch tracker" -> "Skillworld"), then reported as a
+        miss naming the query.
+        """
+        blocks = result_blocks(result.result) if result.success else []
+        if not blocks or any(mentions_subject(b, query) for b in blocks):
+            return result
+        retry_query = narrower_query(query)
+        logger.info(
+            "MCPToolDispatcher: github_search hits for query=%r are all off-topic%s.",
+            query, f" — retrying with {retry_query!r}" if retry_query else "",
+        )
+        if retry_query:
+            retry = await self._execute_github_search_query(
+                session, connect_error, retry_query, "repositories",
+            )
+            retry_blocks = result_blocks(retry.result) if retry.success else []
+            if any(mentions_subject(b, retry_query) for b in retry_blocks):
+                return replace(retry, parameters=f"{retry.parameters} retry_of={query!r}")
+        return replace(
+            result,
+            result  = _github_search_miss_text(query, "repositories").replace(
+                "Tell the user", "(The closest hits were about something else.) Tell the user", 1,
+            ),
+            success = False,
+        )
+
     async def _put_known_repo_first(
         self,
         session:       ClientSession | None,
         connect_error: Exception | None,
         result:        ToolResult,
         known:         str,
+        why:           str = "",
     ) -> ToolResult:
         """
         A bare-name search whose name is exactly one of the user's watched
@@ -2617,7 +2939,7 @@ class MCPToolDispatcher:
         merged = "\n\n".join([exact.result, *others])
         return replace(
             result,
-            result  = _repo_note(known, _NOTE_KNOWN) + merged,
+            result  = _repo_note(known, why or _NOTE_KNOWN) + merged,
             success = True,
         )
 
@@ -2710,25 +3032,48 @@ class MCPToolDispatcher:
         context:       dict[str, Any],
     ) -> ToolResult:
         """
-        Read a public repo's README/file/directory listing. Unlike
-        github_search (reached via Planner's keyword gate, P3-github),
-        github_read is only ever reached when a caller supplies
-        context["github_repo"] as an "owner/repo" string directly — same
-        caller-supplied-pin convention as news_search's
-        context["news_article_url"] (see _run_news_search) — Planner's
-        keyword gate can detect that a GitHub-shaped request was made, not
-        which repo. context["github_path"] is optional (omitted reads the
-        repo's README).
+        Read a public repo's README/file/directory listing. Scheduled by
+        Planner after github_search on a P3-github turn with read intent
+        (Phase D of PLAN_tool_fetch_targeting.md), or by a caller that pins
+        context["github_repo"] ("owner/repo"). The repo is the pin, else
+        the one github_search confirmed in this dispatch, else a typed
+        owner/repo; with none, nothing is read and the model is told to ask
+        which repo. The path is context["github_path"], else a file or
+        folder named in the message (_derive_github_read_path), else the
+        README.
         """
-        repo_spec = context.get("github_repo") or ""
-        path      = context.get("github_path") or None
+        # Which repo (Phase D of PLAN_tool_fetch_targeting.md): a caller pin
+        # wins; then the repo github_search confirmed earlier in this same
+        # dispatch (an exact repo: hit, or a bare-name search whose top hit
+        # has exactly that name); then an owner/repo typed in the message.
+        # A search that found several unrelated repos confirms none, so
+        # nothing is read rather than guessing.
+        typed = _extract_github_owner_repo(instruction)
+        pinned = str(context.get("github_repo") or "")
+        if "/" in pinned:
+            repo_spec = pinned
+        elif "/" in str(context.get("github_confirmed_repo") or ""):
+            repo_spec = str(context["github_confirmed_repo"])
+        elif typed is not None:
+            repo_spec = f"{typed[0]}/{typed[1]}"
+        else:
+            repo_spec = ""
+        path = context.get("github_path") or (
+            None if "/" in pinned else _derive_github_read_path(instruction, typed[2] if typed else None)
+        )
         params_str = f"repo={repo_spec!r} path={path!r}"
 
         if "/" not in repo_spec:
             return ToolResult(
                 tool_name  = "github_read",
                 parameters = params_str,
-                result     = 'ERROR: github_repo not provided in context (expected "owner/repo")',
+                result     = (
+                    f"{_GITHUB_READ_UNRESOLVED_PREFIX}: the request doesn't pin down one "
+                    f"GitHub repository (no owner/repo was given and the search didn't find "
+                    f"a repo with exactly that name). Show the user the repositories the "
+                    f"search found, if any, and ask which owner/repo to read. Don't describe "
+                    f"a README or file you haven't been given."
+                ),
                 success    = False,
             )
 
@@ -2778,10 +3123,23 @@ class MCPToolDispatcher:
                 success    = False,
             )
 
+        # A label so the model knows what it's reading, and that the text
+        # may be cut short. The repo now counts as confirmed for this
+        # conversation (logged by controller_agent, PLAN_remember_stated_repo).
+        content = data.get("content", "")
+        if data.get("kind") == "directory":
+            label = f"Folder listing of {path or '/'} in {owner}/{repo}"
+        elif path:
+            label = f"Contents of {path} in {owner}/{repo}"
+        else:
+            label = f"README of {owner}/{repo}"
+        if data.get("truncated"):
+            label += " (cut short — only the beginning is shown)"
+        context["github_confirmed_repo"] = f"{owner}/{repo}"
         return ToolResult(
             tool_name  = "github_read",
             parameters = params_str,
-            result     = data.get("content", ""),
+            result     = f"{label} [https://github.com/{owner}/{repo}]:\n{content}",
             success    = True,
         )
 
@@ -3086,6 +3444,34 @@ class MCPToolDispatcher:
         so the [TOOL FAILED] slot tells the model nothing was found rather
         than handing it an empty failure it narrated as "I will search…".
         """
+        # Phase C of PLAN_tool_fetch_targeting.md: "the Skillworld Hacker
+        # News article" names a story an earlier result already listed.
+        # Search its exact title, pinned to its link; if that finds nothing
+        # the normal search below runs.
+        earlier = self._earlier_story_ref(instruction, context, hacker_news=True)
+        if earlier is not None:
+            pinned_ctx = {
+                **{k: v for k, v in context.items() if k != "earlier_results"},
+                "web_search_queries": [earlier["title"]],
+                "hn_story_url": earlier["url"],
+            }
+            story_id = hn_story_id(earlier["url"])
+            if story_id:
+                pinned_ctx["hn_story_id"] = story_id
+            from_earlier = await self._run_hacker_news_search(
+                session, connect_error, instruction, pinned_ctx,
+            )
+            if from_earlier.success:
+                return replace(
+                    from_earlier,
+                    parameters = f"{from_earlier.parameters}, from_earlier_result=True",
+                    result     = _earlier_note(earlier) + from_earlier.result,
+                )
+            logger.info(
+                "MCPToolDispatcher: earlier-result HN lookup for %r found nothing — normal search.",
+                earlier["title"],
+            )
+
         query = self._derive_hacker_news_query(instruction, context)
         story_url = context.get("hn_story_url") or None
         # context["hn_story_id"] (2026-12-03): the Live Feed story's Hacker
@@ -3152,18 +3538,56 @@ class MCPToolDispatcher:
             return ToolResult(
                 tool_name  = "hacker_news_search",
                 parameters = params_str,
-                result     = (
-                    "ERROR: no Hacker News story matched this search. Say that "
-                    "nothing was found on Hacker News; do not describe the story, "
-                    "its points or its comments, and do not say you will search."
-                ),
+                result     = _hn_miss_text(query),
                 success    = False,
             )
+
+        result_text = data.get("result_text", "")
+        # Relevance check (Phase B of PLAN_tool_fetch_targeting.md): a
+        # story pinned by the Live Feed is the user's own pick, and an empty
+        # query is the front page; anything else keeps only stories that
+        # mention what was searched. All off-topic → one retry with the key
+        # terms alone, then an honest miss. On 2026-12-18 "Small world
+        # Health…" was the only hit for "me the Skillworld" and was handed
+        # to the model as the Skillworld article.
+        if query and not story_url and not story_id:
+            kept = [b for b in result_blocks(result_text) if mentions_subject(b, query)]
+            dropped = len(result_blocks(result_text)) - len(kept)
+            retry_query = narrower_query(query) if not kept else None
+            if retry_query:
+                try:
+                    retry_text, retry_error = await self._call_mcp_tool(
+                        session, "hacker_news_search", {"query": retry_query}
+                    )
+                    retry_data = {} if retry_error else json.loads(retry_text)
+                except Exception as exc:
+                    logger.debug("hacker_news_search: narrower retry failed (%s).", exc)
+                    retry_data = {}
+                kept = [
+                    b for b in result_blocks(retry_data.get("result_text", ""))
+                    if mentions_subject(b, retry_query)
+                ]
+                params_str += f", retry={retry_query!r}"
+            if dropped:
+                logger.info(
+                    "MCPToolDispatcher: hacker_news_search dropped %d off-topic result(s) "
+                    "for query=%r; kept=%d%s.",
+                    dropped, query, len(kept),
+                    f" (after retry {retry_query!r})" if retry_query else "",
+                )
+            if not kept:
+                return ToolResult(
+                    tool_name  = "hacker_news_search",
+                    parameters = params_str,
+                    result     = _hn_miss_text(query, off_topic=True),
+                    success    = False,
+                )
+            result_text = "\n\n".join(kept)
 
         return ToolResult(
             tool_name  = "hacker_news_search",
             parameters = params_str,
-            result     = data.get("result_text", ""),
+            result     = result_text,
             success    = True,
         )
 
@@ -3261,12 +3685,88 @@ class MCPToolDispatcher:
         if explicit:
             return explicit[:200]
 
+        # A quoted title of 3+ words is the story itself (Phase A of
+        # PLAN_tool_fetch_targeting.md).
+        title = quoted_title(instruction)
+        if title:
+            return title[:200]
+
         text = _LEADING_SLASH_COMMAND_RE.sub(" ", instruction)
         for pattern in _HACKER_NEWS_FRAMING_RES:
             text = pattern.sub(" ", text)
         text = re.sub(r"\s+", " ", text).strip(" \t\n,.;:!?-—\"'“”")
-        text = _HACKER_NEWS_LEADING_FILLER_RE.sub("", text).strip(" ,.;:!?-—\"'“”")
+        # Shared request cleanup (Phase A): "Find me the Skillworld" was
+        # searched as "me the Skillworld" on 2026-12-18, because this list
+        # knew "find" but not the "me the" after it. Two passes, since
+        # each step can expose the other's words ("the latest about …").
+        for _ in range(2):
+            text = strip_request_framing(text)
+            text = _HACKER_NEWS_LEADING_FILLER_RE.sub("", text).strip(" ,.;:!?-—\"'“”")
+            text = _HACKER_NEWS_TRAILING_NOUN_RE.sub("", text).strip(" ,.;:!?-—\"'“”")
         return text[:200]
+
+    def _earlier_story_ref(
+        self, instruction: str, context: dict[str, Any], *, hacker_news: bool = False,
+    ) -> dict[str, str] | None:
+        """The earlier result (context["earlier_results"], Phase C) a
+        request points back at: only when it refers to one item ("the …
+        article/story/post") and isn't already pinned by a caller, matched
+        on the subject of the derived query."""
+        refs = context.get("earlier_results") or []
+        if not refs or not refers_back(instruction):
+            return None
+        if context.get("hn_story_url") or context.get("hn_story_id") or context.get("web_search_queries"):
+            return None
+        query = (
+            self._derive_hacker_news_query(instruction, context) if hacker_news
+            else self._derive_news_query(instruction, context)
+        )
+        return find_story_ref(refs, query, hacker_news=hacker_news)
+
+    @staticmethod
+    def _derive_news_query(instruction: str, context: dict[str, Any]) -> str:
+        """
+        The text to search news for (Phase A of PLAN_tool_fetch_targeting.md).
+        context["web_search_queries"][0] wins (the Live Feed sends the
+        headline); then a quoted title of 3+ words; then the instruction
+        minus news framing (_NEWS_FRAMING_RES) and request wording
+        (strip_request_framing). When only framing was there ("get me the
+        top headlines"), the old _WEB_SEARCH_FILLER_PREFIXES derivation is
+        used, as before, since NewsAPI's /everything needs some query.
+
+          "What top stories is TechCrunch running right now?" -> "TechCrunch"
+          "latest news on the Fed rate decision"              -> "Fed rate decision"
+          "what's happening with Tesla"                       -> "Tesla"
+        """
+        raw_queries: list[str] = context.get("web_search_queries") or []
+        if raw_queries and raw_queries[0].strip():
+            return raw_queries[0][:120]
+        title = quoted_title(instruction)
+        if title:
+            return title[:120]
+
+        text = _LEADING_SLASH_COMMAND_RE.sub(" ", instruction).strip()
+        text = _PREAMBLE_ONLY_RE.sub("", text)
+        outlet = _NEWS_FRAMING_RES[0].match(text)
+        if outlet:
+            text = outlet.group(1)
+        else:
+            reporting = _NEWS_OUTLET_REPORTING_RE.match(text)
+            if reporting:
+                text = f"{reporting.group(1)} {reporting.group(2)}"
+        for pattern in _NEWS_FRAMING_RES[1:]:
+            text = pattern.sub(" ", text)
+        text = strip_request_framing(re.sub(r"\s+", " ", text))
+        text = _NEWS_LEADING_LEFTOVER_RE.sub("", text).strip(" ,.;:!?-—\"'“”")
+        if text:
+            return text[:120]
+
+        derived = _LEADING_SLASH_COMMAND_RE.sub("", instruction).strip()
+        for filler in _WEB_SEARCH_FILLER_PREFIXES:
+            if derived.lower().startswith(filler):
+                derived = derived[len(filler):]
+                break
+        return derived[:120]
 
     @staticmethod
     def _derive_wikipedia_query(instruction: str, context: dict[str, Any]) -> str:

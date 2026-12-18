@@ -946,12 +946,56 @@ class TestPlannerP3News:
 # Priority 3-github — github_search tool routing
 # ---------------------------------------------------------------------------
 
+class TestPlannerP3GithubRead:
+    """Phase D of PLAN_tool_fetch_targeting.md (2026-12-18): a P3-github
+    turn that asks to read a repo schedules github_read after
+    github_search. The first four are that day's chat turns, which each got
+    only a github_search."""
+
+    @pytest.mark.parametrize("instruction", [
+        "I want a sumary on the Hitendra1632/skillworld repo.",
+        "I want a summary on the Hitendra1632/skillworld repo.",
+        "Yes fetch the Hitendra1632/skillworld README on Github and summarize.",
+        "Search Github for the Hitendra1632/skillworld README.",
+        "can you read the readme for that project?",
+        "what's in the anthropics github repo?",
+        "summarize the ollama repo",
+        "give me an overview of the open-webui github project",
+        "what does the octo-org/sample-repo repo do?",
+        "what is this repo about?",
+        "show me the file setup.py in the octo-org/sample-repo repo",
+        "read me the README of octo-org/sample-repo",
+        "contents of the docs folder in the localist repo",
+    ])
+    def test_read_intent_adds_github_read(self, instruction):
+        p = Planner(runtime=make_runtime())
+        plan = p.route(instruction, context={})
+        assert plan.tools_to_call == ["github_search", "github_read"]
+
+    @pytest.mark.parametrize("instruction", [
+        "Look up the skillworld repo on Github.",
+        "search github for a markdown linter",
+        "find a python repository for parsing PDFs",
+        "read me the description of the octo-org/sample-repo repo",
+        "how many stars does the ollama repo have?",
+    ])
+    def test_find_only_stays_search(self, instruction):
+        p = Planner(runtime=make_runtime())
+        plan = p.route(instruction, context={})
+        assert plan.tools_to_call == ["github_search"]
+
+    def test_release_notes_still_go_to_github_release(self):
+        p = Planner(runtime=make_runtime())
+        plan = p.route("read me the release notes for the ollama repo", context={})
+        assert plan.tools_to_call == ["github_release"]
+
+
 class TestPlannerP3Github:
 
     # 1. Basic github keyword match routes to github_search only.
     def test_github_keyword_routes_to_github_search(self):
         p = Planner(runtime=make_runtime())
-        plan = p.route("what's in the anthropics github repo?", context={})
+        plan = p.route("find the anthropics github repo", context={})
         assert plan.tools_to_call == ["github_search"]
         assert plan.compound is True
         assert plan.priority == 3
@@ -959,9 +1003,10 @@ class TestPlannerP3Github:
         assert plan.fetch_rag is False
         assert plan.fetch_episodic is False
 
-    # 2. "readme"/"pull request"/"repository" all match _GITHUB_KEYWORDS too.
+    # 2. "pull request"/"repository"/"github issue" match _GITHUB_KEYWORDS
+    #    too ("readme" does, but adds github_read — see TestPlannerP3GithubRead).
     @pytest.mark.parametrize("instruction", [
-        "can you read the readme for that project?",
+        "is there a github issue for this crash?",
         "is there an open pull request for this?",
         "find a python repository for parsing PDFs",
     ])
@@ -1000,7 +1045,8 @@ class TestPlannerP3Github:
     def test_repo_requests_still_route_to_github_search(self, instruction):
         p = Planner(runtime=make_runtime())
         plan = p.route(instruction, context={})
-        assert plan.tools_to_call == ["github_search"]
+        # "what's in …" also adds github_read (TestPlannerP3GithubRead).
+        assert plan.tools_to_call[0] == "github_search"
 
     # 3. github_search wins over a web_search-only P3 match on the same turn —
     #    "recent" is a _WEB_SEARCH_KEYWORDS entry; P3-github runs before P3.

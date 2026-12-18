@@ -30,12 +30,21 @@ import os
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
+from typing import Any
 
 from . import search_format
 
 logger = logging.getLogger(__name__)
 
 _NEWSAPI_ENDPOINT: str = "https://newsapi.org/v2/everything"
+# Phase F of PLAN_tool_fetch_targeting.md (2026-12-18): "top headlines in
+# the US" used /everything with the whole sentence as q. top-headlines
+# returns the current top stories; live-checked 2026-12-18, only
+# country=us returns results on this key (gb: 0), so callers send "us".
+_NEWSAPI_TOP_ENDPOINT: str = "https://newsapi.org/v2/top-headlines"
+_NEWSAPI_CATEGORIES: frozenset[str] = frozenset({
+    "business", "entertainment", "general", "health", "science", "sports", "technology",
+})
 _NEWSAPI_PAGE_SIZE: int = 5
 _NEWSAPI_SUMMARY_CHARS: int = 600
 _NEWSAPI_CONTENT_CHARS: int = 500
@@ -77,7 +86,14 @@ def _normalize_article_url(url: str) -> str:
     return f"{host}{path}?{query}" if query else f"{host}{path}"
 
 
-async def news_search(query: str, url: str | None = None) -> dict:
+async def news_search(
+    query: str,
+    url: str | None = None,
+    domains: str | None = None,
+    top_headlines: bool = False,
+    country: str | None = None,
+    category: str | None = None,
+) -> dict:
     """
     Run one news_search query via NewsAPI's /v2/everything endpoint.
 
@@ -95,6 +111,15 @@ async def news_search(query: str, url: str | None = None) -> dict:
             last-month window, or NewsAPI may only return another outlet's
             copy — prefixed with a note saying so (_PIN_MISS_NOTE). The
             dispatcher fetches the clicked URL itself either way (§14.19).
+
+    domains       : optional comma-separated site domains ("techcrunch.com")
+                    for /v2/everything — one outlet's own stories, newest
+                    first. With domains, ``query`` may be "" (the outlet's
+                    latest stories).
+    top_headlines : use /v2/top-headlines (the current top stories) with
+                    ``country`` (default "us") and optional ``category``
+                    (one of _NEWSAPI_CATEGORIES); ``query``, when given,
+                    narrows them.
 
     Returns
     -------
@@ -128,16 +153,29 @@ async def news_search(query: str, url: str | None = None) -> dict:
     headers = {
         "X-Api-Key": api_key,
     }
-    params = {
-        "q":        query,
-        "language": "en",
-        "sortBy":   "publishedAt",
-        "pageSize": _NEWSAPI_PAGE_SIZE,
-    }
+    endpoint = _NEWSAPI_ENDPOINT
+    params: dict[str, Any]
+    if top_headlines:
+        endpoint = _NEWSAPI_TOP_ENDPOINT
+        params = {"country": (country or "us").lower(), "pageSize": _NEWSAPI_PAGE_SIZE}
+        if category and category.lower() in _NEWSAPI_CATEGORIES:
+            params["category"] = category.lower()
+        if query.strip():
+            params["q"] = query
+    else:
+        params = {
+            "language": "en",
+            "sortBy":   "publishedAt",
+            "pageSize": _NEWSAPI_PAGE_SIZE,
+        }
+        if query.strip() or not domains:
+            params["q"] = query
+        if domains:
+            params["domains"] = domains
 
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.get(_NEWSAPI_ENDPOINT, headers=headers, params=params)
+            resp = await client.get(endpoint, headers=headers, params=params)
             data = resp.json()
     except Exception as exc:
         logger.warning("news_search: NewsAPI failed for query=%r: %s", query, exc)
@@ -145,8 +183,9 @@ async def news_search(query: str, url: str | None = None) -> dict:
 
     if data.get("status") != "ok" or data.get("totalResults", 0) == 0:
         logger.info(
-            "news_search: NewsAPI miss for query=%r status=%s totalResults=%s.",
-            query, data.get("status"), data.get("totalResults"),
+            "news_search: NewsAPI miss for query=%r status=%s totalResults=%s "
+            "domains=%r top_headlines=%s.",
+            query, data.get("status"), data.get("totalResults"), domains, top_headlines,
         )
         return {"query": query, "result_text": "", "result_count": 0, "is_miss": True}
 

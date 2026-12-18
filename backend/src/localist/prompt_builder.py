@@ -594,6 +594,31 @@ class PromptBuilder:
 
         return "\n".join(lines)
 
+    # Slot 5c (PLAN_tool_fetch_targeting.md, Phase E, 2026-12-18). Routing is
+    # deterministic: the model never runs a tool. On 2026-12-18 it still
+    # replied "I will fetch the README … using the page_fetch tool" twice,
+    # a tool that doesn't exist and a fetch that never happened. Shown only
+    # when a tool ran, right after its results, so other turns' prompts
+    # (and their cached prefix) are unchanged.
+    TOOLS_RAN_NOTE: str = (
+        "[TOOL NOTE]\n"
+        "The tools above already ran for this message. You cannot run more tools or "
+        "fetch, search or open anything yourself. Answer from the results above. If "
+        "they don't contain what was asked, say what is missing and what the user can "
+        "ask next (for example \"read the README of owner/repo\" or \"search Hacker "
+        "News for <name>\"). Never say you will search, fetch, look up or check "
+        "something."
+    )
+
+    def _slot5c_tools_ran(
+        self,
+        tool_results: list[ToolResult] | None,
+        tool_failures: list[ToolResult] | None,
+    ) -> str:
+        """Return Slot 5c (TOOLS_RAN_NOTE) when any tool result or failure
+        is in the prompt, else ""."""
+        return self.TOOLS_RAN_NOTE if (tool_results or tool_failures) else ""
+
     def _slot_graph(self, graph_result: GraphQueryResult | None) -> str:
         """
         Return Slot 5b: graph query result, or "" if graph_result is None.
@@ -987,6 +1012,7 @@ class PromptBuilder:
             self._slot_graph_neighborhood(graph_neighborhood),
             self._slot5_tools(tool_results),
             self._slot5a_tool_failures(tool_failures),
+            self._slot5c_tools_ran(tool_results, tool_failures),
             self._slot_graph(graph_result),
             self._slot6a_working_state(working_state),
             working_memory_slot,

@@ -518,7 +518,11 @@ class TestDispatcherKnownRepos:
         async def fake_call(session, name, arguments):
             if arguments["query"].startswith("repo:"):
                 return "Error executing tool github_search: ERROR: github_search failed — 422", True
-            return _search_ok("clips/metameric"), False
+            return json.dumps({
+                "query": "q", "result_count": 1, "is_miss": False,
+                "result_text": "• clips/metameric — GitHub\n  A Localist-style metadata tool\n"
+                               "  [https://github.com/clips/metameric]",
+            }), False
         _, results = self._run(
             dispatcher, "github_search", "Search Github for Localist.", {"github_known_repos": KNOWN}, fake_call,
         )

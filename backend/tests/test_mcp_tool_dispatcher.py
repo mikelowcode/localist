@@ -1385,7 +1385,7 @@ class TestNewsSearch:
             assert name == "news_search"
             return json.dumps({
                 "query": arguments["query"],
-                "result_text": "• Headline\n  body\n  [Source] 2026-07-22\n  https://x",
+                "result_text": "• APC Headline\n  body\n  [Source] 2026-07-22\n  https://x",
                 "result_count": 1,
                 "is_miss": False,
             }), False
@@ -1507,7 +1507,7 @@ class TestGithubSearch:
             assert name == "github_search"
             assert arguments["kind"] == "repositories"
             return json.dumps({
-                "query": arguments["query"], "result_text": "• o/r — GitHub\n  ...",
+                "query": arguments["query"], "result_text": "• tiangolo/fastapi — GitHub\n  ...",
                 "result_count": 1, "is_miss": False,
             }), False
 
@@ -1553,7 +1553,7 @@ class TestGithubSearch:
         assert results[0].success is False
         # Phase C: a miss names the query and starts with "ERROR:" so
         # controller_agent routes it to [TOOL FAILED] instead of dropping it.
-        assert results[0].result.startswith("ERROR: github_search found no repositories for 'some obscure'")
+        assert results[0].result.startswith("ERROR: github_search found no repositories for 'obscure'")
         assert "owner/repo" in results[0].result
 
     def test_tool_level_error_normalized_via_shared_helper(self, dispatcher: MCPToolDispatcher):
@@ -1596,7 +1596,7 @@ class TestHackerNewsSearch:
             assert name == "hacker_news_search"
             assert "query" in arguments
             return json.dumps({
-                "query": arguments["query"], "result_text": "• A story — Hacker News\n  ...",
+                "query": arguments["query"], "result_text": "• A Rust story — Hacker News\n  ...",
                 "result_count": 1, "is_miss": False,
             }), False
 
@@ -1749,11 +1749,14 @@ class TestHackerNewsSearch:
         ("what's the latest on hacker news about rust", "rust"),
         ("hacker news stories about local LLMs", "local LLMs"),
         ("any hacker news threads on SQLite", "SQLite"),
-        ("find posts about Zig on hackernews", "posts about Zig"),
+        ("find posts about Zig on hackernews", "Zig"),
+        # 2026-12-18: searched as "me the Skillworld", which matched junk.
+        ("Find me the Skillworld Hacker News article.", "Skillworld"),
+        ("Can you find me the Skillworld post on HN?", "Skillworld"),
         ("what's on hacker news", ""),
         ("what's on hacker news today?", ""),
         ("what's new on HN right now", ""),
-        ("anything about rust today on hacker news", "rust today"),
+        ("anything about rust today on hacker news", "rust"),
         ("MiniMax M4 on HN", "MiniMax M4"),
     ])
     def test_derive_hacker_news_query_strips_framing(
@@ -1773,7 +1776,7 @@ class TestHackerNewsSearch:
         async def fake_call(session, name, arguments):
             assert "url" not in arguments
             return json.dumps({
-                "query": arguments["query"], "result_text": "x", "result_count": 1, "is_miss": False,
+                "query": arguments["query"], "result_text": "• Something new — Hacker News", "result_count": 1, "is_miss": False,
             }), False
 
         with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
@@ -1785,11 +1788,150 @@ class TestHackerNewsSearch:
         assert results[0].success is True
 
 
+def _hn_hits(*titles_urls: tuple[str, str]) -> str:
+    return json.dumps({
+        "query": "q", "result_count": len(titles_urls), "is_miss": False,
+        "result_text": "\n\n".join(
+            f"• {t} — Hacker News\n  \n  [{u}]\n  1 points · 0 comments" for t, u in titles_urls
+        ),
+    })
+
+
+class TestHackerNewsRelevance:
+    """Phase B of PLAN_tool_fetch_targeting.md (2026-12-18): off-topic
+    stories are dropped; all off-topic → one narrower retry → honest miss."""
+
+    def _run(self, dispatcher, instruction, responses, context=None):
+        queries: list[str] = []
+
+        async def fake_call(session, name, arguments):
+            queries.append(arguments["query"])
+            return responses[min(len(queries), len(responses)) - 1], False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["hacker_news_search"],
+                instruction   = instruction,
+                context       = context or {},
+            )
+        return results[0], queries
+
+    def test_off_topic_story_dropped(self, dispatcher):
+        result, _ = self._run(dispatcher, "Find me the Skillworld Hacker News article.", [_hn_hits(
+            ("Show HN: Skillworld – 2,727 agent skills scored", "https://github.com/Hitendra1632/skillworld"),
+            ("Delaware Governor signs benefit corporation law", "http://www.forbes.com/sites/skollworldforum/2013/"),
+        )])
+        assert result.success is True
+        assert "Skillworld" in result.result
+        assert "Delaware" not in result.result
+
+    def test_only_off_topic_is_an_honest_miss(self, dispatcher):
+        # The 2026-12-18 junk hit.
+        result, queries = self._run(dispatcher, "Find me the Skillworld Hacker News article.", [_hn_hits(
+            ("Small world Health Body by vi 90 days challange", "http://www.smallworldhealth.ca/"),
+        )])
+        assert queries == ["Skillworld"]            # nothing narrower to retry
+        assert result.success is False
+        assert result.result.startswith("ERROR: no Hacker News story matched this search for 'Skillworld'")
+        assert "only stories about something else" in result.result
+
+    def test_narrower_retry_finds_it(self, dispatcher):
+        result, queries = self._run(dispatcher, "Skillworld launch party on HN", [
+            _hn_hits(("Party planning tips", "https://example.com/party")),
+            _hn_hits(("Show HN: Skillworld", "https://github.com/Hitendra1632/skillworld")),
+        ])
+        assert queries == ["Skillworld launch party", "Skillworld"]
+        assert result.success is True
+        assert "retry='Skillworld'" in result.parameters
+
+    def test_pinned_story_is_not_checked(self, dispatcher):
+        result, _ = self._run(
+            dispatcher, "Tell me more about this", [_hn_hits(("Renamed title", "https://example.com/a"))],
+            context={"web_search_queries": ["Original title here"], "hn_story_id": "123"},
+        )
+        assert result.success is True
+
+    def test_front_page_is_not_checked(self, dispatcher):
+        result, _ = self._run(dispatcher, "what's on hacker news", [_hn_hits(("Anything", "https://e.com"))])
+        assert result.success is True
+
+
+class TestNewsQueryDerivation:
+    """Phase A of PLAN_tool_fetch_targeting.md (2026-12-18): news_search
+    used to send the typed sentence to NewsAPI word for word."""
+
+    @pytest.mark.parametrize("instruction, expected", [
+        ("What top stories is TechCrunch running right now?", "TechCrunch"),
+        ("I want you to get live top headlines in the US right now.", "US"),
+        ("latest news on the Fed rate decision", "Fed rate decision"),
+        ("what's happening with Tesla", "Tesla"),
+        ("Chipotle news", "Chipotle"),
+        ("any news about AI regulation in the EU", "AI regulation in the EU"),
+        ("what are the latest headlines from the BBC", "BBC"),
+        ("breaking news in Ukraine today", "Ukraine"),
+        ("What is CNBC reporting about Nvidia?", "CNBC Nvidia"),
+        ("Find news about the Skillworld launch", "Skillworld launch"),
+        ('Tell me more about this news story: "Chipotle moves away from nonstick grills"',
+         "Chipotle moves away from nonstick grills"),
+    ])
+    def test_derived(self, instruction, expected):
+        assert MCPToolDispatcher._derive_news_query(instruction, {}) == expected
+
+    def test_explicit_query_wins(self):
+        ctx = {"web_search_queries": ["Dow surges 1,000 points - CNBC"]}
+        assert MCPToolDispatcher._derive_news_query("Tell me more about this", ctx) == "Dow surges 1,000 points - CNBC"
+
+    def test_framing_only_keeps_old_derivation(self):
+        # Phase F sends these to NewsAPI's top-headlines endpoint.
+        assert MCPToolDispatcher._derive_news_query("get me the top headlines", {}) == "get me the top headlines"
+
+    def test_all_off_topic_falls_back_to_brave(self, dispatcher):
+        # Phase B: NewsAPI hits that never mention the subject count as a miss.
+        calls: list[str] = []
+
+        async def fake_call(session, name, arguments):
+            calls.append(name)
+            if name == "news_search":
+                return json.dumps({
+                    "query": arguments["query"], "result_count": 1, "is_miss": False,
+                    "result_text": "• Garden tips for winter — Example — 2026-12-17\n  Mulch.\n  [https://example.com/g]",
+                }), False
+            if name == "web_search":
+                return json.dumps({
+                    "query": arguments["query"], "result_count": 1, "is_miss": False,
+                    "result_text": "• Skillworld launches — Example\n  x\n  [https://example.com/s]",
+                }), False
+            return json.dumps({"error": "skip"}), True
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["news_search"], instruction = "news about Skillworld", context = {},
+            )
+        assert results[0].tool_name == "news_search" and results[0].success is False
+        assert "web_search" in calls
+        assert any(r.tool_name == "news_search:brave_fallback" for r in results)
+
+    def test_news_search_sends_derived_query(self, dispatcher):
+        seen: list[dict] = []
+
+        async def fake_call(session, name, arguments):
+            seen.append(dict(arguments))
+            return json.dumps({"query": arguments.get("query", ""), "result_text": "", "result_count": 0, "is_miss": True}), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            dispatcher.dispatch(
+                tools_to_call = ["news_search"],
+                instruction   = "latest news on the Fed rate decision",
+                context       = {},
+            )
+        assert seen[0] == {"query": "Fed rate decision"}
+
+
 class TestGithubRead:
     """
-    github_read: only ever reached when a caller supplies
-    context["github_repo"] (an "owner/repo" string) — Planner's keyword
-    gate never routes to it directly (see _priority3_github's docstring).
+    github_read with a caller-pinned context["github_repo"] (the Feed
+    panel's pin). Chat-routed reads (search, then read) are in
+    TestGithubReadFromChat.
     """
 
     def test_success_passes_owner_repo_and_path(self, dispatcher: MCPToolDispatcher):
@@ -1811,7 +1953,10 @@ class TestGithubRead:
         assert len(results) == 1
         assert results[0].tool_name == "github_read"
         assert results[0].success is True
-        assert results[0].result == "hello"
+        assert results[0].result == (
+            "Contents of README.md in anthropics/claude-code "
+            "[https://github.com/anthropics/claude-code]:\nhello"
+        )
 
     def test_omitted_path_reads_readme(self, dispatcher: MCPToolDispatcher):
         async def fake_call(session, name, arguments):
@@ -1838,7 +1983,8 @@ class TestGithubRead:
                 context       = {},
             )
         assert results[0].success is False
-        assert "github_repo not provided" in results[0].result
+        assert results[0].result.startswith("ERROR: github_read — nothing was read")
+        assert "ask which owner/repo" in results[0].result
         fake_call.assert_not_called()
 
     def test_tool_level_error_normalized_via_shared_helper(self, dispatcher: MCPToolDispatcher):
@@ -1866,6 +2012,193 @@ class TestGithubRead:
             )
         assert results[0].success is False
         assert "unreachable" in results[0].result
+
+
+def _readme_ok(owner: str, repo: str, content: str = "# Project\nIt does things.", path=None, kind="file", truncated=False) -> str:
+    return json.dumps({
+        "owner": owner, "repo": repo, "path": path, "kind": kind,
+        "content": content, "truncated": truncated,
+    })
+
+
+def _github_search_many(*full_names: str) -> str:
+    return json.dumps({
+        "query": "q", "result_count": len(full_names), "is_miss": False,
+        "result_text": "\n\n".join(
+            f"• {n} — GitHub\n  desc\n  [https://github.com/{n}]" for n in full_names
+        ),
+    })
+
+
+class TestGithubSearchRelevance:
+    """Phase B: a bare-name repo search whose hits all miss the name is a
+    miss (after one narrower retry); a mix is left alone."""
+
+    def _run(self, dispatcher, instruction, responses):
+        queries: list[str] = []
+
+        async def fake_call(session, name, arguments):
+            queries.append(arguments["query"])
+            return responses[min(len(queries), len(responses)) - 1], False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["github_search"], instruction = instruction, context = {},
+            )
+        return results[0], queries
+
+    def test_all_off_topic_is_a_miss(self, dispatcher):
+        result, queries = self._run(dispatcher, "Search Github for Skillworld.", [
+            _github_search_many("acme/smallworld-health", "b/world-map"),
+        ])
+        assert queries == ["Skillworld"]
+        assert result.success is False
+        assert result.result.startswith("ERROR: github_search found no repositories for 'Skillworld'")
+        assert "about something else" in result.result
+
+    def test_mix_is_left_alone(self, dispatcher):
+        result, _ = self._run(dispatcher, "Search Github for Skillworld.", [
+            _github_search_many("Hitendra1632/skillworld", "acme/smallworld-health"),
+        ])
+        assert result.success is True
+        assert "acme/smallworld-health" in result.result
+
+    def test_narrower_retry(self, dispatcher):
+        result, queries = self._run(dispatcher, "search github for Skillworld launch tracker", [
+            _github_search_many("a/launch-party"),
+            _github_search_many("Hitendra1632/skillworld"),
+        ])
+        assert queries == ["Skillworld launch tracker", "Skillworld"]
+        assert result.success is True
+        assert "retry_of='Skillworld launch tracker'" in result.parameters
+
+
+class TestGithubQueryPreamble:
+    """Phase A: request preambles are removed from GitHub search text."""
+
+    @pytest.mark.parametrize("instruction, expected", [
+        ("I want you to find the skillworld repo on Github", "skillworld"),
+        ("Please look up the skillworld repo on GitHub", "skillworld"),
+        ("Can you search GitHub for a markdown linter right now?", "markdown linter"),
+        ("please summarize the ollama repo", "ollama"),
+        ("search github for open webui", "open webui"),
+        ("search github for language:python stars:>100 web scraper", "language:python stars:>100 web scraper"),
+    ])
+    def test_derived(self, instruction, expected):
+        from localist.mcp_tool_dispatcher import _derive_github_query
+        assert _derive_github_query(instruction) == expected
+
+
+class TestGithubReadFromChat:
+    """
+    Phase D of PLAN_tool_fetch_targeting.md (2026-12-18): Planner schedules
+    github_search then github_read for "summarize / README / what's in"
+    requests. github_read reads the repo the search confirmed, or a typed
+    one, and reads nothing when the search found no exact match.
+    """
+
+    def _run(self, dispatcher, instruction, search_text, context=None, read_text=None):
+        calls: list[tuple[str, dict]] = []
+
+        async def fake_call(session, name, arguments):
+            calls.append((name, dict(arguments)))
+            if name == "github_search":
+                return search_text, False
+            assert name == "github_read"
+            return read_text or _readme_ok(arguments["owner"], arguments["repo"], path=arguments.get("path")), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call = ["github_search", "github_read"],
+                instruction   = instruction,
+                context       = context if context is not None else {},
+            )
+        return results, calls
+
+    def test_typed_repo_summary_reads_its_readme(self, dispatcher):
+        # The 2026-12-18 turn that got only a line of repo metadata.
+        results, calls = self._run(
+            dispatcher, "I want a sumary on the Hitendra1632/skillworld repo.",
+            _github_search_hit("Hitendra1632/skillworld"),
+        )
+        assert calls[0] == ("github_search", {"query": "repo:Hitendra1632/skillworld", "kind": "repositories"})
+        assert calls[1] == ("github_read", {"owner": "Hitendra1632", "repo": "skillworld"})
+        assert results[1].success is True
+        assert results[1].result.startswith(
+            "README of Hitendra1632/skillworld [https://github.com/Hitendra1632/skillworld]:\n"
+        )
+
+    def test_readme_token_reads_readme_not_a_path(self, dispatcher):
+        _, calls = self._run(
+            dispatcher, "Yes fetch the Hitendra1632/skillworld README.md on Github and summarize.",
+            _github_search_hit("Hitendra1632/skillworld"),
+        )
+        assert calls[1] == ("github_read", {"owner": "Hitendra1632", "repo": "skillworld"})
+
+    def test_bare_name_exact_match_reads_top_hit(self, dispatcher):
+        _, calls = self._run(
+            dispatcher, "summarize the ollama repo",
+            _github_search_many("ollama/ollama", "someone/ollama-ui"),
+        )
+        assert calls[1] == ("github_read", {"owner": "ollama", "repo": "ollama"})
+
+    def test_bare_name_without_exact_match_reads_nothing(self, dispatcher):
+        results, calls = self._run(
+            dispatcher, "summarize the pdf parsing repo",
+            _github_search_many("a/pdf-tools", "b/parse-pdf"),
+        )
+        assert [c[0] for c in calls] == ["github_search"]
+        assert results[1].success is False
+        assert results[1].result.startswith("ERROR: github_read — nothing was read")
+
+    def test_remembered_repo_is_read(self, dispatcher):
+        _, calls = self._run(
+            dispatcher, "what is this repo about?",
+            _github_search_hit("octo-org/sample-repo"),
+            context={"github_conversation_repo": "octo-org/sample-repo"},
+        )
+        assert calls[0][1]["query"] == "repo:octo-org/sample-repo"
+        assert calls[1] == ("github_read", {"owner": "octo-org", "repo": "sample-repo"})
+
+    def test_named_file_is_read(self, dispatcher):
+        results, calls = self._run(
+            dispatcher, "show me the file src/app/main.py in octo-org/sample-repo",
+            _github_search_hit("octo-org/sample-repo"),
+        )
+        assert calls[1] == ("github_read", {"owner": "octo-org", "repo": "sample-repo", "path": "src/app/main.py"})
+        assert results[1].result.startswith("Contents of src/app/main.py in octo-org/sample-repo")
+
+    def test_truncated_readme_is_labelled(self, dispatcher):
+        results, _ = self._run(
+            dispatcher, "summarize octo-org/sample-repo",
+            _github_search_hit("octo-org/sample-repo"),
+            read_text=_readme_ok("octo-org", "sample-repo", "x" * 10, truncated=True),
+        )
+        assert "(cut short — only the beginning is shown)" in results[1].result
+
+    def test_read_confirms_repo_for_the_conversation(self, dispatcher):
+        ctx: dict = {"github_repo": "octo-org/sample-repo"}
+        self._run(dispatcher, "read the readme", _github_search_hit("x/y"), context=ctx)
+        assert ctx["github_confirmed_repo"] == "octo-org/sample-repo"
+
+
+class TestDeriveGithubReadPath:
+
+    @pytest.mark.parametrize("instruction, repo_token, expected", [
+        ("show me the file setup.py in o/r", "o/r", "setup.py"),
+        ("what's in src/localist/ of o/r", "o/r", "src/localist/"),
+        ("read docs/setup.md", None, "docs/setup.md"),
+        ("summarize the o/r README.md", "o/r", None),
+        ("summarize the o/r readme", "o/r", None),
+        ("what does Node.js do in o/r", "o/r", None),
+        ("what's new in v1.2.3 of o/r", "o/r", None),
+        ("summarize https://github.com/o/r", None, None),
+        ("show me package.json from o/r", "o/r", "package.json"),
+        ("what's in Cargo.toml?", None, "Cargo.toml"),
+    ])
+    def test_paths(self, instruction, repo_token, expected):
+        from localist.mcp_tool_dispatcher import _derive_github_read_path
+        assert _derive_github_read_path(instruction, repo_token) == expected
 
 
 def _github_search_hit(full_name: str) -> str:
@@ -2806,7 +3139,7 @@ class TestSearchEnrichment:
             if name == "news_search":
                 return json.dumps({
                     "query": arguments["query"],
-                    "result_text": "• Headline — IGN — 2026-07-21\n  Short.\n  [https://ign.com/a]",
+                    "result_text": "• Apple headline — IGN — 2026-07-21\n  Short.\n  [https://ign.com/a]",
                     "result_count": 1, "is_miss": False,
                 }), False
             assert name == "fetch_url"

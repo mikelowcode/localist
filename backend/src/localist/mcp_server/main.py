@@ -245,9 +245,16 @@ async def web_search(query: str) -> dict:
 
 
 @mcp.tool()
-async def news_search(query: str, url: str | None = None) -> dict:
-    """Run one news search query via NewsAPI.org (/v2/everything, sorted by publish date). Pass url to pin the result to one already-known article."""
-    return await _news_search.news_search(query, url)
+async def news_search(
+    query: str,
+    url: str | None = None,
+    domains: str | None = None,
+    top_headlines: bool = False,
+    country: str | None = None,
+    category: str | None = None,
+) -> dict:
+    """Run one news search via NewsAPI.org. Default: /v2/everything, newest first. Pass url to pin the result to one already-known article; domains (e.g. "techcrunch.com") to limit it to one outlet; top_headlines=True (with country, default "us", and optional category) for the current top stories."""
+    return await _news_search.news_search(query, url, domains, top_headlines, country, category)
 
 
 @mcp.tool()

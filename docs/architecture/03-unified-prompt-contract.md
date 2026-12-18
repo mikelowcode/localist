@@ -677,11 +677,12 @@ Turn -1 [assistant]: {most recent prior assistant response}
 | 3b — User profile | `[USER PROFILE]` | 100 | Conditional | User |
 | 4 — RAG snippets | `[CONTEXT]` | 800 | Conditional | User |
 | 5 — Tool results | `[TOOL RESULTS]` | 1,500 | Conditional | User |
+| 5c — Tools-ran note | `[TOOL NOTE]` | ~80 (fixed text) | Conditional (any tool result or failure) | User |
 | 5b — Graph result | `[GRAPH RESULT]` | 300 | Conditional | User |
 | 6A — Working state | `[WORKING STATE]` | 100 | Conditional | User |
 | 6 — Working memory | `[WORKING MEMORY]` | 300 | Conditional | User |
 | 7 — Instruction | `[INSTRUCTION]` | Uncapped | Always | User |
-| **Worst-case total** | | **~3,850** | | |
+| **Worst-case total** | | **~3,930** | | |
 
 Slot numbers 2 and the old Slot 2 label `[USER]` are retired. The gap
 between 1b and 3 is intentional: slot numbering reflects cognitive role
@@ -1632,3 +1633,24 @@ Live check through the real backend, 4 chat turns on copies of the user's data (
 - Moving `[SESSION FILES]` ahead of the timestamp cut the first-token wait on file-attached turns from ~8.5 s to ~2.5–3.5 s on both engines. Michael declined it: the slot is empty on ordinary chats and Live Feed turns, and it would mean reordering the prompt contract and its tests. Slot order is unchanged.
 
 **Keep in mind.** A future model with a larger sliding window gets a larger block, and the persona would again fall short. The warm-up WARNING and the Settings line exist so that shows up immediately instead of silently.
+
+### 3.8 Slot 5c — "The Tools Already Ran" (2026-12-18)
+
+Routing is deterministic: the model never runs a tool. On 2026-12-18 it still answered "Yes fetch the
+owner/repo README" twice with "I will fetch the README … I will use the `page_fetch` tool", naming a tool
+that doesn't exist for a fetch that never happened. Slot 5c, `PromptBuilder.TOOLS_RAN_NOTE`, comes right
+after Slot 5/5a and appears only when the prompt carries a tool result or failure. Prompts on other turns,
+and their cached prefix, are unchanged. It says the tools above already ran for this message and the model
+can't run more or fetch, search or open anything itself. The model should answer from the results, and if
+they don't contain what was asked, say what's missing and what the user can ask next (e.g. "read the README
+of owner/repo"). It should never say it will search, fetch, look up or check something.
+
+Live A/B (`gemma4:12b-mlx`, the 2026-12-18 tier; `think=false`, temperature 0.3). The test used that
+day's turn ("Yes fetch the … README …", with search metadata only) and the conversation so far as
+working memory. Without the note: 8/8 replies were empty. Ollama reported 26 generated tokens with no
+content, thinking or tool call, which looks like an attempted tool call it can't make. With the note:
+8/8 honest answers ("the results only give the description … ask me to read the README of
+Hitendra1632/skillworld"). Without the history, both variants answered (6/6 each); the note's version
+named what was missing and how to ask. `gemma4:31b-cloud` with the note: 3/3 the same. Without the note,
+that model returned HTTP 500 at the time of the run. Plan: `PLAN_tool_fetch_targeting.md`, Phase E.
+

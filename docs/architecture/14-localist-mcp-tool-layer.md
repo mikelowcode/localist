@@ -1258,8 +1258,9 @@ already established (an action-enum pattern does exist, but one layer up, client
 **`MCPToolDispatcher._run_github_search()`/`_run_github_read()`.** `_run_github_search()` mirrors
 `_run_web_search()`'s query derivation (`_derive_initial_query()`, §14.3) but — like `news_search` — is
 single-query only, with no fallback tier at all (not even `news_search`'s Brave fallback): GitHub's Search
-API has no NewsAPI-style miss/error split worth a second provider. `_run_github_read()` is only ever
-reached when a caller supplies `context["github_repo"]` as an `"owner/repo"` string (and optionally
+API has no NewsAPI-style miss/error split worth a second provider. *Superseded 2026-12-18 by §14.25: chat
+now schedules `github_read` after `github_search` on read-shaped requests.* As first built,
+`_run_github_read()` was only ever reached when a caller supplied `context["github_repo"]` as an `"owner/repo"` string (and optionally
 `context["github_path"]`) — the same caller-supplied-pin convention `news_search`'s
 `context["news_article_url"]` (§14.10) established — since Planner's keyword gate can detect that a
 GitHub-shaped request was made, but not which repo. No frontend caller of `github_read` exists yet (no
@@ -1293,7 +1294,7 @@ optional-token design actually works unauthenticated as intended.
 
 **Open items.** No caching/rate-limiting layer beyond GitHub's own per-token limits — same "unlikely to
 matter at single-user, local scale, simple to add later if it does" posture §14.9 already accepts for
-NewsAPI's cap. No frontend surface yet calls `github_read` — it's reachable today only via a caller that
+NewsAPI's cap. *(2026-12-18: chat reaches `github_read` now — §14.25.)* No frontend surface yet calls `github_read` — it's reachable today only via a caller that
 sets `context["github_repo"]` directly (e.g. a future MCP client, or a manually-constructed task); no chat
 UI affordance analogous to §7.16's "Ask about this" exists for "read this specific repo" yet.
 
@@ -2533,3 +2534,276 @@ mikelowcode/localist, the repo named earlier in this conversation.)", or "…the
   - "Search GitHub for Ollama.", then "Now read me the release notes." → Ollama, not the older oMLX.
   - "Search Github for Localist." → mikelowcode/localist first, the other 4 hits kept.
   - New chat, "Compare the release notes of my public-beta repo" → mikelowcode/localist via the login.
+
+### 14.25 GitHub — Reading a Repo from Chat (2026-12-18)
+
+**Problem.** On 2026-12-18, "I want a summary on the Hitendra1632/skillworld repo", "fetch the
+Hitendra1632/skillworld README and summarize" and "Search Github for the … README" each ran only
+`github_search`. That returned one line of repo metadata (129 chars), because Planner never scheduled
+`github_read` (§14.11). The model, which can't call tools itself, replied "I will fetch the README using
+`page_fetch`", a tool that doesn't exist. Plan: `PLAN_tool_fetch_targeting.md`, Phase D.
+
+**Planner.** `_priority3_github` appends `github_read` after `github_search` when
+`Planner._github_read_intent()` matches. That covers README / read-me, summary/summarize (including the
+"sumary" typo from the chat), overview, "what's in", "what does … do", "what is it/this repo about",
+"contents of", and "show/open/read/get/fetch the file|source". "read me the …" counts only when
+something else read-shaped follows ("read me the README"), not "read me the description". Release-shaped
+requests still go to P3-github-release first. Find-only requests ("look up the skillworld repo") stay
+`["github_search"]`.
+
+**Which repo is read** (`_run_github_read`), in order: a caller-pinned `context["github_repo"]` (the Feed
+panel); the repo `github_search` confirmed earlier in the same dispatch, `context["github_confirmed_repo"]`
+(an exact `repo:` hit, including a remembered repo from §14.24, or a bare-name search whose top hit has
+exactly that name, e.g. "summarize the ollama repo" → `ollama/ollama`); a typed `owner/repo`. If none
+applies, nothing is read. The result is a `[TOOL FAILED]` line starting `ERROR: github_read — nothing was
+read`, which tells the model to show the repos the search found and ask which `owner/repo` to read, and
+not to describe a README it hasn't been given. A successful read also sets `github_confirmed_repo`, so the
+conversation remembers the repo (§14.24).
+
+**Which file.** `context["github_path"]`, else `_derive_github_read_path()`: a token with a `/` that isn't
+the repo itself ("src/app/main.py", "docs/") or a known source/doc extension ("setup.py",
+"package.json"). README tokens ("README", "README.md") mean the README endpoint. URLs, versions and
+project names like "Node.js" are not paths (`js`/`io` names count only with a folder).
+
+**Result text.** It starts with a label naming what was read and where: `README of owner/repo
+[https://github.com/owner/repo]:`, `Contents of <path> in owner/repo …`, or `Folder listing of …`. A
+truncated body (over `_GITHUB_CONTENT_CHARS`, 4000) adds "(cut short — only the beginning is shown)".
+
+**Search text for read requests.** `_derive_github_query` first removes the read wording
+(`_GITHUB_READ_FRAMING_RES`: "I want a summary on", "summarize", "give me an overview of", "fetch the
+README of", "what does … do", trailing "README" / "and summarize"). A bare name can then match a repo name
+exactly. Before this, "summarize the ollama repo" searched "summarize the ollama". "open" is not stripped
+as a verb because of names like "open webui".
+
+**Tests.** `TestPlannerP3GithubRead` (the 2026-12-18 turns), `TestGithubReadFromChat`,
+`TestDeriveGithubReadPath`. 3034 passed. Live-checked against api.github.com: the two failing 2026-12-18
+turns and "summarize the ollama repo" each read the real README.
+
+**Open item.** READMEs that open with HTML (`<p align="center">`, badge images) spend part of the
+4000-char budget on markup. Stripping markup before truncating in `mcp_server/github.py` is a small
+follow-up.
+
+### 14.26 Search Text from a Chat Request — Shared Cleanup (2026-12-18)
+
+**Problem.** Every keyword-routed search cleaned the user's sentence its own way. On 2026-12-18 "Find me
+the Skillworld Hacker News article." reached Algolia as `me the Skillworld`, because the Hacker News
+filler list (§14.13.1) knew "find" but not the "me the" after it. It matched a 2013 "Small world Health"
+post, and the model presented that as the article. `news_search` used `_derive_initial_query`, which strips
+only a few "what is the" prefixes. So "What top stories is TechCrunch running right now?" went to NewsAPI
+word for word, NewsAPI found nothing, and the Brave fallback searched the same sentence. Both providers
+need every word to match. Plan: `PLAN_tool_fetch_targeting.md`, Phase A.
+
+**`localist/query_text.py`** (pure, no I/O):
+- `strip_request_framing(text)` removes a leading slash command, preambles ("yes, please", "can you", "I
+  want you to", "go ahead and"), and a request verb with the pronoun and determiner after it ("find me
+  the", "get me a", "look up the", "tell me more about", "what's", "is there a"). It also removes time
+  filler at either end ("right now", "today", "currently") and edge punctuation, looping until nothing
+  changes. Bare "open"/"read" and "live" are not stripped, because "Open models…", "Read the Docs" and
+  "Live Aid" are subjects.
+- `quoted_title(text)` returns the first quoted run of 3+ words, straight or curly quotes, edge
+  punctuation trimmed.
+
+**Per tool.** Tool-specific framing stays with each tool, which runs its own patterns and then the shared
+step:
+- *Hacker News* (`_derive_hacker_news_query`): an explicit query, then a quoted title, then the §14.13.1
+  framing patterns. Then two passes of the shared step plus the HN leading filler (which now also takes
+  "posts/stories/threads about") and a trailing "post/story/thread" ("the Skillworld post on HN" →
+  `Skillworld`).
+- *News* (`_derive_news_query`, new; `_run_news_search` uses it instead of `_derive_initial_query`):
+  - order: explicit query (the Live Feed's headline), then a quoted title, then the instruction;
+  - "what (top) stories is X running" → `X`; "what is X reporting about Y" → `X Y`; "what's happening
+    with X" → `X`;
+  - news nouns with their modifiers and prepositions ("latest news on", "live top headlines in",
+    "breaking news in") are removed, then leftovers in front ("in the", "any");
+  - when only framing was there ("get me the top headlines"), the old derivation is kept. Phase F sends
+    those to NewsAPI's top-headlines endpoint.
+- *GitHub* (`_derive_github_query`): the shared step runs between the read-wording passes (§14.25), so
+  "I want you to find the skillworld repo on Github" → `skillworld`. GitHub qualifiers pass through.
+
+`web_search` and `research` are unchanged; they keep `_derive_initial_query`.
+
+**Tests.** `tests/test_query_text.py`, `TestNewsQueryDerivation`, `TestGithubQueryPreamble`, and new HN
+cases (the 2026-12-18 turn). Three expectations changed for the better: "posts about Zig" → `Zig`, "rust
+today" → `rust`, "some obscure" → `obscure`. 3074 passed. Live: Algolia `Skillworld` → the Show HN post
+first (linking to `github.com/Hitendra1632/skillworld`); NewsAPI `TechCrunch` → current TechCrunch stories.
+
+### 14.27 Search Results Must Mention the Subject; Cleaner READMEs (2026-12-18)
+
+**Problem.** Any non-empty search counted as a success. On 2026-12-18 the only Algolia hit for
+`me the Skillworld` was "Small world Health Body by vi 90 days challange", and the model presented it as
+"the Skillworld Hacker News article". Even with the right query (§14.26), the second hit for `Skillworld`
+is an unrelated 2013 Forbes "skollworldforum" story. Plan: `PLAN_tool_fetch_targeting.md`, Phase B.
+
+**Matching** (`query_text.py`):
+- `subject_terms(query)`: words minus stopwords, GitHub qualifiers and short lowercase words (uppercase
+  "AI"/"EU" are kept).
+- `key_terms(query)`: the distinctive subset, meaning capitalised, all-caps, mixed-case or containing a
+  digit.
+- `mentions_subject(block, query)`: true when one key term (or, with none, one subject term) starts a word
+  of the result block (title, snippet or URL), or starts two adjacent words run together ("skill world").
+  A trailing plural "s" is ignored. "Skillworld" matches `…/Hitendra1632/skillworld`, not "Small world"
+  or "skollworldforum"; "Fed" matches "Federal".
+- `narrower_query(query)`: the key terms alone, when that differs from the query.
+- `result_blocks(text)`: the `• …` blocks of a `search_format` list.
+
+The gate is lenient on purpose: it is there to catch results about something else entirely, not to rank.
+
+**Per tool:**
+- *Hacker News:* off-topic stories are dropped one by one, since Algolia matches what we can see (title,
+  URL). If none are left, it retries once with `narrower_query`. If that also fails, the result is a
+  `[TOOL FAILED]` miss naming the query and adding "(the search returned only stories about something
+  else)". Not applied to a Live Feed pin (`hn_story_url`/`hn_story_id`) or to the empty front-page query.
+- *GitHub search* (bare-name repository searches only; not `repo:` lookups or code search): GitHub also
+  matches README text we don't see, so a mix of hits is left alone. Only all-off-topic hits count: one
+  narrower retry (`retry_of=` in the parameters), then the usual §14.23 miss text plus "(The closest hits
+  were about something else.)". This runs before the exact-name confirmation and known-repo ordering
+  (§14.24/§14.25), so `github_read` never reads an off-topic repo.
+- *News* (NewsAPI tier): NewsAPI matches article bodies, so again only all-off-topic results count. They
+  are treated as a miss, which sends the search to the Brave tier as before. Not applied when the Live Feed
+  pins `news_article_url`. Brave results are not gated.
+
+**README cleanup** (`mcp_server/github.py`, `_clean_markdown`), for the README and `.md/.markdown/.mdx`
+paths, before the 4000-char cut. Outside fenced code blocks it removes HTML comments, badge links
+(`[![…](…)](…)`), markdown images, `<img>/<source>/<picture>/<br>/<hr>/<video>`, and other tags (keeping
+their text). It also unescapes entities, drops lines left with only `|`/`·` separators and collapses blank
+runs. Table separator rows (`|---|`) and fenced code are kept. Live: ollama's README now starts "# Ollama
+… Start building with open models" instead of `<p align="center"><a …><img …>`.
+
+**Tests.** `TestHackerNewsRelevance`, `TestGithubSearchRelevance`, the news fallback case in
+`TestNewsQueryDerivation`, and `tests/test_github_readme_cleanup.py`. Several fixtures used placeholder
+results ("Headline", "x", `o/r`) that don't mention their query; these now name the subject. The
+2026-12-11 `clips/metameric` fixture now mentions Localist in its description, because the test is about
+the known-repo lookup, not relevance. 3088 passed. Live: Algolia `Skillworld` → only the Show HN post; a
+made-up name → the honest miss.
+
+### 14.28 Earlier Results as References (2026-12-18)
+
+**Problem.** On 2026-12-18 the headlines turn listed "Show HN: Skillworld – 2,727 agent skills scored…",
+linking `github.com/Hitendra1632/skillworld`. Two minutes later "Find me the Skillworld Hacker News
+article" searched from scratch (and found junk, §14.27). Then "Look up the skillworld repo on Github"
+listed five repos named skillworld, not the one the story linked to. Plan: `PLAN_tool_fetch_targeting.md`,
+Phase C.
+
+**Saving** (`controller_agent._execute_plan`). After dispatch, `result_refs.extract_refs()` pulls up to 12
+references (`title`, `url`, `source`, `tool`) from the turn's successful results: every `• title — source …
+[url]` block of a `search_format` list, and the `Title:/Source:` header of a fetched page. They are put in
+`context["result_refs"]`, and `_answer_log_metadata` stores them as the answer entry's `result_refs`
+metadata next to §14.24's `github_repo`. They are never shown to a model. Both keys, and
+`earlier_results`, are reset at the start of each turn.
+
+**Loading.** On a turn that runs `hacker_news_search`, `news_search` or a GitHub tool,
+`_conversation_result_refs()` reads `context["earlier_results"]` from the conversation log. It covers the
+last 6 answers, newest first, de-duplicated by URL, at most 40.
+
+**Resolving** (`result_refs.py`, pure):
+- `refers_back(instruction)`: a definite reference to one item, "the/that/this … article|story|post|thread|
+  piece|link|headline|item|submission|repo|repository|project" (singular). A phrase containing
+  latest/newest/recent/new/top/breaking doesn't count ("the latest story on Tesla" wants fresh news).
+- `find_story_ref(refs, query, hacker_news=)`: the newest ref whose title mentions the derived query's
+  subject (§14.27 matching). GitHub search listings are never stories. For Hacker News, HN items (HN tool
+  or source, "Show/Ask/Launch HN" title, or an HN item link) win.
+- `find_repo_ref(refs, name)`: the one GitHub repo, linked by an earlier result, whose repo name is the
+  derived GitHub query. If several distinct repos share the name, the single one a story or article linked
+  to wins; otherwise none.
+
+**Per tool** (none of these apply when a caller has already pinned an item, e.g. a Live Feed click):
+- *Hacker News:* on a match, search the ref's exact title pinned to its link (`url=`, plus `story_id` for
+  an HN item link), so a matching story also gets its top comments. The result starts with "(This is the
+  item listed earlier in this conversation: '…'.)" and the parameters show `from_earlier_result=True`.
+  If that finds nothing, the normal search runs.
+- *News:* on a match, the request becomes a pinned article (§14.19): the title is the query and
+  `news_article_url` is the ref's link, which is fetched directly.
+- *GitHub search:* a match plus `refers_back` ("the skillworld repo") is an exact `repo:` lookup noted
+  "(Using owner/repo, the repo an earlier result in this conversation linked to.)". A match without it
+  ("search github for skillworld") puts that repo first, through `_put_known_repo_first`, which now takes
+  the note text. Either way the exact-name confirmation (§14.25) lets `github_read` read it.
+
+**Tests.** `tests/test_result_refs.py` (37: extraction, `refers_back`, matching, dispatcher paths, controller
+save/load). 3127 passed. Live replay with real Algolia and GitHub: "What is Hacker News saying about
+Skillworld?" → the Show HN post. "Look up the skillworld repo on Github." → `repo:Hitendra1632/skillworld`
+with the earlier-result note. "I want a summary of the skillworld repo." → that repo's README.
+
+**Found during the live check.** The `GITHUB_TOKEN` in the dev `backend/.env` is rejected by GitHub (401 on
+`GET /user`). The desktop app's `.env` has a different, valid token. Dev GitHub calls with that `.env`
+loaded fail until the token there is replaced.
+
+### 14.29 No More "I Will Fetch…" (2026-12-18)
+
+Phase E of `PLAN_tool_fetch_targeting.md`, recorded where each piece lives: the prompt note is Slot 5c
+(§3.8); the longer intent-stub rule and `workflow_steps` on every tool turn are in §4 (non-answer guard).
+Together with §14.25 (chat can read a README) this closes the 2026-12-18 turns where the model promised
+a `page_fetch` it could not make.
+
+### 14.30 Targeted News Requests: Top Headlines and Named Outlets (2026-12-18)
+
+**Problem.** "I want you to get live top headlines in the US right now." was a `/v2/everything` keyword
+search, and it returned a basketball preview, a Show HN post and a book promotion. "What top stories is
+TechCrunch running right now?" found nothing there, and the Brave fallback searched the sentence. "What is
+CNBC reporting about Nvidia?", "the front page of the New York Times" and "the biggest business stories"
+never reached `news_search`: no keyword matched, so they were answered from the model's memory. Plan:
+`PLAN_tool_fetch_targeting.md`, Phase F.
+
+**`news_search` (MCP)** gains optional `domains`, `top_headlines`, `country` and `category`. Existing
+callers are unchanged.
+- `top_headlines=True` → `/v2/top-headlines` with `country` (default `us`), an optional `category`
+  (business, entertainment, general, health, science, sports, technology) and `q` only when given.
+  Live-checked 2026-12-18: `country=us` works; `gb` returns 0 on this key, so only `us` is sent.
+- `domains="cnbc.com"` → `/v2/everything` limited to those sites, newest first. `q` may be empty (the
+  outlet's latest stories).
+
+**`news_targets.py`** (pure):
+- `OUTLETS`: about 45 outlets mapped to their domains and front pages. Aliases with a capital letter match
+  case-sensitively ("The Verge", "The Hill", "The Atlantic", "Guardian", "Wired", "Axios", "Vox"), so "on
+  the verge of" or "the economist said" isn't an outlet.
+- `news_request_shape(instruction, query)` works on `_derive_news_query`'s text:
+  - *named outlet* → that outlet's domains, with the topic left once the name is removed;
+  - *top-headlines wording* ("headlines", "top/biggest … stories", "latest/today's … news", "front page")
+    with nothing left but filler, US words or a category → top-headlines `us` plus that category;
+  - *anything else* → a plain search, as before.
+  Another country ("top headlines in the UK") stays a plain search for `UK`, because NewsAPI's
+  top-headlines feed has no data for it.
+
+**Dispatcher** (`_run_news_search`):
+- A Live Feed click (pinned URL or headline) is never reshaped.
+- The §14.27 relevance check is skipped when there is no topic (top headlines, or an outlet's latest).
+- On a miss, Brave searches `NewsShape.fallback_query`, not the sentence: "TechCrunch", "CNBC Nvidia" or
+  "top technology news headlines today US".
+- The outlet's front page (`news_search:outlet_page`) is a last resort after Brave also misses, and only
+  when it extracts to at least `_OUTLET_PAGE_MIN_WORDS` (80) words. Live: readability got 25 words from
+  techcrunch.com, 5 words of ticker labels from cnbc.com, and a 403 from apnews.com. That is why the plan's
+  "front page first" became "web search first".
+
+**Planner** (`_priority3_news`): with no news keyword, two new signals route to `news_search`:
+- a named outlet plus news wording (`_OUTLET_NEWS_WORDING_RE`: reporting, running, covering, says, front
+  page, stories, headlines, articles, wrote, publishing…);
+- `_TOP_STORIES_RE` ("the biggest/top/main/latest … stories").
+"Write me a short story", "My guardian said the stories were true" and "Is Bloomberg a good terminal?"
+are not routed to news.
+
+**Tests.** `tests/test_news_targets.py` (shapes, dispatcher arguments and fallbacks, NewsAPI request
+parameters, planner routing). 3177 passed. Live (real NewsAPI):
+- the 2026-12-18 headlines request → current US top stories (Lutnick/Nvidia, Iran tankers, …);
+- TechCrunch → its own latest stories;
+- CNBC on Nvidia → CNBC's Lutnick/Nvidia coverage;
+- "top tech headlines" → the technology category.
+
+
+### 14.31 End-to-End Replay of the 2026-12-18 Failures (2026-12-18)
+
+The six chat turns that failed on 2026-12-18, plus a TechCrunch and a CNBC prompt, were replayed through
+the real backend (`POST /task`, localist-mcp, live NewsAPI/Algolia/GitHub) on a scratch copy of the
+database, hybrid inference off, on both gemma4:31b-cloud and the local gemma4:12b-mlx. All 8 turns were
+right on both models, and no reply was flagged as a non-answer:
+
+| Prompt | Tool call(s) now made |
+|---|---|
+| live top headlines in the US | `news_search(top_headlines, country=us)` |
+| the Skillworld Hacker News article | `hacker_news_search("Skillworld")` → the Show HN post |
+| look up the skillworld repo | `github_search(repo:Hitendra1632/skillworld)` (from the earlier result) |
+| a "sumary" / "fetch the README and summarize" / "search GitHub for the README" | `github_search` + `github_read(Hitendra1632/skillworld)` → README summarised |
+| TechCrunch top stories | `news_search(domains=techcrunch.com)` |
+| CNBC on Nvidia | `news_search("Nvidia", domains=cnbc.com)` |
+
+On 2026-12-18 the same turns produced a junk HN match (`me the Skillworld`), no README read at all, and two
+62-word "Let me fetch…" replies. One small leftover: answers sometimes credit their source as "web search"
+when it was a named tool; this is wording, not a wrong fetch.

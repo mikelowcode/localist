@@ -27,8 +27,10 @@ don't assume one figure covers both tools:
 
 from __future__ import annotations
 
+import html
 import logging
 import os
+import re
 
 import httpx
 
@@ -43,6 +45,46 @@ _GITHUB_USER_AGENT: str = "localist-mcp"
 _GITHUB_SEARCH_COUNT: int = 5
 _GITHUB_SUMMARY_CHARS: int = 500
 _GITHUB_CONTENT_CHARS: int = 4000
+
+# README cleanup (PLAN_tool_fetch_targeting.md, Phase B, 2026-12-18): many
+# READMEs open with centred HTML, logos and rows of badges, which used a
+# good part of the _GITHUB_CONTENT_CHARS budget before any prose (ollama's
+# starts with <p align="center"><a …><img …>). Outside fenced code blocks:
+# HTML comments, images and badge links go; other tags are removed but their
+# text stays; blank-line runs collapse.
+_MD_COMMENT_RE    = re.compile(r"<!--.*?-->", re.DOTALL)
+_MD_BADGE_LINK_RE = re.compile(r"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)")
+_MD_IMAGE_RE      = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MD_REF_IMAGE_RE  = re.compile(r"!\[[^\]]*\]\[[^\]]*\]")
+_HTML_DROP_RE     = re.compile(r"<(?:img|source|br|hr|picture|/picture|video|/video)\b[^>]*>", re.IGNORECASE)
+_HTML_TAG_RE      = re.compile(r"</?[a-zA-Z][^>]*>")
+_MARKDOWN_SUFFIXES = (".md", ".markdown", ".mdx")
+
+
+def _clean_markdown(text: str) -> str:
+    """README/markdown text without HTML markup, images and badges (see
+    above). Fenced code is left exactly as is."""
+    parts = re.split(r"(^(?:```|~~~).*?^(?:```|~~~)[^\n]*$)", text, flags=re.MULTILINE | re.DOTALL)
+    out: list[str] = []
+    for i, part in enumerate(parts):
+        if i % 2 == 1:
+            out.append(part)
+            continue
+        part = _MD_COMMENT_RE.sub("", part)
+        part = _MD_BADGE_LINK_RE.sub("", part)
+        part = _MD_IMAGE_RE.sub("", part)
+        part = _MD_REF_IMAGE_RE.sub("", part)
+        part = _HTML_DROP_RE.sub("", part)
+        part = _HTML_TAG_RE.sub("", part)
+        part = html.unescape(part).replace("\u00a0", " ")
+        part = "\n".join(line.rstrip() for line in part.split("\n"))
+        # Lines left with only "|"/"·" separators from badge rows. Not
+        # dashes: "|---|---|" is a table's separator row.
+        part = re.sub(r"(?m)^[ \t|·•]*$", "", part)
+        part = re.sub(r"\n{3,}", "\n\n", part)
+        out.append(part)
+    return "".join(out).strip()
+
 _GITHUB_RELEASE_BODY_CHARS: int = 3000
 
 _VALID_SEARCH_KINDS = frozenset({"repositories", "code"})
@@ -214,6 +256,8 @@ async def github_read(owner: str, repo: str, path: str | None = None) -> dict:
         }
 
     text = resp.text
+    if path is None or path.lower().endswith(_MARKDOWN_SUFFIXES):
+        text = _clean_markdown(text)
     truncated = len(text) > _GITHUB_CONTENT_CHARS
     if truncated:
         text = text[:_GITHUB_CONTENT_CHARS] + "…"
