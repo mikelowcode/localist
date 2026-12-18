@@ -383,7 +383,7 @@ LOCALIST_LOG_LEVEL           localist-mcp's root log level. Default: INFO.
 
 ### 14.6 Test Coverage
 
-- `backend/tests/test_mcp_server.py` — direct unit tests for
+- `backend/tests/tools/test_mcp_server.py` — direct unit tests for
   `file_ops`/`url_fetch`/`web_search` plus in-process MCP client session
   tests (`mcp.shared.memory.create_connected_server_and_client_session`)
   against the real `FastMCP` instance, no network server required.
@@ -392,14 +392,14 @@ LOCALIST_LOG_LEVEL           localist-mcp's root log level. Default: INFO.
   unknown-value-raises; `TestWebSearchBraveSuccess`/`TestWebSearchBraveErrors`
   mirror the existing LangSearch test classes for `_web_search_brave()`,
   same `httpx.AsyncClient` mocking idiom (`.get` instead of `.post`).
-- `backend/tests/test_mcp_tool_dispatcher.py` — `MCPToolDispatcher` unit
+- `backend/tests/tools/test_dispatch_*.py` — `MCPToolDispatcher` unit
   tests with `_call_mcp_tool` monkeypatched (success/error/connection-
   failure paths for all three tools, plus the unknown-tool path).
   `TestChart` (§14.8, 2026-07-20) covers `_run_chart`'s three outcomes:
   successful dispatch, retry-recovery (first attempt malformed, retry
   valid), and full failure after both attempts (asserts zero `ToolResult`s
   appended — the accepted-failure contract, not an error path).
-- `backend/tests/test_tool_dispatcher_phase6.py`'s
+- `backend/tests/tools/test_mcp_integration.py`'s
   `TestControllerToolIntegration` class — real subprocess round trips via
   a `localist-mcp` fixture (`localist_mcp_server` /
   `localist_mcp_server_no_langsearch_key`), including the Step 3b corpus
@@ -420,44 +420,44 @@ LOCALIST_LOG_LEVEL           localist-mcp's root log level. Default: INFO.
 - Live verification for each phase is recorded in `sessions-log.md` under
   2026-07-03.
 - `news_search` (§14.9, 2026-07-22) — `TestNewsSearch`
-  (`test_mcp_tool_dispatcher.py`), `TestPlannerP3News`
-  (`test_planner_phase3.py`), and
+  (`test_dispatch_*.py`), `TestPlannerP3News`
+  (`test_planner.py`), and
   `test_news_search_double_miss_triggers_corpus_fallback`
-  (`test_tool_dispatcher_phase6.py`), plus live verification against real
+  (`test_mcp_integration.py`), plus live verification against real
   NewsAPI/Brave traffic — see §14.9 and `sessions-log.md` under 2026-07-22.
 - `github_search`/`github_read` (§14.11, 2026-07-29) —
   `TestGithubSearchSuccess`/`TestGithubSearchErrors`/`TestGithubReadSuccess`/
   `TestGithubReadErrors` plus `TestMCPToolsInProcess` additions
   (`test_mcp_server.py`), `TestGithubSearch`/`TestGithubRead`
-  (`test_mcp_tool_dispatcher.py`), and `TestPlannerP3Github`
-  (`test_planner_phase3.py`), plus live verification against real GitHub
+  (`test_dispatch_*.py`), and `TestPlannerP3Github`
+  (`test_planner.py`), plus live verification against real GitHub
   REST traffic (unauthenticated and, later, with a real classic PAT) —
   see §14.11 and `sessions-log.md` under 2026-07-29.
 - `github_release` (§14.12, 2026-07-29) —
   `TestGithubReleaseSuccess`/`TestGithubReleaseErrors` plus
   `TestMCPToolsInProcess` additions (`test_mcp_server.py`),
-  `TestGithubRelease` (`test_mcp_tool_dispatcher.py` — includes a
+  `TestGithubRelease` (`test_dispatch_github.py` — includes a
   regression test for a real live-caught bug, see §14.12), and
-  `TestPlannerP3GithubRelease` (`test_planner_phase3.py`), plus a
+  `TestPlannerP3GithubRelease` (`test_planner.py`), plus a
   chart+web_search compound-detection regression fix
   (`TestPlannerP3Chart::test_chart_compounds_with_web_search`) and an
   unrelated test's instruction updated after it started correctly
   matching the new routing (`test_tool_results_slot_present_in_prompt`,
-  `test_tool_dispatcher_phase6.py`) — see §14.12 and `sessions-log.md`
+  `test_mcp_integration.py`) — see §14.12 and `sessions-log.md`
   under 2026-07-29.
 - `web_search` → Ollama Cloud second provider (§14.15, 2026-07-31) —
-  `TestWebSearchProviderBranching` (`test_mcp_tool_dispatcher.py`, 9
+  `TestWebSearchProviderBranching` (`test_dispatch_web.py`, 9
   tests) and `TestWebSearchProviderStep3bCorpusFallback`
-  (`test_controller_phase4.py`, 3 tests), plus live verification against
+  (`test_controller.py`, 3 tests), plus live verification against
   the real Ollama Cloud API in both fallback and configured-primary
   modes — see §14.15 and `sessions-log.md` under 2026-07-31.
 - `url_fetch` → Ollama Cloud `web_fetch` fallback tier (§14.16,
-  2026-07-31) — `TestUrlFetchOllamaFallback` (`test_mcp_tool_dispatcher.py`,
+  2026-07-31) — `TestUrlFetchOllamaFallback` (`test_dispatch_web.py`,
   4 tests), plus live verification against the real Ollama Cloud API —
   see §14.16 and `sessions-log.md` under 2026-07-31.
 - `url_fetch` hardening (§14.17, 2026-10-21) — both-tier error
   composition, fallback quality floor and `Via:` rendering
-  (`test_mcp_tool_dispatcher.py`); `TestFetchUrlJavaScriptShell`,
+  (`test_dispatch_*.py`); `TestFetchUrlJavaScriptShell`,
   `TestMsnParseArticleUrl`, `TestMsnLookup`, `TestFetchUrlMsnResolution`
   (`test_mcp_server.py`), plus live verification against real MSN,
   publisher and Ollama Cloud traffic — see §14.17 and `sessions-log.md`
@@ -954,7 +954,7 @@ browser console errors, no tracebacks in `logs/backend.log` /
 bar/line/pie cases, each `validate_chart_arguments()` rejection case, and
 a check that the PNG actually lands on disk at the returned `png_path`,
 plus in-process MCP tool-call wiring tests. `TestPlannerP3Chart`
-(`test_planner_phase3.py`) — every `_CHART_KEYWORDS` phrase (including the
+(`test_planner.py`) — every `_CHART_KEYWORDS` phrase (including the
 2026-07-20 `"turn this into a ..."` additions below) routes to
 `tools_to_call == ["chart"]`; the negative control stays negative; the
 `web_search`-plus-`chart` compound case; two dedicated regression tests
@@ -962,9 +962,9 @@ using the exact `_CORPUS` instruction strings from
 `diagnostics/diag_shadow_chart_toolcall.py` (`chart_keyword_clear`'s pie-
 chart instruction and `chart_semantic_implicit`'s "something visual" one)
 that previously fell through to P6. `TestChart`
-(`test_mcp_tool_dispatcher.py`, §14.6) — successful dispatch,
+(`test_dispatch_*.py`, §14.6) — successful dispatch,
 retry-recovery, full-failure-appends-nothing. `TestChartArtifactMetadata`
-(`test_controller_phase4.py`) — `metadata["chart"]` present and correctly
+(`test_controller.py`) — `metadata["chart"]` present and correctly
 shaped after a successful dispatch, absent (not null) otherwise. Full
 suite grew from 899 (before this feature) to 917 passed across the four
 backend steps, zero regressions at each step; `npm run check` clean
@@ -1109,19 +1109,19 @@ Priority 3-news step are documented at §4.2 (2026-07-22 update), not
 duplicated here; this section covers only the MCP tool and dispatcher
 sides.
 
-**Test coverage.** `TestNewsSearch` (`test_mcp_tool_dispatcher.py`) —
+**Test coverage.** `TestNewsSearch` (`test_dispatch_news.py`) —
 tier-1 success (single result), tier-1 miss falling back to a successful
 Brave result (asserting the same derived query is reused for both tiers),
 both tiers failing, a missing-`NEWSAPI_API_KEY` error triggering the
 fallback the same as a miss, and connection-failure graceful degradation
-across both tiers. `TestPlannerP3News` (`test_planner_phase3.py`, 11
+across both tiers. `TestPlannerP3News` (`test_planner.py`, 11
 tests) — basic keyword match, the other `_NEWS_KEYWORDS` phrasings, wins
 over a `web_search`-only Priority 3 match, `"news"` confirmed absent from
 `_WEB_SEARCH_KEYWORDS`, file_op/url_fetch guards defer to Priority 3,
 Priority 3c (graph-query) still wins over Priority 3-news, Priority 1
 (ingest) still wins, and a no-match fallthrough case.
 `test_news_search_double_miss_triggers_corpus_fallback`
-(`test_tool_dispatcher_phase6.py`) proves, with real embeddings rather
+(`test_mcp_integration.py`) proves, with real embeddings rather
 than a mocked score, that a full tier-1+tier-2 miss still reaches Step
 3b's corpus grounding — the exact case the Step 3b check extension above
 exists for. Full suite: 1042 → 1059 passed, 0 failed.
@@ -1178,8 +1178,8 @@ Left the unfiltered multi-result formatting exactly as-is so other callers are u
 `context["news_article_url"]` key and thread it into the MCP call payload alongside the existing
 `_derive_initial_query()`-resolved query text — `None` when absent.
 
-Verified: full pytest run across `test_mcp_tool_dispatcher.py`, `test_planner_phase3.py`,
-`test_tool_dispatcher_phase6.py`, `test_planner_tool_fallback_classifier.py` — 265 passed, 0
+Verified: full pytest run across `test_dispatch_*.py`, `test_planner.py`,
+`test_mcp_integration.py`, `test_planner_tool_fallback_classifier.py` — 265 passed, 0
 regressions. A standalone script exercised the new logic directly against a mocked NewsAPI response:
 pinned-with-match filters to one article and includes `content`; pinned-with-no-match falls back to the
 unfiltered top-5 with no `content`; unpinned calls are identical to pre-change output. Live NewsAPI
@@ -1276,10 +1276,10 @@ duplicated here.
 **Test coverage.** `TestGithubSearchSuccess`/`TestGithubSearchErrors`/`TestGithubReadSuccess`/
 `TestGithubReadErrors` plus `TestMCPToolsInProcess` additions (`test_mcp_server.py`) — direct unit tests
 against mocked `httpx` responses and in-process MCP session calls, same idioms as every other tool in this
-file. `TestGithubSearch`/`TestGithubRead` (`test_mcp_tool_dispatcher.py`) — dispatcher-level success/miss/
+file. `TestGithubSearch`/`TestGithubRead` (`test_dispatch_github.py`) — dispatcher-level success/miss/
 tool-error/connection-failure paths, `context["github_repo"]`/`context["github_path"]` threading,
 missing-`github_repo` returns an error without ever calling the MCP server. `TestPlannerP3Github`
-(`test_planner_phase3.py`, 8 tests) — mirrors `TestPlannerP3News`'s structure: basic keyword match, other
+(`test_planner.py`, 8 tests) — mirrors `TestPlannerP3News`'s structure: basic keyword match, other
 `_GITHUB_KEYWORDS` phrasings, wins over a `web_search`-only Priority 3 match, file_op/url_fetch guards
 defer to Priority 3, Priority 3c still wins, Priority 1 still wins, no-match fallthrough. Full suite: 1265
 → 1284 passed (Track A's memory_manager/endpoint tests, §7.20, land in the same count).
@@ -1377,10 +1377,10 @@ introduced elsewhere.
 
 **Test coverage.** `TestGithubReleaseSuccess`/`TestGithubReleaseErrors` (`test_mcp_server.py`) — latest and
 tagged fetch, the v-prefix retry in both directions, body truncation, no-releases/tag-not-found/rate-limit
-error taxonomy. `TestGithubRelease` (`test_mcp_tool_dispatcher.py`, 9 tests) — explicit-repo-pin skip,
+error taxonomy. `TestGithubRelease` (`test_dispatch_github.py`, 9 tests) — explicit-repo-pin skip,
 search-then-release chain with shared `workflow_id`, tag omission/override, search-miss/unparseable-result
 error paths, connection failure, and a dedicated regression test for the wrong-URL-resolution bug above.
-`TestPlannerP3GithubRelease` (`test_planner_phase3.py`, 11 tests) — the motivating no-github-keyword case,
+`TestPlannerP3GithubRelease` (`test_planner.py`, 11 tests) — the motivating no-github-keyword case,
 other `_GITHUB_RELEASE_KEYWORDS` phrasings, wins over plain `github_search`, bare "release" confirmed
 *not* triggering it, file_op/url_fetch/chart guards, P3c/P1 still win, no-match fallthrough.
 
@@ -1395,7 +1395,7 @@ pre-existing-test fixes below).
 **Two pre-existing tests updated, not treated as regressions to work around.** `_GITHUB_RELEASE_KEYWORDS`
 firing on "release notes" is by design, not a bug, so two tests whose instructions happened to contain
 that exact phrase needed updating: `test_chart_compounds_with_web_search` needed the chart-keyword guard
-above (a real fix); `test_tool_results_slot_present_in_prompt` (`test_tool_dispatcher_phase6.py`) had its
+above (a real fix); `test_tool_results_slot_present_in_prompt` (`test_mcp_integration.py`) had its
 instruction changed from "What are the latest oMLX release notes?" to "What's the current status of
 oMLX?" — that phrasing now correctly routes to `github_release` instead of `web_search`, a real behavior
 change the user asked for, and the test's own point (a successful tool result reaches `[TOOL RESULTS]`)
@@ -1466,9 +1466,9 @@ comments genuinely exist and were fetched.
 `TestFetchTopComments` (`test_mcp_server.py`) — story formatting, self-post HN-URL fallback, miss
 handling, URL-pin filter + no-match fallback, comment fetch/clean/count-limit/deleted-comment-skip,
 comment-fetch-failure graceful degradation, pinned-vs-unpinned comment-fetch gating.
-`TestHackerNewsSearch` (`test_mcp_tool_dispatcher.py`) — single-call no-fallback shape (mirrors
+`TestHackerNewsSearch` (`test_dispatch_hacker_news.py`) — single-call no-fallback shape (mirrors
 `github_search`), `hn_story_url` context pin-through, connection/tool-error paths.
-`TestPlannerP3HackerNews` (`test_planner_phase3.py`, 8 tests) — keyword variants including bare `"hn"`,
+`TestPlannerP3HackerNews` (`test_planner.py`, 8 tests) — keyword variants including bare `"hn"`,
 wins over web_search-only P3, wins over P3-news (the ordering fix above), file_op/url_fetch guards, P3c/P1
 still win, no-match fallthrough. Full suite: 1330 → 1371 passed across all three build passes.
 
@@ -1505,7 +1505,7 @@ about MiniMax M4" → 0 hits; "MiniMax M4" → 13).
 - **Honest miss:** a miss now carries a plain `[TOOL FAILED]` reason: no story matched, say nothing was
   found, don't describe a story or its comments, and don't say you will search.
 
-**Tests.** `TestHackerNewsSearch` (`test_mcp_tool_dispatcher.py`): the title is the search text with the
+**Tests.** `TestHackerNewsSearch` (`test_dispatch_hacker_news.py`): the title is the search text with the
 pin, the miss reason, 15 framing-strip cases, and whole-word safety. `TestHackerNewsSearchSuccess`
 (`test_mcp_server.py`): `story` vs `front_page` tags.
 
@@ -1540,7 +1540,7 @@ title from its last refresh, so title search can't fully fix this.
 **Tests.** `TestHackerNewsStoryById` (`test_mcp_server.py`, 5): direct read with no search call, a
 renamed title, nested and deleted comments counted correctly, self-post body and URL, 404 falling back
 to the title search, a comment id rejected, a network error returning None. `TestHackerNewsSearch`
-(`test_mcp_tool_dispatcher.py`): `hn_story_id` passed through only when numeric. 2434 → 2443.
+(`test_dispatch_*.py`): `hn_story_id` passed through only when numeric. 2434 → 2443.
 
 **Live (2026-12-03, real Algolia).** `story_id="50747624"` with the stale title returned the renamed
 story, 325 points, 107 comments and its top 3 comments in one request. An unknown id (404) fell back to
@@ -1602,7 +1602,7 @@ single per-query call `_run_web_search()`'s multi-query loop invokes, and which
 `_run_news_search()`'s tier-2 Brave fallback and `_run_research_loop()`'s candidate search *also*
 call. Branching there rather than in any individual caller means all three transparently gained
 Ollama coverage from one change, confirmed by a dedicated cross-call-site test for each of the
-latter two (`test_mcp_tool_dispatcher.py`).
+latter two (`test_dispatch_*.py`).
 
 ```
 WEB_SEARCH_PROVIDER=brave   (default) → Brave first, Ollama Cloud as fallback on empty/failure
@@ -1660,7 +1660,7 @@ provider here.
    connectivity failure into two failed round trips and breaking three existing connectivity tests
    — fixed by the suppression rule above.
 2. `test_web_search_missing_key_triggers_corpus_fallback`
-   (`test_tool_dispatcher_phase6.py`) started making a **live, authenticated call to the real
+   (`test_mcp_integration.py`) started making a **live, authenticated call to the real
    Ollama Cloud API** during the test suite, because its subprocess fixture blanked
    `LANGSEARCH_API_KEY` to force a miss but never blanked `OLLAMA_API_KEY` — the newly-added
    fallback then reached for a real key present in `backend/.env` and got a real network response.
@@ -1671,16 +1671,16 @@ provider here.
    `"web_search:ollama_fallback"`/`"web_search:ollama_primary"` — the identical gap `news_search`
    hit before (§4.6.1's 2026-07-22 update) and fixed the same way: widened to
    `tool_name.startswith("web_search")`, locked in by three new dedicated unit tests (one per tag
-   variant) in `test_controller_phase4.py` rather than left covered only incidentally.
+   variant) in `test_controller.py` rather than left covered only incidentally.
 
-**Test coverage.** `TestWebSearchProviderBranching` (`test_mcp_tool_dispatcher.py`, 9 tests) —
+**Test coverage.** `TestWebSearchProviderBranching` (`test_dispatch_web.py`, 9 tests) —
 unset/explicit-`"brave"` success unaffected (asserting the Ollama mock is never invoked, not just
 inspecting output), Brave-empty triggers fallback, a genuine Brave-side failure with localist-mcp
 reachable triggers fallback, localist-mcp itself unreachable *skips* the fallback, `ollama`-provider
 never calls Brave, `ollama`-provider works with `BRAVE_API_KEY` entirely absent from the
 environment, and two cross-call-site tests (`_run_news_search`'s tier-2 fallback,
 `_run_research_loop`) confirming the same branch fires correctly in both without duplicating it.
-`TestWebSearchProviderStep3bCorpusFallback` (`test_controller_phase4.py`, 3 tests) locks in the
+`TestWebSearchProviderStep3bCorpusFallback` (`test_controller.py`, 3 tests) locks in the
 `startswith()` widening above. Full suite: 1390 → 1402 passed, 0 failed.
 
 **Live verification (2026-07-31).** Against the real running stack (not fixtures): (1) forced a
@@ -1745,7 +1745,7 @@ dropped (no equivalent field) — specifically so a single shared dispatcher-sid
 `_format_fetch_result_text()`, can render both tiers' `"Title: ...\nSource: ...\nWords:
 ...\n\n{body}"` text identically. Nothing downstream can tell which tier answered.
 
-**Test coverage.** `TestUrlFetchOllamaFallback` (`test_mcp_tool_dispatcher.py`, 4 tests) — fetcher
+**Test coverage.** `TestUrlFetchOllamaFallback` (`test_dispatch_web.py`, 4 tests) — fetcher
 success completely unaffected (Ollama mock never invoked), a forced fetcher failure triggers the
 fallback with content landing in the expected field, the real `extraction_failed` error text (not
 an invented "empty" shape) also triggers it, and a standalone check that the
@@ -1839,7 +1839,7 @@ from corpus documents (`conversational_agent.py`), so `via` affects only what th
 `msn_resolve` is statically imported, so the PyInstaller `localist-mcp.spec` (now
 `localist-sidecar.spec`, §22.15) bundles it with no `hiddenimports` change.
 
-**Test coverage.** `test_mcp_tool_dispatcher.py`: both-tier failure composition, unreachable-MCP
+**Test coverage.** `test_dispatch_*.py`: both-tier failure composition, unreachable-MCP
 skips composition, thin fallback treated as failure, `Via:` line rendered only when present;
 `TestUrlFetchOllamaFallback`'s shared mock Ollama body made article-length (it was 4 words, under
 the new floor). `test_mcp_server.py`: `TestFetchUrlJavaScriptShell` (three shell signals, bare
@@ -1929,7 +1929,7 @@ Found while investigating that day's OpenRouter junk replies (§4.6.2). Report:
 - `?id=` still distinguishes articles
 - the pin-miss note and `&amp;` clean-up
 
-`test_mcp_tool_dispatcher.py::TestNewsSearchPinnedArticleFetch`:
+`test_dispatch_news.py::TestNewsSearchPinnedArticleFetch`:
 - the clicked URL is fetched instead of the copy
 - fallback when that fetch fails, with no second fetch
 - the fetch also happens on the Brave-fallback path
@@ -2005,8 +2005,8 @@ missing search key is still named first.
 about 30 s plus 3 Ollama calls before. Blocked and paywalled pages don't retry. A direct fetch that
 times out twice and then searches and fetches a copy takes about 30 s.
 
-**Tests** (`test_mcp_tool_dispatcher.py`).
-- An autouse `_search_key_saved` fixture (also in `test_tool_dispatcher_phase6.py`) sets
+**Tests** (`test_dispatch_*.py`).
+- An autouse `_search_key_saved` fixture (also in `test_mcp_integration.py`) sets
   `SEARCH_PROVIDER=brave` and a placeholder `BRAVE_API_KEY`. Before it, whether a key was present
   depended on test order: importing `main` loads the real `backend/.env`. 38 tests failed in the
   full run but passed alone.
@@ -2190,11 +2190,11 @@ case before this and showed "P6 · Inference"; they are now labelled by command 
 
 #### 14.21.7 Tests and live verification
 
-- `tests/test_mcp_wikipedia.py`: tools, rate limiting, link parsing, article arrangement and the
+- `tests/tools/test_mcp_wikipedia.py`: tools, rate limiting, link parsing, article arrangement and the
   `fetch_url` resolver.
-- `tests/test_wikipedia_routing.py`: Planner route, P0, query derivation, dispatcher fallback,
+- `tests/routing/test_wikipedia_routing.py`: Planner route, P0, query derivation, dispatcher fallback,
   `_URL_RE`, match rule, background, and the research loop.
-- One controller test in `tests/test_tool_dispatcher_phase6.py`: the double miss reaches the corpus
+- One controller test in `tests/tools/test_mcp_integration.py`: the double miss reaches the corpus
   fallback. Checked by mutation: it fails without the Step 3b clause.
 
 2205 → 2381 tests.
@@ -2231,7 +2231,7 @@ the consumers read it:
 - `enrich` is stored as asked even while `enabled` is off. It only acts when both are on, and keeping
   it means switching Wikipedia back on restores it.
 
-The UI is in §7.33. Tests: `tests/test_wikipedia_settings.py` (16).
+The UI is in §7.33. Tests: `tests/api/test_wikipedia_settings.py` (16).
 
 **Live (2026-11-16).**
 
@@ -2290,9 +2290,9 @@ The note is added to the prompt only, in both the main build and the non-answer 
 never added to `dispatched_tool_results`, so metadata, the step view and Step 3b are unaffected.
 
 **Tests.**
-- `tests/test_wikipedia_settings.py::TestWikipediaNotConsultedRule`: named or not named, each kind of
+- `tests/api/test_wikipedia_settings.py::TestWikipediaNotConsultedRule`: named or not named, each kind of
   Wikipedia text, a failed lookup, the turned-off wording, and rendering in the slot.
-- Two end-to-end prompt tests in `tests/test_tool_dispatcher_phase6.py`. The "off" test fails when
+- Two end-to-end prompt tests in `tests/tools/test_mcp_integration.py`. The "off" test fails when
   the note is removed (mutation-checked).
 
 2397 → 2415 tests.
@@ -2366,9 +2366,9 @@ raw — no files (folder: raw)
 the user's choice (2026-12-08).
 
 **Verified.**
-- Tests: `tests/test_list_files_tool.py` (36: resolution, filters, titles, the tool directly and
+- Tests: `tests/tools/test_list_files_tool.py` (36: resolution, filters, titles, the tool directly and
   over an in-memory MCP session, formatting and cut-offs, the dispatcher branch) and
-  `tests/test_list_files_routing.py` (65, §4.2 Priority 2b). Full suite 2,653 passed.
+  `tests/routing/test_list_files_routing.py` (65, §4.2 Priority 2b). Full suite 2,653 passed.
 - Frozen sidecar: `scripts/smoke_test_sidecar.sh` passed; `list_files` called on the frozen
   localist-mcp against a throwaway data folder returned the right list.
 - Live in dev, through `/task/stream` in a throwaway conversation (deleted afterwards, no episodes
@@ -2445,7 +2445,7 @@ persona's own "If a tool fails…" line is user data (`wiki/persona.md`).
 
 **Verified.**
 - Tests: `TestGithubOwnerRepoExtraction`, `TestGithubTypedOwnerRepo`, `TestGithubQueryDerivation` and
-  `TestGithubMissReachesModel` (`test_mcp_tool_dispatcher.py`), plus the §4.2 statement-guard tests.
+  `TestGithubMissReachesModel` (`test_dispatch_github.py`), plus the §4.2 statement-guard tests.
   The full suite passed 2,929.
 - Live, through the real dispatcher → dev localist-mcp → GitHub (unauthenticated; the dev `.env` token
   had gone stale with a 401):
@@ -2523,7 +2523,7 @@ mikelowcode/localist, the repo named earlier in this conversation.)", or "…the
   wording.
 
 **Verified.**
-- Tests: `tests/test_github_remembered_repo.py`, 68 tests: rules, the conversation scan, confirmation,
+- Tests: `tests/tools/test_github_remembered_repo.py`, 68 tests: rules, the conversation scan, confirmation,
   dispatcher order, known and owned repos, the merge, controller turns through `handle_task` with a real
   `MemoryManager`, and the login cache. The full suite passed 2,997.
 - Live (in-memory conversations, real planner, real GitHub, gemma4:31b-cloud; the watched list read-only
@@ -2622,7 +2622,7 @@ step:
 
 `web_search` and `research` are unchanged; they keep `_derive_initial_query`.
 
-**Tests.** `tests/test_query_text.py`, `TestNewsQueryDerivation`, `TestGithubQueryPreamble`, and new HN
+**Tests.** `tests/tools/test_query_text.py`, `TestNewsQueryDerivation`, `TestGithubQueryPreamble`, and new HN
 cases (the 2026-12-18 turn). Three expectations changed for the better: "posts about Zig" → `Zig`, "rust
 today" → `rust`, "some obscure" → `obscure`. 3074 passed. Live: Algolia `Skillworld` → the Show HN post
 first (linking to `github.com/Hitendra1632/skillworld`); NewsAPI `TechCrunch` → current TechCrunch stories.
@@ -2670,7 +2670,7 @@ runs. Table separator rows (`|---|`) and fenced code are kept. Live: ollama's RE
 … Start building with open models" instead of `<p align="center"><a …><img …>`.
 
 **Tests.** `TestHackerNewsRelevance`, `TestGithubSearchRelevance`, the news fallback case in
-`TestNewsQueryDerivation`, and `tests/test_github_readme_cleanup.py`. Several fixtures used placeholder
+`TestNewsQueryDerivation`, and `tests/tools/test_github_readme_cleanup.py`. Several fixtures used placeholder
 results ("Headline", "x", `o/r`) that don't mention their query; these now name the subject. The
 2026-12-11 `clips/metameric` fixture now mentions Localist in its description, because the test is about
 the known-repo lookup, not relevance. 3088 passed. Live: Algolia `Skillworld` → only the Show HN post; a
@@ -2718,7 +2718,7 @@ last 6 answers, newest first, de-duplicated by URL, at most 40.
   ("search github for skillworld") puts that repo first, through `_put_known_repo_first`, which now takes
   the note text. Either way the exact-name confirmation (§14.25) lets `github_read` read it.
 
-**Tests.** `tests/test_result_refs.py` (37: extraction, `refers_back`, matching, dispatcher paths, controller
+**Tests.** `tests/tools/test_result_refs.py` (37: extraction, `refers_back`, matching, dispatcher paths, controller
 save/load). 3127 passed. Live replay with real Algolia and GitHub: "What is Hacker News saying about
 Skillworld?" → the Show HN post. "Look up the skillworld repo on Github." → `repo:Hitendra1632/skillworld`
 with the earlier-result note. "I want a summary of the skillworld repo." → that repo's README.
@@ -2780,7 +2780,7 @@ callers are unchanged.
 "Write me a short story", "My guardian said the stories were true" and "Is Bloomberg a good terminal?"
 are not routed to news.
 
-**Tests.** `tests/test_news_targets.py` (shapes, dispatcher arguments and fallbacks, NewsAPI request
+**Tests.** `tests/tools/test_news_targets.py` (shapes, dispatcher arguments and fallbacks, NewsAPI request
 parameters, planner routing). 3177 passed. Live (real NewsAPI):
 - the 2026-12-18 headlines request → current US top stories (Lutnick/Nvidia, Iran tankers, …);
 - TechCrunch → its own latest stories;

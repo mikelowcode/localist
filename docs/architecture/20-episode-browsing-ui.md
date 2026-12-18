@@ -57,7 +57,7 @@ was `chat_turns` having zero embedding infrastructure at all, not `episodes`.
 
 Test coverage: `test_chat_turns_semantic_search.py` (migration, embed-on-write, provenance
 seed/mismatch/reembed, semantic scoring/ranking/pagination/fallback, date-range and
-has-tool-result filters in both modes), `test_main_chat_turns_semantic_endpoint.py` (the two new/
+has-tool-result filters in both modes), `test_chat_turns_endpoints.py` (the two new/
 extended endpoints), extensions to `test_chat_turns_schema.py`'s `TestGetChatTurns`.
 
 ### 20.3 Backend — Research-Loop `workflow_id` (Phase 2)
@@ -146,11 +146,11 @@ functionality was lost; see §12.7's closed Open Item 4 for the full before/afte
 ### 20.8 Test Coverage
 
 Backend: 987 → 1042 passed (+55), 0 failed, across all three backend phases — see §20.2's
-`test_chat_turns_semantic_search.py`/`test_main_chat_turns_semantic_endpoint.py`, §20.3's
-`workflow_id` coverage in `test_mcp_tool_dispatcher.py::TestResearchLoop` and
-`test_controller_phase4.py::TestWorkflowStepsMetadata`, §20.4's multi-diff verification tests in
-`test_controller_phase4.py`/`test_chat_turns_schema.py`/`test_wiki_apply_diff_endpoint.py`, and
-§20.5's `task_id`-filter tests in `test_memory_phase1.py`/`test_main_memory_episodes.py`.
+`test_chat_turns_semantic_search.py`/`test_chat_turns_endpoints.py`, §20.3's
+`workflow_id` coverage in `test_dispatch_research.py::TestResearchLoop` and
+`test_controller.py::TestWorkflowStepsMetadata`, §20.4's multi-diff verification tests in
+`test_controller.py`/`test_chat_turns_schema.py`/`test_wiki_apply_diff_endpoint.py`, and
+§20.5's `task_id`-filter tests in `test_memory_manager.py`/`test_main_memory_episodes.py`.
 
 Frontend: no automated test coverage — no test framework exists in this repo (§12.7 Open Item 3,
 still open, not introduced by this feature). Verified via `svelte-check` (0 errors) and
@@ -229,10 +229,10 @@ the separate `EpisodicMemoryWriter` class (`_write_memory_md()`/`regenerate_memo
 in startup. If `episodes_retracted > 0`, `lifespan()` also constructs an `EpisodicMemoryWriter` and
 calls `regenerate_memory_md()`, per the note above.
 
-**Test coverage:** new `backend/tests/test_retention_sweep.py` (no-preset/`"forever"` no-op,
+**Test coverage:** new `backend/tests/memory/test_retention_sweep.py` (no-preset/`"forever"` no-op,
 mixed-age chat_turns+episodes sweep, already-retracted episodes not double-counted, idempotency).
-`test_chat_turns_schema.py` and `test_main_task_chat_turns.py` updated in place for the rename
-(table/method/endpoint names); `test_memory_manager_github_watch.py`/`test_memory_manager_hacker_news.py`'s
+`test_chat_turns_schema.py` and `test_chat_turns_endpoints.py` updated in place for the rename
+(table/method/endpoint names); `test_feed_tables.py`/`test_feed_tables.py`'s
 minimal synthetic pre-v13 DB fixtures (no `episodes` table) surfaced a real bug in the first version
 of the v12→v13 migration/self-heal blocks — the new `CREATE INDEX ... ON episodes(created_at)` was
 unconditional and failed with `no such table: episodes` against those fixtures; fixed by gating the
@@ -261,10 +261,10 @@ card, reusing the existing generic `runAction()`/`ActionState` machinery already
 approve/reject. The read-only `/episodes` browsing route (§20.6) is unaffected — it only ever
 surfaces `status='active'` rows by design.
 
-Test coverage: `backend/tests/test_memory_phase1.py`'s new `TestReactivate` class (writer-level:
+Test coverage: `backend/tests/memory/test_memory_manager.py`'s new `TestReactivate` class (writer-level:
 basic reactivate, no-ops on active/pending/nonexistent rows, idempotency, rejected-pending rows
 treated the same as retract()-retracted ones, supersede-on-reactivate, MEMORY.md regeneration) and
-`backend/tests/test_main_memory_episodes.py`'s new `TestReactivateEndpoint`/
+`backend/tests/api/test_main_memory_episodes.py`'s new `TestReactivateEndpoint`/
 `TestReactivateEndpointGraphHook` classes (endpoint-level, mirroring the existing
 `TestApproveEndpoint`/`TestApproveEndpointGraphHook` structure). Full suite: 1390 passed, 0 failed.
 
@@ -325,7 +325,7 @@ Retention" card on `/settings` (§7.10) becomes two clearly-labeled segmented co
 conceptual settings area, just no longer one literal shared value — each reuses the same
 `EVICTION_PRESETS` option list and the existing `.segmented`/`.seg-btn` styling, no new CSS.
 
-**Test coverage.** `backend/tests/test_retention_sweep.py`: existing coupled-behavior tests updated
+**Test coverage.** `backend/tests/memory/test_retention_sweep.py`: existing coupled-behavior tests updated
 to set both presets explicitly where that's genuinely what they're testing; new
 `TestPresetsAreIndependent` (setting one preset never touches the other table, in either direction;
 different values for each are honored independently), `TestEpisodeRetentionPresetAccessors` (direct
@@ -333,7 +333,7 @@ get/set unit tests, mirroring `test_chat_turns_schema.py`'s chat-side coverage),
 `TestSchemaV16Migration` (a real v15 on-disk database — not a mock — with an existing
 `eviction_preset='30d'` row, migrated by opening it with `MemoryManager`, asserting the value
 survives untouched and `episode_eviction_preset` lands at `'forever'`; a fresh DB gets both columns
-directly). `test_main_task_chat_turns.py`'s `TestRetentionSettingsEndpoints` extended for the new
+directly). `test_chat_turns_endpoints.py`'s `TestRetentionSettingsEndpoints` extended for the new
 independent-update semantics (setting one field leaves the other's current value in the response;
 both fields validated independently; a later call omitting a previously-set field doesn't reset it).
 Full suite: 1571 passed, 0 failed.

@@ -207,7 +207,7 @@ up this", "look that up", etc.) and did not cover the "Can/Could you + look up/l
   adversarial negatives, so the margin to the new 0.60 line was unknown; any live false positive
   on `lookup_request` was named as the trigger to re-examine.
 
-Six tests added to `TestPriority3SemanticGating` in `test_planner_phase3.py` covering the new
+Six tests added to `TestPriority3SemanticGating` in `test_planner.py` covering the new
 templates, unchanged original templates, updated threshold values, and boundary behavior at both
 sides of the new 0.60 line.
 
@@ -244,7 +244,7 @@ independently removable, with no impact on the gate logic itself.
 
 *Verification chain:*
 
-1. **Unit tests (+7):** `TestIdentityCapabilityNegativeFilter` in `test_planner_phase3.py` —
+1. **Unit tests (+7):** `TestIdentityCapabilityNegativeFilter` in `test_planner.py` —
    five tests confirming `_semantic_search_intent()` returns `None` for each phrase; one
    confirming `_priority3_tool("who are you?")` returns `None` end-to-end; one non-regression
    test confirming the 2026-06-25 incident utterances still fire the gate (lookup_request=0.62
@@ -303,7 +303,7 @@ collisions found in testing.
 
 *Verification:*
 
-1. **Unit tests (+11):** `TestGreetingFalsePositiveFilter` in `test_planner_phase3.py` — 4
+1. **Unit tests (+11):** `TestGreetingFalsePositiveFilter` in `test_planner.py` — 4
    membership tests (one per new phrase); 4 behavioral tests confirming `_semantic_search_intent()`
    returns `None` for the confirmed-live utterance forms ("Hey LORA!", "hi there", "what's up?",
    "hey lora?", the last confirming the substring check is not tail-anchored); 1 non-regression
@@ -382,7 +382,7 @@ being treated as settled. Any confirmed live false negative on `explicit_search_
 misses a genuine explicit-search instruction in the 0.68–0.72 band) is the trigger to revisit.
 Not a permanently closed item.
 
-Tests (+9 net in `test_planner_phase3.py`, file-scoped count 101 → 110): 2 stale-comment-only
+Tests (+9 net in `test_planner.py`, file-scoped count 101 → 110): 2 stale-comment-only
 fixes (pass/fail unchanged); 2 existing tests updated for the template and threshold changes
 (flagged pass→fail in docstrings); new class `TestSet1TemplateFix20260628` (8 tests): 3 Cat C
 true-positive gate assertions, 2 Cat D fixed-false-positive assertions (no longer fire under
@@ -464,10 +464,10 @@ conflated with the shipped threshold/template fix.
 ### 10.5 Test Suite
 
 Current state: **436 + 9 = ~445 tests, 0 failures** (436 verified fresh 2026-06-27; +9 net in
-`test_planner_phase3.py` from the 2026-06-28 session, file-scoped count confirmed 101 → 110;
+`test_planner.py` from the 2026-06-28 session, file-scoped count confirmed 101 → 110;
 full-suite re-run not performed for that session).
 
-The classifier was built across four sequential slots (all in `backend/tests/test_planner_phase3.py`),
+The classifier was built across four sequential slots (all in `backend/tests/routing/test_planner.py`),
 then extended in two later sessions:
 
 | Slot / Session | Purpose | Before | After | Net |
@@ -477,10 +477,10 @@ then extended in two later sessions:
 | Fix 1 (2026-06-22) | Live gating via `_SEMANTIC_GATE_THRESHOLDS`; first routing change in `_priority3_tool()` | 331 | 336 | +5 |
 | Fix 2 (2026-06-22) | "web search" and "do a search" added to `_WEB_SEARCH_KEYWORDS` | 336 | 339 | +3 |
 | OI 3 update A+B (2026-06-25) | `lookup_request` template expansion (5→9) and threshold lowering (0.65→0.60); 6 new tests in `TestPriority3SemanticGating` | 339 | 345 | +6 |
-| P4a removal (2026-06-26) | `_priority4a_identity()` / `force_rag` removed; −3 deleted, +16 added across `test_planner_phase3.py` and `test_controller_phase4.py` — see §8.8 OI 12 for full breakdown | 405* | 418 | +13 |
-| OI 3 update 2026-06-26 | `_SEARCH_NEGATIVE_FILTER` identity/capability additions; `TestIdentityCapabilityNegativeFilter` in `test_planner_phase3.py` | 418 | 425 | +7 |
-| OI 3 update 2026-06-27 | `_SEARCH_NEGATIVE_FILTER` greeting-form additions; `TestGreetingFalsePositiveFilter` in `test_planner_phase3.py` (4 membership + 4 behavioral short-circuit + 1 non-regression + 2 documented-gap) | 425 | 436 | +11 |
-| OI 3 update 2026-06-28 | `lookup_request` Candidate Set 1 template replacement; ESA threshold 0.68→0.72; `TestSet1TemplateFix20260628` (8 new tests); 2 stale-comment fixes; 2 pass→fail updates in existing tests — all in `test_planner_phase3.py` (file-scoped: 101→110; full-suite not re-run) | 436 | ~445 | +9 |
+| P4a removal (2026-06-26) | `_priority4a_identity()` / `force_rag` removed; −3 deleted, +16 added across `test_planner.py` and `test_controller.py` — see §8.8 OI 12 for full breakdown | 405* | 418 | +13 |
+| OI 3 update 2026-06-26 | `_SEARCH_NEGATIVE_FILTER` identity/capability additions; `TestIdentityCapabilityNegativeFilter` in `test_planner.py` | 418 | 425 | +7 |
+| OI 3 update 2026-06-27 | `_SEARCH_NEGATIVE_FILTER` greeting-form additions; `TestGreetingFalsePositiveFilter` in `test_planner.py` (4 membership + 4 behavioral short-circuit + 1 non-regression + 2 documented-gap) | 425 | 436 | +11 |
+| OI 3 update 2026-06-28 | `lookup_request` Candidate Set 1 template replacement; ESA threshold 0.68→0.72; `TestSet1TemplateFix20260628` (8 new tests); 2 stale-comment fixes; 2 pass→fail updates in existing tests — all in `test_planner.py` (file-scoped: 101→110; full-suite not re-run) | 436 | ~445 | +9 |
 | **Total** | | **318** | **~445** | **+127** |
 
 \* The P4a-removal row uses 405 as its before-count because that was the confirmed baseline at the start of that session. The gap between 345 (OI 3 update A+B) and 405 reflects tests added across unrelated sessions (§8, §9, and other §8.8 close-outs) not tracked in this table.

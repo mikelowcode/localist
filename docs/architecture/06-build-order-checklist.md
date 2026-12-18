@@ -21,12 +21,12 @@ No item is begun until all items above it are complete and tested.
 > `fetcher/__init__.py`, `fetcher/main.py`, `fetcher/models.py`,
 > `fetcher/client.py`, `fetcher/extractor.py`,
 > `wiki_doc.py` (new), `build_graph.py` (new), `requirements.txt`,
-> `tests/test_memory_phase1.py`, `tests/test_prompt_builder.py`,
-> `tests/test_planner_phase3.py`, `tests/test_controller_phase4.py`,
-> `tests/test_episodic_phase5.py`, `tests/test_tool_dispatcher_phase6.py`,
-> `tests/test_integration_phase7.py`,
-> `tests/test_wiki_doc.py` (new), `tests/test_wiki_agent.py` (new),
-> `tests/test_build_graph.py` (new).
+> `tests/memory/test_memory_manager.py`, `tests/prompt/test_prompt_builder.py`,
+> `tests/routing/test_planner.py`, `tests/agents/test_controller.py`,
+> `tests/memory/test_episodic.py`, `tests/tools/test_mcp_integration.py`,
+> `tests/agents/test_pipeline.py`,
+> `tests/wiki/test_wiki_doc.py` (new), `tests/wiki/test_wiki_agent.py` (new),
+> `tests/wiki/test_graph.py` (new).
 >
 > **Post-Phase-7 architectural changes (all reflected above):**
 >
@@ -83,11 +83,11 @@ No item is begun until all items above it are complete and tested.
 >   `content` string, not raw instruction (see §2.8)
 >
 > *Graph Retrieval Layer Phase A/B:*
-> - `wiki_doc.py` added: `parse_wiki_doc()` / `load_wiki_doc()` returns `ParsedWikiDoc(frontmatter, body, links)`; PyYAML parses ISO dates as `datetime.date`; 12 tests in `tests/test_wiki_doc.py`
+> - `wiki_doc.py` added: `parse_wiki_doc()` / `load_wiki_doc()` returns `ParsedWikiDoc(frontmatter, body, links)`; PyYAML parses ISO dates as `datetime.date`; 12 tests in `tests/wiki/test_wiki_doc.py`
 > - `controller_agent.py`: `_load_persona()` and `_load_user_profile()` now strip frontmatter via `parse_wiki_doc()` / `load_wiki_doc()` before operating on body; verified zero-behavior-change for current `lora-persona.md` and `wiki/users/michael.md`; `PyYAML>=6.0` added to `requirements.txt`
-> - `wiki_agent.py`: `_validate_links()` added — scans Mapped Pages (H3) and Related Pages (H2) only; normalization `link_text.lower().replace(" ", "-")`; wired between `parse_model_xml()` and journaling; flagged links appear in `AgentResult.output["unresolved_links"]` and are logged as warnings; page content is never modified; 8 tests in `tests/test_wiki_agent.py` (new); `_FakeRuntime` established as convention for `run()` tests
-> - `memory_manager.py`: `graph_nodes` and `graph_edges` tables added as v2→v3 migration (`_SCHEMA_VERSION = 3`); four new public methods: `upsert_graph_node()`, `upsert_graph_edge()`, `clear_graph_for_doc()`, `clear_graph_edges()`; 6 new tests in `TestGraphSchema` class in `tests/test_memory_phase1.py`
-> - `build_graph.py` added: offline two-pass link-graph builder; same normalization rule as `_validate_links()`; same-page-same-target duplicate links collapse to one edge row per `(source_doc_path, target_path)` pair; whole-corpus `clear_graph_edges()` between passes; `doc_path` uses absolute resolved paths matching `document_index.path` convention; 10 tests in `tests/test_build_graph.py` (new)
+> - `wiki_agent.py`: `_validate_links()` added — scans Mapped Pages (H3) and Related Pages (H2) only; normalization `link_text.lower().replace(" ", "-")`; wired between `parse_model_xml()` and journaling; flagged links appear in `AgentResult.output["unresolved_links"]` and are logged as warnings; page content is never modified; 8 tests in `tests/wiki/test_wiki_agent.py` (new); `_FakeRuntime` established as convention for `run()` tests
+> - `memory_manager.py`: `graph_nodes` and `graph_edges` tables added as v2→v3 migration (`_SCHEMA_VERSION = 3`); four new public methods: `upsert_graph_node()`, `upsert_graph_edge()`, `clear_graph_for_doc()`, `clear_graph_edges()`; 6 new tests in `TestGraphSchema` class in `tests/memory/test_memory_manager.py`
+> - `build_graph.py` added: offline two-pass link-graph builder; same normalization rule as `_validate_links()`; same-page-same-target duplicate links collapse to one edge row per `(source_doc_path, target_path)` pair; whole-corpus `clear_graph_edges()` between passes; `doc_path` uses absolute resolved paths matching `document_index.path` convention; 10 tests in `tests/wiki/test_graph.py` (new)
 > - Validation run against real 5-document corpus: 5 nodes, 11 edges, 8 resolved, 3 unresolved — see §8.7
 >
 > *Web search provider abstraction (Brave Search) — 2026-07-09:*
@@ -105,7 +105,7 @@ No item is begun until all items above it are complete and tested.
 >   planner/dispatcher/LORA by design
 > - `backend/.env.example` / `backend/.env`: `SEARCH_PROVIDER` and
 >   `BRAVE_API_KEY` added alongside the existing `LANGSEARCH_API_KEY`
-> - `backend/tests/test_mcp_server.py`: provider-dispatch tests added
+> - `backend/tests/tools/test_mcp_server.py`: provider-dispatch tests added
 >   (`TestWebSearchProviderDispatch`, `TestWebSearchBraveSuccess`/`Errors`)
 > - Persona fix: `wiki/lora-persona.md`'s "Web search" tool description
 >   hardcoded "It returns real results from LangSearch" — false, and a
@@ -122,7 +122,7 @@ No item is begun until all items above it are complete and tested.
 >   fetch, so it fails loud rather than being caught by the existing
 >   broad except-clause and silently downgrading to "proceeding without
 >   persona." Tests added to `TestLoadPersonaWikiDoc` in
->   `tests/test_controller_phase4.py`.
+>   `tests/agents/test_controller.py`.
 > - Test-isolation fix (a pre-existing bug, not part of the provider swap
 >   itself): `mcp_server/main.py`'s import-time `load_dotenv()` leaks the
 >   real `SEARCH_PROVIDER`/`BRAVE_API_KEY`/`LANGSEARCH_API_KEY` from
@@ -131,8 +131,8 @@ No item is begun until all items above it are complete and tested.
 >   tests — and, combined with a live `localist-mcp` reachable locally
 >   (`start_localist.sh`) plus a real, working `BRAVE_API_KEY`, causing
 >   genuine live network calls to the Brave Search API during
->   `pytest tests/`. Affected 5 tests across `tests/test_controller_phase4.py`
->   and `tests/test_tool_dispatcher_phase6.py`, two of which were previously
+>   `pytest tests/`. Affected 5 tests across `tests/agents/test_controller.py`
+>   and `tests/tools/test_mcp_integration.py`, two of which were previously
 >   silent/vacuous (`if "[TOOL RESULTS]" in prompt:` guards masking the
 >   missing assertion, rather than failing outright). Fixed via a new
 >   `backend/tests/conftest.py` autouse fixture (`monkeypatch.delenv` for all

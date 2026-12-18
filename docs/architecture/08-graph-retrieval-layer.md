@@ -58,7 +58,7 @@ cause `route()` to return before P3c ever ran. The implemented ordering checks P
 first, with P3c's inline guard (checking only `_FILE_OP_KEYWORDS`/`_FETCH_KEYWORDS`/
 URL-regex — deliberately not `_WEB_SEARCH_KEYWORDS`) deferring to P3 only when
 file_op or url_fetch signals are present. Locked in by `test_p3c_beats_web_search_p3`
-in `tests/test_planner_phase3.py`, which would fail under the naive "after
+in `tests/routing/test_planner.py`, which would fail under the naive "after
 `_priority3_tool()`" ordering.
 
 **Explicitly deferred:**
@@ -423,7 +423,7 @@ appeared in any of the three. Normal (non-identity) RAG path confirmed unaffecte
 `query_corpus(doc_type=None)` returns `raw/` documents as before; the `doc_type="wiki"` filter is
 applied only when `force_rag=True`.
 
-*Test suite:* 286 → 288 (+2 tests in `test_controller_phase4.py`, class
+*Test suite:* 286 → 288 (+2 tests in `test_controller.py`, class
 `TestForceRagDocTypeFilter`: `test_force_rag_true_calls_query_corpus_with_wiki_doc_type` and
 `test_force_rag_false_calls_query_corpus_with_no_doc_type_filter`), 0 failures.
 
@@ -535,7 +535,7 @@ backend end-to-end through its HTTP endpoint — the backend was not running at 
 shape that was tested, so divergence risk is low, but this was not a full HTTP-level confirmation
 and is recorded as such rather than overstated.
 
-*Test suite:* 339 → 342 (+3 tests in `tests/test_memory_phase1.py`, class `TestQueryHash`:
+*Test suite:* 339 → 342 (+3 tests in `tests/memory/test_memory_manager.py`, class `TestQueryHash`:
 hash differs for `doc_type=None` vs `"wiki"`, differs for `"wiki"` vs `"raw"`, and is stable for
 identical inputs), 0 failures.
 
@@ -571,7 +571,7 @@ matching the function's name and its documented position in the evaluation order
 correction.
 
 *Test suite:* 288 → 289 (+1: `test_p4a_identity_returns_priority_4` in
-`tests/test_planner_phase3.py`, class `TestPlannerPriorities`), 0 failures.
+`tests/routing/test_planner.py`, class `TestPlannerPriorities`), 0 failures.
 
 *Note: P4a, and the `force_rag` mechanism these three Open Items (8, 9, 10) describe, were removed entirely on 2026-06-26 — see Open Item 12 below.*
 
@@ -820,7 +820,7 @@ intended) is the signal to revisit this value.
 
 All three routed via `_priority3_tool()`'s semantic-gate path, confirming Priority 3 evaluates and
 short-circuits `route()` before Priority 4 is ever reached on these turns. Test suite (file-scoped,
-`tests/test_planner_phase3.py`): 65 → 69 (template addition) → 71 (threshold adjustment + two new
+`tests/routing/test_planner.py`): 65 → 69 (template addition) → 71 (threshold adjustment + two new
 boundary tests), 0 failures throughout. Note: these are file-scoped counts, not full-suite figures —
 the last confirmed full-suite total remains 339 (2026-06-22); a full-suite re-run to establish the
 current project-wide total has not yet been done.
@@ -854,7 +854,7 @@ I know from training, which may be stale or incomplete."), and `output["grounded
 are forced to `False`/`[]` regardless of what they would otherwise have been — confirmed by dedicated
 tests that the guard overrides a real `plan.fetch_rag=True` on the prebuilt path and a real
 corpus-hit-derived `grounded=True` on the legacy path. No retry is attempted. New test file
-`tests/test_conversational_agent_toolcall_guard.py`: 0 → 36, 0 failures.
+`tests/agents/test_conversational_agent.py`: 0 → 36, 0 failures.
 
 **What this closes and what it does not.** This closes Open Item 11's user-facing impact: a turn that
 fabricates this pattern can no longer surface the malformed string to the user, store it in working
@@ -931,15 +931,15 @@ was deliberately not re-diagnosed as part of this removal.
 - **Confirmed zero remaining functional references:** `grep -rn "force_rag" backend/` returns
   zero results outside of test docstrings describing the removed behavior.
 
-*Tests removed (3):* `test_p4a_identity_returns_priority_4` (`test_planner_phase3.py`
+*Tests removed (3):* `test_p4a_identity_returns_priority_4` (`test_planner.py`
 `TestPlannerPriorities`) and both tests in `TestForceRagDocTypeFilter`
-(`test_controller_phase4.py`). All three asserted behavior of code that no longer exists;
+(`test_controller.py`). All three asserted behavior of code that no longer exists;
 all were deleted, not adapted. Two incidental fixture fixes were also required and made
-(`force_rag=False` removed from two `_make_*_plan()` helpers in `test_controller_phase4.py`
+(`force_rag=False` removed from two `_make_*_plan()` helpers in `test_controller.py`
 that would have raised `TypeError` post-removal) — not counted in the deletion total.
 
 *Tests added (16):* 13 in new class `TestFormerP4aIdentityPhrasingsRouteToPSix`
-(`test_planner_phase3.py`) — one per former `_IDENTITY_KEYWORDS` phrase, asserting the
+(`test_planner.py`) — one per former `_IDENTITY_KEYWORDS` phrase, asserting the
 discovered routing outcome (not assumed). Plus one confirming `doc_type` is absent from
 the Step 4 `query_corpus()` call (`TestQueryCorpusNeverReceivesDocType`), one confirming
 the relevance threshold is unconditionally enforced (`TestRelevanceThresholdUnconditional`,
@@ -1045,8 +1045,8 @@ unit-test-verified only as of 2026-07-08. Michael plans to confirm `logs/wiki_ma
 during an upcoming session with a real orphan event.
 
 *Test suite:* 583 total, 581 passed, 2 pre-existing failures unrelated to this change
-(`test_controller_phase4.py::TestToolStubPath::test_tool_stub_does_not_add_tool_results_slot`
-and `test_tool_dispatcher_phase6.py::TestControllerToolIntegration::
+(`test_controller.py::TestToolStubPath::test_tool_stub_does_not_add_tool_results_slot`
+and `test_mcp_integration.py::TestControllerToolIntegration::
 test_tool_dispatch_failure_graceful` — both hit live `web_search`/LangSearch network results,
 confirmed pre-existing on unmodified `main` via `git stash`). New tests:
 `TestReconcileWiki` (hand-edit resync, no-op on unchanged file, orphan removal +
@@ -1244,9 +1244,9 @@ for episodes only; P3c's `resolve_graph_target()` is unchanged).
 
 **Verification.**
 - **Tests:**
-  - `TestBuildGraphRelinksEpisodes` (9) in `test_build_graph.py`. `test_episode_nodes_are_kept`
+  - `TestBuildGraphRelinksEpisodes` (9) in `test_graph.py`. `test_episode_nodes_are_kept`
     now uses a real active memory: a node with no memory behind it is exactly what is pruned now.
-  - `tests/test_episode_graph.py` (10).
+  - `tests/wiki/test_graph.py` (10).
   - Full suite: 2,815 passed.
 - **Live checks:** dev backend started in sandbox copies, with cwd = the sandbox.
   - **Live data** (only `persona.md` in the wiki): `episode_nodes=22 episode_edges=0

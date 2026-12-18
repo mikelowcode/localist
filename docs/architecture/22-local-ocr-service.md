@@ -150,7 +150,7 @@ New in `backend/pyproject.toml`'s `[ocr]` extra: `pyobjc-framework-Vision`,
 
 ### 22.7 Test Coverage
 
-- `tests/test_mcp_server.py` — `TestOcrExtractImages`/`TestOcrExtractPdf`/
+- `tests/tools/test_mcp_server.py` — `TestOcrExtractImages`/`TestOcrExtractPdf`/
   `TestOcrGetMaxPdfPages` (direct unit tests of `ocr.extract_text()`) plus
   two `ocr_extract` cases in the existing in-process MCP-wiring class.
   `_ocr_image_bytes` (the actual PyObjC/Vision call) is mocked throughout —
@@ -159,13 +159,13 @@ New in `backend/pyproject.toml`'s `[ocr]` extra: `pyobjc-framework-Vision`,
   PDF-authoring library needed) rather than mocking `pypdfium2`'s API
   surface — see §22.13 for why this changed from real-PyMuPDF-built
   fixtures.
-- `tests/test_mcp_tool_dispatcher.py` — `TestOcrExtractRouting`: success,
+- `tests/tools/test_dispatch_core.py` — `TestOcrExtractRouting`: success,
   tool-level error, two distinct MCP-unreachable code paths
   (`_call_mcp_tool` raising vs. `_open_session` raising), missing-context
   rejection.
-- `tests/test_session_files.py` — `TestOcrExtensionsAllowed`: widened
+- `tests/prompt/test_session_files.py` — `TestOcrExtensionsAllowed`: widened
   allowlist accepted, normal budget rules still apply.
-- New `tests/test_chat_files_ocr.py` — full `POST /chat/files` coverage,
+- New `tests/files/test_chat_files_ocr.py` — full `POST /chat/files` coverage,
   including backfilling the plain text-upload path (had no direct test
   anywhere before this feature) and temp-file lifecycle (written before the
   OCR call, deleted after, including on failure).
@@ -398,7 +398,7 @@ API mapping, same shape as before (see §22.2):
 
 Verified as a true drop-in, not just a substitution that happens to import:
 the full backend test suite (1599 tests) was run and passed with `pymupdf`
-completely uninstalled from the venv. `tests/test_mcp_server.py`'s PDF test
+completely uninstalled from the venv. `tests/tools/test_mcp_server.py`'s PDF test
 fixtures (`_write_text_layer_pdf`/`_write_blank_pdf`), previously built with
 real PyMuPDF calls (`fitz.open()` + `new_page()` + `insert_text()`), were
 rewritten as minimal hand-assembled PDF byte strings — pypdfium2 is a
@@ -467,7 +467,7 @@ sandboxed upload root, passed `ocr_extract` over MCP SSE for:
 - an image-only PDF (pypdfium2 rasterize + Pillow + Vision)
 
 The image-only PDF failed before the Pillow fix and passed after it. New tests:
-`TestOcrExtractVisionMissingFallback` in `tests/test_mcp_server.py`. Full
+`TestOcrExtractVisionMissingFallback` in `tests/tools/test_mcp_server.py`. Full
 suite: 1628 passed.
 
 ### 22.15 One sidecar for both services; a smaller desktop app (2026-12-04)

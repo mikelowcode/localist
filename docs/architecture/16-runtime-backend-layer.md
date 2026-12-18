@@ -271,7 +271,7 @@ actually active).
 `test_main_memory_episodes.py`) is to never trigger the real FastAPI `lifespan()` in tests — tests
 swap `AppState` fields directly instead. The embedding-source selection was therefore extracted out
 of `lifespan()`'s inline body into `_configure_embedding_source()` specifically to make it
-unit-testable without violating that convention. `tests/test_main_embedding_source_selection.py`
+unit-testable without violating that convention. `tests/api/test_embedding_settings.py`
 covers both branches.
 
 **Verified configuration (2026-07-14, fully live end-to-end):** cloud chat model
@@ -437,7 +437,7 @@ Three new endpoints:
   `backend` is the currently active one.
 
 **Test suite:** 757 passed / 0 failed (739 baseline + 18 new,
-`backend/tests/test_main_runtime_backend_switch.py`), covering unknown-backend rejection,
+`backend/tests/api/test_main_runtime_backend_switch.py`), covering unknown-backend rejection,
 unreachable-target rejection without side effects, successful-switch state/`.env` assertions, both
 chat-model-pin paths (active vs. inactive backend), and `_write_env_var()`/`_resolve_chat_model()`
 directly.
@@ -466,7 +466,7 @@ via POSIX rename semantics) are in `sessions-log.md` §36.
   public `embed_fn` property (replacing a private-attribute reach-through via
   `getattr(memory_manager, "_embed_fn", None)` at both call sites), both call sites gained an inline
   comment stating the decoupling is deliberate, and
-  `backend/tests/test_main_runtime_backend_switch.py` gained two identity-check tests
+  `backend/tests/api/test_main_runtime_backend_switch.py` gained two identity-check tests
   (`test_successful_switch_leaves_embed_fn_untouched`,
   `test_pin_for_active_backend_leaves_embed_fn_untouched`) asserting `embed_fn` is the exact same
   object before and after a live switch/pin. This guarantee is now explicit and test-covered instead
@@ -493,7 +493,7 @@ busy-blocked the *entire event loop* while the second waited to acquire, since a
 `threading.Lock.acquire()` has no cooperative-yield path back to the loop. Confirmed by hand: with
 the lock reverted to `threading.Lock`, a new regression test
 (`TestConcurrentSwitchRequestsDoNotBlockEventLoop` in
-`backend/tests/test_main_runtime_backend_switch.py`) deadlocks outright rather than merely running
+`backend/tests/api/test_main_runtime_backend_switch.py`) deadlocks outright rather than merely running
 slow — the loop can never process the `asyncio.to_thread` completion callback that would let the
 lock-holding coroutine resume and release, so nothing ever unblocks. That test now runs the
 switch/heartbeat coroutines inside a daemon thread with an external `join(timeout=...)`, since an
@@ -641,11 +641,11 @@ never held the KV cache to begin with. A cloud prompt of ~60K tokens has a real,
 cost/latency on Ollama Cloud; this is a known, flagged trade-off, not a guardrail gap to close in
 this pass.
 
-**Test suite:** 871 passed / 0 failed (851 baseline + 20 new — `tests/test_runtime_is_local.py`
+**Test suite:** 871 passed / 0 failed (851 baseline + 20 new — `tests/runtime/test_runtime_is_local.py`
 covering `is_local` per backend and `ContextProfile` value sanity; new cases in
-`tests/test_ollama_runtime_client.py::TestIsLocalAndNumCtx` covering cloud/local model-name
-derivation and the resulting `options.num_ctx`; `tests/test_memory_phase1.py`'s
-`test_limit_none_returns_every_row`; two new cases in `test_controller_phase4.py`'s
+`tests/runtime/test_ollama_client.py::TestIsLocalAndNumCtx` covering cloud/local model-name
+derivation and the resulting `options.num_ctx`; `tests/memory/test_memory_manager.py`'s
+`test_limit_none_returns_every_row`; two new cases in `test_controller.py`'s
 `TestContextProfileTiering` confirming the local tier's 5-row cap is unchanged and the cloud tier
 removes it end-to-end through a real `ControllerAgent.handle_task()` call).
 
@@ -725,8 +725,8 @@ rewritten — this section is the actual current state.
 Removed: the `total_context_tokens` field from `ContextProfile`, its values from `LOCAL_PROFILE`
 (8,000) and `CLOUD_PROFILE` (100,000), `OllamaRuntimeClient._num_ctx`, and the `"num_ctx"` key from
 its request payload — rather than leave a dead parameter (and the now-unjustifiable "~28K headroom"
-budget narrative built around it) in place. `tests/test_runtime_is_local.py` and
-`tests/test_ollama_runtime_client.py` (formerly `TestIsLocalAndNumCtx`) updated to stop asserting on
+budget narrative built around it) in place. `tests/runtime/test_runtime_is_local.py` and
+`tests/runtime/test_ollama_client.py` (formerly `TestIsLocalAndNumCtx`) updated to stop asserting on
 the removed field/behavior and instead assert `"num_ctx"` is **absent** from the Ollama request
 payload, so a future change can't silently reintroduce it without a test noticing.
 
@@ -845,7 +845,7 @@ return value any more.
 **Test suite:** 884 passed / 0 failed (878 baseline + 6 net new — `test_runtime_is_local.py`
 rewritten around a `_FakeRuntime` double covering the real-`max_model_len`, floor-triggering,
 missing-attribute, and non-int fallback cases plus an integration check against a real
-pre-health-check `OMLXRuntimeClient()`; `test_controller_phase4.py`'s
+pre-health-check `OMLXRuntimeClient()`; `test_controller.py`'s
 `TestContextProfileTiering::test_local_runtime_keeps_5_turn_cap` — asserting the now-retired 5-turn
 cap — rewritten to assert token-budget trimming with no row cap instead).
 
@@ -1048,11 +1048,11 @@ embeddings out of date" badge, and re-selecting "None" clears back to it. Real c
 re-embedded back to a consistent state (`POST /memory/reembed` / `-chat-turns`) after testing so the
 user's actual dev database was left exactly as found.
 
-**Test suite:** `backend/tests/test_main_embedding_model_switch.py` (new — oMLX rejection,
+**Test suite:** `backend/tests/api/test_main_embedding_model_switch.py` (new — oMLX rejection,
 unreachable-backend rejection, model-not-found rejection, successful set, the
 embedding-engine-fallback-on-clear case, the stale-embedding-engine-ignored-for-naming case, and the
 `.env`-write-failure/`persisted: false` path) plus three new cases in
-`tests/test_embedding_provenance.py::TestSetEmbeddingSource` covering `set_embedding_source()`
+`tests/memory/test_embedding_provenance.py::TestSetEmbeddingSource` covering `set_embedding_source()`
 directly (re-embeds episodes on a new model, flags corpus stale on mismatch, clearing skips the
 provenance check). 1551 passed / 0 failed full-suite after this change (1540 baseline).
 
@@ -1274,7 +1274,7 @@ breaking down each gate individually, and both the switch/reembed confirmation m
 a `"Recalibrated semantic gating for {model} (ESA=…, LR=…, RI=…, episodic=…)."`-style summary when
 calibration ran.
 
-**Test suite:** `test_threshold_calibration.py` (15 tests — Youden's J selection math, the
+**Test suite:** `test_calibration.py` (15 tests — Youden's J selection math, the
 degenerate floor, empty-pool handling, end-to-end `calibrate_thresholds()` behavior including
 embed_fn-failure resilience and non-unit-length-vector consistency, plus
 `TestCalibrateLexicalThresholds`'s 3 tests covering the real, non-stubbed BM25 calibration run and a
@@ -1283,7 +1283,7 @@ drift tripwire against `planner._LEXICAL_FALLBACK_THRESHOLDS`); `TestSchemaV17Mi
 convention); `TestCalibratedModelThresholds` (updated for the new tier's presence) and
 `TestLexicalFallbackTier` (9 tests — real `_priority3_tool()`/`_priority5_episodic()` routing via
 BM25 for both a named-model-with-a-gap and a true-keyword-only session, positive/negative fixture
-utterances each) added to `test_planner_phase3.py`;
+utterances each) added to `test_planner.py`;
 `TestAutomaticFirstTimeCalibration`/`TestReembedRecalibration` added to
 `test_main_embedding_model_switch.py` (6 tests covering both triggers' endpoint wiring);
 `TestHealthGateTiers` (5 tests, updated for the new tier) covering `GET /health`'s new fields. Full
@@ -1366,13 +1366,13 @@ It now correctly shows "keyword fallback."
   `mlx-community/embeddinggemma-300m-4bit` status string now reports whichever model is actually
   active (`$health.active_embedding_model_name`); nearby copy referencing MLX/EmbeddingEngine as an
   alternative reworded.
-- Tests: `test_planner_phase3.py` (`TestTunedEmbeddingModelGuard` replaced with a smaller
+- Tests: `test_planner.py` (`TestTunedEmbeddingModelGuard` replaced with a smaller
   `TestNoneModelNameFallsToLexical`; ~10 tests updated to pass an explicit
   `embedding_model_name="nomic-embed-text:latest"` now that an unset model name no longer gets
-  tuned-tier cosine defaults); `test_main_embedding_source_selection.py` (full rewrite for the
+  tuned-tier cosine defaults); `test_embedding_settings.py` (full rewrite for the
   two-tier shape); `test_main_embedding_model_switch.py` and `test_main_health_gate_tiers.py`
   (dropped tuned/`EmbeddingEngine`-fallback-specific cases); `test_embedding_provenance.py` /
-  `test_chat_turns_semantic_search.py` / `test_main_chat_turns_semantic_endpoint.py` /
+  `test_chat_turns_semantic_search.py` / `test_chat_turns_endpoints.py` /
   `test_main_memory_reembed.py` (repointed hardcoded `embeddinggemma` fixture strings at a neutral
   model name — fixture data only, no tier-specific behavior involved).
 - `THIRD_PARTY_LICENSES.md` — removed the `mlx-embeddings` (GPLv3) dependency row and the
@@ -1381,7 +1381,7 @@ It now correctly shows "keyword fallback."
   dependency of this repo.
 - `CLAUDE.md` — setup command drops `[mlx]`; embedding precedence description updated to two-tier.
 
-**Not touched (explicitly out of scope, low priority):** `test_build_graph.py` / `test_wiki_doc.py`
+**Not touched (explicitly out of scope, low priority):** `test_graph.py` / `test_wiki_doc.py`
 still contain EmbeddingGemma mentions inside *sample wiki-page fixture content* (parsing test
 fixtures, not functional assertions) — left as-is per the original plan's own priority call.
 
@@ -1397,7 +1397,7 @@ reduced to `omlx`/`ollama`. `Settings.chat_model_foundry` and `Settings.foundry_
 removed from `main.py`; `LOCALIST_RUNTIME_BACKEND` default changed from `"foundry"` to `"omlx"`.
 Frontend `RUNTIME_BACKENDS`/`RUNTIME_BACKEND_LABELS` (`model.ts`) reduced to two entries, with
 `readStoredBackend()`'s fallback changed to `"omlx"`. `backend/.env.example` updated to match.
-`backend/tests/test_runtime_is_local.py`'s `test_foundry_is_always_local` case removed, along
+`backend/tests/runtime/test_runtime_is_local.py`'s `test_foundry_is_always_local` case removed, along
 with related fixture fields across the runtime-backend-switch/health-gate/embedding-switch test
 files. Full backend suite: 1598 passed / 0 failed after this change.
 
@@ -1440,7 +1440,7 @@ usable chat model is found (phase 2); a missing explicit global override shadowi
 per-backend pin (phase 3).
 
 Tests: `TestPickDefaultChatModel`, `TestAutopickChatModelIfUnconfigured` and
-`TestSwitchAutopicksUnconfiguredChatModel` in `tests/test_main_runtime_backend_switch.py`. Full suite
+`TestSwitchAutopicksUnconfiguredChatModel` in `tests/api/test_main_runtime_backend_switch.py`. Full suite
 1609 passed.
 
 ### §16.21 — Chat-view model status banner (2026-10-17)
@@ -1528,7 +1528,7 @@ An explicitly chosen model is still never replaced by an auto-pick.
 
 Tests: `TestPlanChatModelRecovery`, `TestDemoteGlobalChatModelOverride`,
 `TestRecoverMissingChatModelDemotesStaleOverride` and `TestHealthPollRecoversChatModel` in
-`tests/test_main_runtime_backend_switch.py`. One §16.21 test (`TestHealthChatModel`) now pins an
+`tests/api/test_main_runtime_backend_switch.py`. One §16.21 test (`TestHealthChatModel`) now pins an
 explicit model so its missing model stays unrecoverable. Full suite 1624 passed.
 
 ### §16.23 — One re-embed covers every store; partial failures stay stale (2026-10-18)
@@ -1660,7 +1660,7 @@ untouched:
 **Tests.**
 - `TestGetRuntimeBackendModels`: the inactive backend's pin, and the override beating the pin.
   `TestChatModelSource` covers the precedence.
-- `test_ollama_runtime_client_construction.py` is rewritten. An empty model now constructs, `infer()`
+- `test_ollama_client.py` is rewritten. An empty model now constructs, `infer()`
   and `infer_stream()` raise before any request, and `health_check()` reports not found.
 - `TestUnconfiguredOllamaReachesAutopick` runs the real factory and client, with only Ollama's HTTP
   calls faked: the startup path auto-picks a local model, and a live switch returns 200.
@@ -1744,7 +1744,7 @@ own database, so running in place would have mutated it.
 6. In Safari: the amber switch warning, and "… via Ollama" on the Embeddings tooltip.
 
 **Tests.**
-- New `test_main_embedding_per_backend.py` (20 tests): resolution, migration (served, unserved,
+- New `test_embedding_settings.py` (20 tests): resolution, migration (served, unserved,
   existing pin, write failure), the follow/keep/warn switch cases including calibration, legacy not
   leaking, switching back, `/health` for a kept embedder and for keyword-only, and the endpoint
   writing the pin and retiring the legacy value.
@@ -1937,7 +1937,7 @@ retest before B.
 - `ControllerAgent` resolves the floor once in `__init__` (it's rebuilt on every embedding change),
   passes it as Mode 3's `min_score`, and logs it on the "episodic retrieval complete" line.
 - The profile-facts threshold (`_score_profile_facts`, also 0.45) is unchanged and unmeasured.
-- Tests: `TestEpisodicRecallFloor` in `test_controller_phase4.py`, covering resolution and the floor
+- Tests: `TestEpisodicRecallFloor` in `test_controller.py`, covering resolution and the floor
   reaching `by_similarity()` per model. Full suite 1689 passed.
 
 **Retest** (details in the report's "Retest after option A"):
@@ -2005,7 +2005,7 @@ option 1.
   That case is covered by `TestControllerUsesCalibratedFloor`, `TestPrecedence` and a
   perfect-embedder calibration test.
 
-**Tests.** New `test_episodic_recall_floor_calibration.py` (18 tests): selection, degenerate cases,
+**Tests.** New `test_calibration.py` (18 tests): selection, degenerate cases,
 the persisted key, storage round trip, recalibration clearing a floor, v18→v19 migration,
 precedence, the controller using a calibrated floor, and the response's in-use floor. Two migration
 tests updated by design for the new column and version. Full suite 1710 passed. `npm run check`
@@ -2164,7 +2164,7 @@ would run on an unmeasured default.
   hand-validated values, and the live turn used them. A second start didn't calibrate.
 
 **Tests.**
-- New `test_profile_fact_threshold_calibration.py` (25): fixture integrity, calibration on perfect,
+- New `test_calibration.py` (25): fixture integrity, calibration on perfect,
   inseparable and failing embedders, the persisted key, storage, v19→v20 migration (rows start
   stale), precedence, the controller passing the resolved threshold (P6 included), and the
   response's in-use value.
@@ -2263,7 +2263,7 @@ are recorded).
 **Tests.**
 
 - `test_memory_check.py` (31): the phrase match, and `episodic_recalled` counting.
-- `test_rag_floor_calibration.py` (17): precedence; calibration on perfect, inseparable and failing
+- `test_calibration.py` (17): precedence; calibration on perfect, inseparable and failing
   768-dimension embedders; storage; v20→v21 migration; Planner P4 / P3b and controller filters
   using the floor; the response.
 - Migration and column tests updated for v21.
@@ -2568,7 +2568,7 @@ One INFO log line per turn summarises the record.
 
 **Verified.**
 
-- Tests: `tests/test_completion_record.py` (11), covering:
+- Tests: `tests/runtime/test_completion_record.py` (11), covering:
   - the recorder, including that a record set on another thread doesn't overwrite this thread's
   - `update_stream_meta()` on the real 2026-11-11 junk shape
   - all three clients from faked streams
@@ -2646,7 +2646,7 @@ Live check through the real backend (`diagnostics/diag_kv_levers_phase3_live.py`
 - `PUT /settings/ollama-hybrid` (unset fields keep their value): 400 for a cloud model as local, a non-cloud model as cloud, a cap out of range, or turning on without both models / with a model Ollama doesn't serve / with a non-chat model; 502 when Ollama is unreachable on turning on. Nothing is persisted on a rejection. While Ollama is active, a cap-only change sets `tracker.cap` on the live client; turning on/off, a model change while on, or "on but not live" rebuilds via `_rebuild_active_controller()` — the live-rebuild helper factored out of the chat-model pin endpoint, which now uses it too. Saving models while off rebuilds nothing. With another backend active the settings are saved and apply on the next switch to Ollama.
 - `GET /health` gains `hybrid`, `hybrid_cloud_model`, `hybrid_cloud_model_found`, `hybrid_token_cap`; `chat_model` is the local model while hybrid is on.
 
-**Tests:** `test_ollama_hybrid.py` (client, tracker, fallback, model listing), `test_ollama_hybrid_wiring.py` (factory, controller tier per turn, metadata, local rebuild on cloud failure, route latch, keep-alive), `test_ollama_hybrid_settings.py` (endpoints, health).
+**Tests:** `test_ollama_hybrid.py` (client, tracker, fallback, model listing), `test_ollama_hybrid.py` (factory, controller tier per turn, metadata, local rebuild on cloud failure, route latch, keep-alive), `test_ollama_hybrid.py` (endpoints, health).
 
 **Live check (2026-11-14, real backend + Ollama, `/task/stream`).** Turning hybrid on through `PUT` rebuilt the controller live (`active: true`) and `/health` reported it. A conversation: short question → local (17 tokens, 4.6 s first token, cold load); a long pasted excerpt → **cloud, swapped** (4,099 tokens, 3.3 s); a follow-up → cloud (4,197, 0.55 s), which recalled a name from the conversation's first message; a new chat → local (13 tokens, 2.1 s). The embedding model stayed loaded throughout. Not exercised live: cloud failure (covered by tests).
 

@@ -13,4 +13,4 @@ repos:
       - id: detect-private-key
         # test fixture data for content_safety.py's own credential scanner,
         # not a real key
-        exclude: ^backend/tests/test_content_safety\.py$
+        exclude: ^backend/tests/memory/test_content_safety\.py$

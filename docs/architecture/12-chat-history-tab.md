@@ -361,7 +361,7 @@ is now scoped to the conversation the user is looking at; `session_id`
 remains a fallback for non-conversation callers (e.g. none currently
 send `conversation_id` without also being conversation turns), and
 `task_id` remains the fallback for the one-shot ingest path, which
-supplies neither. See `backend/tests/test_controller_phase4.py`,
+supplies neither. See `backend/tests/agents/test_controller.py`,
 `TestMemoryKey`, for the regression coverage (in particular
 `test_new_conversation_id_in_same_session_is_isolated`).
 
@@ -468,8 +468,8 @@ this UI) together is documented separately in §13 — Localist CLI.
 
 Backend test suite: **447 → 489 (+42)** across the full six-step arc, 0 real
 failures. The full-suite run at the end of this arc reports 9 failures
-(`test_tool_dispatcher_phase6.py::TestWebSearch` and one
-`test_controller_phase4.py` test), all attributable to a pre-existing,
+(`test_mcp_integration.py::TestWebSearch` and one
+`test_controller.py` test), all attributable to a pre-existing,
 unrelated network flake — live HTTP calls to `api.langsearch.com`
 intermittently returning 500s when run alongside the rest of the suite.
 Both files pass 73/73 when run in isolation; this flake predates this

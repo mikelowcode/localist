@@ -26,7 +26,7 @@ of date (they named Azure AI Foundry, the retired MLX embedding engine and `lora
     carry the page's subject.
   - The RAG slot takes at most 3 sources, and each body is cut at 2,000 characters
     (`_rag_source`), so pages stay short. One page per subject.
-  - `TestBundledPagesParse` (tests/test_builtin_docs.py) requires every shipped page's front matter
+  - `TestBundledPagesParse` (tests/wiki/test_builtin_docs.py) requires every shipped page's front matter
     to parse strictly, with a title and a description (see §26.7).
 
 ## 26.2 Bundling and the docs root

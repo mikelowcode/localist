@@ -387,11 +387,33 @@ localist/
 cd backend
 source .venv/bin/activate
 python -m pytest tests/ -v                                  # full suite
-python -m pytest tests/test_planner_phase3.py -v            # one file
-python -m pytest tests/test_planner_phase3.py -k <name> -v  # one test
+python -m pytest tests/routing/test_planner.py -v           # one file
+python -m pytest tests/routing/test_planner.py -k <name> -v # one test
 ```
 
 The tests mock inference and SQLite, so they need no running server and no API keys.
+
+**Where tests live.** `backend/tests/` is split by the part of the backend under test:
+
+| Folder | What it tests |
+|---|---|
+| `api/` | FastAPI endpoints in `main.py`: settings, files, feeds, chat turns, memory, backend switching |
+| `routing/` | The Planner and the routing classifiers |
+| `agents/` | ControllerAgent, ConversationalAgent, the end-to-end pipeline, warmup |
+| `prompt/` | PromptBuilder, session files, KV-cache levers |
+| `memory/` | MemoryManager, episodic memory, chat turns, retrieval, calibration |
+| `tools/` | MCPToolDispatcher (`test_dispatch_*.py`), the localist-mcp server, GitHub / news / Hacker News / Wikipedia helpers |
+| `runtime/` | Runtime clients (Ollama, oMLX, OpenRouter) and hybrid inference |
+| `wiki/` | WikiAgent, wiki docs, the concept graph, built-in docs and `/help` |
+| `files/` | Chat attachments, uploads and OCR |
+
+- Add a test to the existing file for the module or feature it covers. Start a new file only for a new
+  module, and put it in the matching folder.
+- Shared setup goes in `tests/conftest.py` (fixtures: `app_state` to swap `main._state` fields for one
+  test, `mm` for a temp-file MemoryManager) or `tests/support.py` (plain helpers such as
+  `make_runtime`, `make_conv_agent`, `BACKEND_ROOT`). Never import helpers from another test file.
+- A module-level `autouse` fixture applies to every test in its file, so keep it out of `conftest.py`
+  unless every test in that folder needs it.
 
 For the frontend there is no separate lint or test script; type checking is:
 

@@ -45,11 +45,17 @@ This is the standard way to bring the system up — it also handles log tailing
 cd backend
 source .venv/bin/activate
 python -m pytest tests/ -v                          # full suite
-python -m pytest tests/test_planner_phase3.py -v    # one file
-python -m pytest tests/test_planner_phase3.py -k test_whats_up_with_question_mark_filtered -v   # one test
+python -m pytest tests/routing/test_planner.py -v    # one file
+python -m pytest tests/routing/test_planner.py -k test_whats_up_with_question_mark_filtered -v   # one test
 ```
 All tests mock inference and SQLite — no live oMLX/Ollama server or API keys required to run them.
-Verified clean as of 2026-12-09: 2815 passed, 0 failed.
+Verified clean as of 2026-12-18: 3177 passed, 0 failed.
+
+Tests are grouped by area under `backend/tests/` (`api/`, `routing/`, `agents/`, `prompt/`, `memory/`,
+`tools/`, `runtime/`, `wiki/`, `files/`; table in `CONTRIBUTING.md`). Add a test to the existing file
+for its module; a new file only for a new module, in the matching folder. Shared fixtures (`app_state`,
+`mm`) are in `tests/conftest.py`, plain helpers in `tests/support.py`; never import from another test
+file.
 
 ### Frontend
 ```bash

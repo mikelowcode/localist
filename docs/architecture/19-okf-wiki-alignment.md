@@ -187,13 +187,13 @@ body extraction.
   correctly populated after an `auto_apply=True` write; the two renumbered
   rule-text regression tests (§19.4) updated to match the new rule
   ordering rather than being weakened.
-- `test_build_graph.py` — a fixture `wiki_dir` containing all three meta
+- `test_graph.py` — a fixture `wiki_dir` containing all three meta
   filenames confirms `list_graph_node_stems()` excludes them.
-- `test_memory_phase1.py` — `TestReconcileWiki` gained a meta-filename
+- `test_memory_manager.py` — `TestReconcileWiki` gained a meta-filename
   exclusion case; new `TestIndexDirectoryExclude` class covers the new
   `exclude` parameter directly, including a regression guard that omitting
   `exclude` (existing `raw_dir` callers) is completely unaffected.
-- `test_files_wiki_endpoint.py` (new file) — `GET /files/wiki` excludes
+- `test_files_endpoints.py` (new file) — `GET /files/wiki` excludes
   meta filenames from its response.
 - `test_chat_pin_wiki_page.py` — extended with a parametrized case
   confirming all three meta filenames are rejected (400) even if one

@@ -19,7 +19,7 @@ This is a generic leak vector, not one specific to these vars — any
 LOCALIST_*/provider-ish flag read via os.environ.get() will leak the same
 way the moment it's set in backend/.env, as confirmed 2026-07-16 when
 LOCALIST_RESEARCH_LOOP_ENABLED=true (set for live testing) started
-failing test_planner_phase3.py::TestPriority3SemanticGating::
+failing routing/test_planner.py::TestPriority3SemanticGating::
 test_literal_keyword_still_fires_with_embed_fn. The fixture below is kept
 scoped to the vars actually known to cause problems rather than
 broadening it to strip all LOCALIST_* flags speculatively — add to the
@@ -33,7 +33,7 @@ docs/architecture/14-localist-mcp-tool-layer.md §14.16). The identical
 leak *did* already happen once for OLLAMA_API_KEY, just through a
 subprocess-based fixture this autouse fixture doesn't cover (see the
 "does not protect subprocess-based fixtures" note below) —
-test_tool_dispatcher_phase6.py's test_web_search_missing_key_triggers_
+tools/test_mcp_integration.py's test_web_search_missing_key_triggers_
 corpus_fallback made a live, authenticated call to the real Ollama Cloud
 API before that fixture was fixed by hand. Closing this gap here too
 before any in-process test for either new tool gets a chance to hit it
@@ -43,11 +43,11 @@ The fixture below strips all of them before every test runs, so each
 test's starting environment is deterministic regardless of import order
 and regardless of what's actually stored in backend/.env. Tests that
 need a specific value set it explicitly with monkeypatch.setenv
-(see tests/test_mcp_server.py) — that happens after this fixture's
+(see tests/tools/test_mcp_server.py) — that happens after this fixture's
 deletion within the same test, so explicit test-level values always win.
 
 This does not protect subprocess-based fixtures (e.g.
-test_tool_dispatcher_phase6.py's localist_mcp_server*) — those spawn a
+tools/test_mcp_integration.py's localist_mcp_server*) — those spawn a
 separate process that loads backend/.env fresh via its own
 load_dotenv() call and must pin any vars they need to control explicitly
 in the child's env dict.
@@ -99,3 +99,42 @@ def _settings_ignore_dev_env_file(monkeypatch):
     """
     from localist import main
     monkeypatch.setitem(main.Settings.model_config, "env_file", None)
+
+
+# ---------------------------------------------------------------------------
+# Shared fixtures (helpers that are not fixtures live in tests/support.py)
+# ---------------------------------------------------------------------------
+
+class AppState:
+    """
+    Sets fields on ``main._state`` for one test; every field touched is put
+    back when the test ends (through monkeypatch, so nothing leaks into
+    other test modules even if the test fails half-way).
+    """
+
+    def __init__(self, monkeypatch):
+        from localist import main
+        self._mp = monkeypatch
+        self._state = main._state
+
+    def set(self, **fields):
+        for name, value in fields.items():
+            self._mp.setattr(self._state, name, value)
+
+    def keep(self, *names):
+        """Restore these fields after the test without changing them now
+        (for fields the endpoint under test writes)."""
+        for name in names:
+            self._mp.setattr(self._state, name, getattr(self._state, name))
+
+
+@pytest.fixture()
+def app_state(monkeypatch) -> AppState:
+    return AppState(monkeypatch)
+
+
+@pytest.fixture()
+def mm(tmp_path):
+    """A MemoryManager on a fresh temp-file database (no embedding source)."""
+    from localist.memory_manager import MemoryManager
+    return MemoryManager(db_path=tmp_path / "shared_mm.db")

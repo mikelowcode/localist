@@ -109,13 +109,13 @@ by widening the gate as described above.
 
 ### 24.7 Test Coverage
 
-`tests/test_wiki_agent.py`: `TestOcrRawPathIngest` (OCR routing taken with and without
+`tests/wiki/test_wiki_agent.py`: `TestOcrRawPathIngest` (OCR routing taken with and without
 `infer_with_file` present on the fake runtime — using genuinely non-UTF-8 raw bytes so a regression
 back to `read_text_file()` would fail loudly rather than silently; OCR failure surfaces via
 `_fail()`), `TestExtractRawContentViaOcr` (temp-file created and cleaned up on both success and
 failure, correct `MCPToolDispatcher` call shape), `TestResolveRawPathOcrExtensions` (binary
 `.png`/`.pdf` now accepted, unsupported extensions and non-UTF-8 `.txt` still rejected exactly as
-before). New `tests/test_files_upload_endpoint.py` backfills coverage that never existed for
+before). New `tests/api/test_files_endpoints.py` backfills coverage that never existed for
 `POST /files/upload`/`GET /files/raw` at all (`.md` upload, OCR-eligible `.png`/`.pdf` uploads
 saved byte-for-byte unchanged, unsupported extension still 422s, overwrite-on-same-name, widened
 listing). `npm run check` (frontend): 0 errors, 0 warnings. Full backend suite: 1443 → 1460

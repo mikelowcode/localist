@@ -203,12 +203,12 @@ one-click-to-Finder flow.
 
 Test suite at feature completion: **958 tests, 0 failures**, up from 445 at
 §11.7's writing (unrelated feature work landed in between) plus new coverage
-added for wiki-page pinning: `tests/test_session_files.py` (new — direct
+added for wiki-page pinning: `tests/prompt/test_session_files.py` (new — direct
 `add_file()`/`get_files()` coverage for the `source` parameter, both
 defaulted and `wiki_pin`, including the pin-specific oversized-page message),
-`tests/test_chat_pin_wiki_page.py` (new — `POST /chat/pin-wiki-page` success,
+`tests/files/test_chat_pin_wiki_page.py` (new — `POST /chat/pin-wiki-page` success,
 404, 400, 503, and validation cases), and a new `TestSlotSessionFilesSource`
-class in `tests/test_prompt_builder.py` covering the "(from the vault)"
+class in `tests/prompt/test_prompt_builder.py` covering the "(from the vault)"
 labeling.
 
 
@@ -282,7 +282,7 @@ fails the operation it belongs to.
 **PDFs** get a file card with name and size. No page count: only the sidecar can open PDFs
 (pypdfium2 is in `[ocr]`) and `ocr_extract` returns text only. A possible follow-up.
 
-**Tests.** `backend/tests/test_chat_attachments.py` (48 tests): upload ids and kinds, same-name
+**Tests.** `backend/tests/files/test_chat_attachments.py` (48 tests): upload ids and kinds, same-name
 uploads, detach keeping or removing the copy, HEIC copy with and without Quartz, metadata on the
 user turn in both task paths, malformed/unknown/traversal ids, serving, conversation delete,
 retention, both startup sweeps (including the 24-hour limit), and removal failures. Suite: 2552

@@ -133,7 +133,7 @@ yet fixed.
   four cases added for the `apply_unified_diff` fix: wrong-line-number recovery, ambiguous-match
   nearest-to-hint tiebreak, bullet-marker-collision recovery, and genuine-mismatch (still raises,
   still writes nothing).
-- `test_planner_phase3.py::TestPlannerP1bDiff`: resolvable target, ambiguous target (routes to
+- `test_planner.py::TestPlannerP1bDiff`: resolvable target, ambiguous target (routes to
   `conversational_agent` for clarification), no-keyword regression guard, P1-beats-P1b (ingest
   signal present takes priority), P1b-beats-P2 (diff keyword outranks memory-command keyword), and
   no-`MemoryManager` fallback.
@@ -316,9 +316,9 @@ Omitted entirely (byte-for-byte identical output) when `tool_context` is
 `None`.
 
 **Test suite:** 958 → 967 passed, 0 failed. New coverage:
-`test_planner_phase3.py::TestPlannerP1cPinnedDiff` (keyword-anywhere
+`test_planner.py::TestPlannerP1cPinnedDiff` (keyword-anywhere
 short-circuit, tool-need compound routing, 2+ pins falls through unaffected,
-0 pins confirmed via the tier's own guard), `test_controller_phase4.py::
+0 pins confirmed via the tier's own guard), `test_controller.py::
 TestPinnedDiffToolContextWiring` (`tool_context` wired on success, absent
 when no successful tool result exists), and
 `test_wiki_agent.py`'s diff-only section (`build_diff_prompt()`'s
@@ -371,7 +371,7 @@ was ever specialized to one diff in the first place.
 
 **Verification, not a fix.** Three tests added proving the full pipeline
 end to end with 2 diffs sharing one turn:
-`test_controller_phase4.py::TestWikiDiffResultPath::
+`test_controller.py::TestWikiDiffResultPath::
 test_multiple_diffs_in_one_turn_all_reach_metadata` (both diffs reach
 `metadata["pending_diffs"]` intact),
 `test_chat_turns_schema.py::TestMarkDiffApplied::

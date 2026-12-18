@@ -66,7 +66,7 @@ All lower priorities are skipped.
 | **Folders** | "wiki" → wiki; "raw" → raw; "generated" or "saved files" → generated; "vault" → wiki + raw (the persona's definition: wiki pages and ingested documents); "my files", "my documents", "all files" → all three (`[]`). `\bwiki\b` never matches inside "wikipedia". |
 | **Order** | After Priorities 1, 1c, 1b and 2, which act on the wiki rather than ask what's in it (an ingest or "remember that…" message mentioning the wiki keeps its route). Before P3c, so "which pages are in my wiki" isn't read as a graph query; link/mention/reference questions are excluded here and still reach P3c. |
 | **Rationale** | On 2026-12-07 "Give me list of the files in currently in my wiki." and "List all the file names in my wiki." fell to P6: no route or tool could list a folder, P4's corpus check missed (0.207/0.194 against 0.4, since a question about file names doesn't resemble page text), and the model made the answer up ("no files", "share the path"). The wiki had 9 pages, loaded normally. |
-| **Notes** | Checked read-only against all 117 stored user messages: exactly those two route here, nothing else. Pinned by `tests/test_list_files_routing.py` (both phrasings verbatim, 16 more positives, 15 negatives). |
+| **Notes** | Checked read-only against all 117 stored user messages: exactly those two route here, nothing else. Pinned by `tests/routing/test_list_files_routing.py` (both phrasings verbatim, 16 more positives, 15 negatives). |
 
 ---
 
@@ -89,7 +89,7 @@ All lower priorities are skipped.
 | **Condition** | 3-github-release: `_GITHUB_RELEASE_KEYWORDS` (`"release notes"`, `"changelog"`, `"latest release"`, `"new release"`; bare `"release"` deliberately excluded). 3-github: `_GITHUB_KEYWORDS` (`"github"`, `"repo"`, `"repository"`, `"repositories"`, `"pull request"`, `"readme"`, `"github issue"`, `"github repo"`). Both have the same inline file_op/url_fetch/raw-URL guard as Priority 3-news; 3-github-release also defers on a chart keyword (§14.12). |
 | **Action** | Route to `ConversationalAgent` with `tools_to_call = ["github_release"]` or `["github_search"]`, `compound = True`, `priority = 3`, `tool_signal_source = "keyword"`. |
 | **Rationale** | The Planner only detects a GitHub-shaped request. Which repo it means, and the search text, are the dispatcher's job (§14.11, §14.12, §14.23). |
-| **Notes** | **Statement guard (2026-12-11):** 3-github returns None when only a weak keyword (`_GITHUB_WEAK_KEYWORDS`: `repo`, `repository`, `repositories`, `readme`) matches, the turn is a statement about a repo (`_GITHUB_REPO_STATEMENT_RE`: an optional "no/ok/fyi/btw/just so you know…", then "my/our/the/this/that [up to 3 words] repo(sitory)" followed by is/was/lives/sits/can be found/name is or `=`/`:`), and there's no "?". "My repository is mikelowcode/localist" was firing a search nobody asked for. "My repo is X, what's in it?" and "my github repo is X" still search. Order: after P3-hacker-news and P3-news, release before plain GitHub. `_priority3_github_release()`, `_priority3_github()`; tests in `TestPlannerP3Github`/`TestPlannerP3GithubRelease` (`tests/test_planner_phase3.py`). |
+| **Notes** | **Statement guard (2026-12-11):** 3-github returns None when only a weak keyword (`_GITHUB_WEAK_KEYWORDS`: `repo`, `repository`, `repositories`, `readme`) matches, the turn is a statement about a repo (`_GITHUB_REPO_STATEMENT_RE`: an optional "no/ok/fyi/btw/just so you know…", then "my/our/the/this/that [up to 3 words] repo(sitory)" followed by is/was/lives/sits/can be found/name is or `=`/`:`), and there's no "?". "My repository is mikelowcode/localist" was firing a search nobody asked for. "My repo is X, what's in it?" and "my github repo is X" still search. Order: after P3-hacker-news and P3-news, release before plain GitHub. `_priority3_github_release()`, `_priority3_github()`; tests in `TestPlannerP3Github`/`TestPlannerP3GithubRelease` (`tests/routing/test_planner.py`). |
 
 ---
 
@@ -100,7 +100,7 @@ All lower priorities are skipped.
 | **Condition** | `LOCALIST_WIKIPEDIA_ENABLED` is not off (default on, read per call), and the whole word `"wikipedia"` (`_WIKIPEDIA_KEYWORDS`, via `_any_whole_word()`, so `"wikipedia's"` matches too) is present. The same inline file_op/url_fetch/raw-URL guard as Priority 3-news, so a pasted wikipedia.org link stays a `url_fetch` (§14.21.3 reads it through the API). |
 | **Action** | Route to `ConversationalAgent` with `tools_to_call = ["wikipedia_search"]`, `compound = True`, `priority = 3`, `tool_signal_source = "keyword"`. |
 | **Rationale** | Naming Wikipedia is an explicit source choice. The dispatcher searches, reads the best article with its cited sources, and falls back to `web_search` on a miss (§14.21.2). |
-| **Notes** | Bare `"wiki"` never matches — it means the user's own wiki (P1/P1b/P1c, RAG). Order: after P3-hacker-news, P3-news, P3-github-release and P3-github, so a request *about* Wikipedia through one of those sources stays there ("news about wikipedia", "github repo for a wikipedia client"); before generic Priority 3. `_priority3_wikipedia()`; tests in `tests/test_wikipedia_routing.py`. |
+| **Notes** | Bare `"wiki"` never matches — it means the user's own wiki (P1/P1b/P1c, RAG). Order: after P3-hacker-news, P3-news, P3-github-release and P3-github, so a request *about* Wikipedia through one of those sources stays there ("news about wikipedia", "github repo for a wikipedia client"); before generic Priority 3. `_priority3_wikipedia()`; tests in `tests/routing/test_wikipedia_routing.py`. |
 ---
 
 **PRIORITY 3 — TOOL SIGNAL**
@@ -132,17 +132,17 @@ tuning problem: the model structurally cannot verify a specific date from
 training alone, so no semantic-gate threshold value would be principled
 here. Neither `_SEMANTIC_GATE_THRESHOLDS` value was touched by this change.
 See `_has_explicit_date()`'s tests in `TestExplicitDateSignal`
-(`test_planner_phase3.py`) for the false-positive cases checked. This fix
+(`test_planner.py`) for the false-positive cases checked. This fix
 narrows the gap but is explicitly not expected to catch every phrasing
 that should trigger a tool call — §4.6.2 documents the independent
 empty-completion safety net that holds regardless of what the Planner
 gate missed.
 
-*Correction 2026-07-06 — bare `"today"`/`"write"`/`"save"` pruned from the keyword lists above.* Live traffic showed the deterministic keyword branch firing independently of, and before, the semantic gate's judgment: an utterance like "Did you know I added a new file read / write / append tool to my Localist app today?" correctly scored non-search by the semantic gate (`lookup_request=0.532 < 0.65`, `gate_fired=False`) but still triggered both `web_search` (on bare `"today"`) and `file_op` (on bare `"write"`) via the keyword branch, which runs unconditionally regardless of the semantic result. Fix: removed `"today"` from `_WEB_SEARCH_KEYWORDS` and `"write"`/`"save"` from `_FILE_OP_KEYWORDS` — all three were too common in ordinary conversational sentences to serve as reliable single-word tool signals. No replacement phrases were added; instructions that used to hit these bare words now fall through to P3b/P4/P5/§15.1's P6 classifier, which is the intended effect, not a gap to be immediately recaptured. Two tests keyed to the removed words (`test_file_op_guard_defers_to_p3`, `test_p3c_beats_web_search_p3` in `test_planner_phase3.py`) were rewritten to use surviving keywords (`"create a file"`, `"recent"`) — same P3c-ordering behavior under test, just a different trigger word; full suite restored to the 572 passed / 2 failed baseline (the 2 being the pre-existing, unrelated failures tracked in §14.6).
+*Correction 2026-07-06 — bare `"today"`/`"write"`/`"save"` pruned from the keyword lists above.* Live traffic showed the deterministic keyword branch firing independently of, and before, the semantic gate's judgment: an utterance like "Did you know I added a new file read / write / append tool to my Localist app today?" correctly scored non-search by the semantic gate (`lookup_request=0.532 < 0.65`, `gate_fired=False`) but still triggered both `web_search` (on bare `"today"`) and `file_op` (on bare `"write"`) via the keyword branch, which runs unconditionally regardless of the semantic result. Fix: removed `"today"` from `_WEB_SEARCH_KEYWORDS` and `"write"`/`"save"` from `_FILE_OP_KEYWORDS` — all three were too common in ordinary conversational sentences to serve as reliable single-word tool signals. No replacement phrases were added; instructions that used to hit these bare words now fall through to P3b/P4/P5/§15.1's P6 classifier, which is the intended effect, not a gap to be immediately recaptured. Two tests keyed to the removed words (`test_file_op_guard_defers_to_p3`, `test_p3c_beats_web_search_p3` in `test_planner.py`) were rewritten to use surviving keywords (`"create a file"`, `"recent"`) — same P3c-ordering behavior under test, just a different trigger word; full suite restored to the 572 passed / 2 failed baseline (the 2 being the pre-existing, unrelated failures tracked in §14.6).
 
 *Update 2026-07-20 — chart keyword signal added, third member of the P3 keyword OR.* A new `_CHART_KEYWORDS` frozenset (`"chart this"`, `"make a chart"`, `"make a bar/line/pie chart"`, `"plot this/these"`, `"graph this/these"`, `"visualize this/these"`), checked via `_any_whole_word()` alongside `ws_kw`, appends `"chart"` to `tools_to_call` — full design, the diagnostic corpus behind the keyword choices, the extraction pipeline this feeds, and the accepted-failure behavior when extraction fails are documented at §14.8, not duplicated here. Compounds with `web_search`/`file_op` the same way those two already do.
 
-*Update 2026-07-22 — `"news"` moved out of `_WEB_SEARCH_KEYWORDS`, new Priority 3-news added above.* Same pruning rationale as the 2026-07-06 correction below: leaving `"news"` in both `_WEB_SEARCH_KEYWORDS` and the new `_NEWS_KEYWORDS` would just have Priority 3-news and Priority 3 racing on the same word, and Priority 3-news needs to win (it runs first), so `"news"` now lives in exactly one set. Two pre-existing tests keyed to `"...latest news..."` instructions (`test_literal_keyword_still_fires_with_embed_fn` in `test_planner_phase3.py`, `test_route_populates_gate1_state_for_next_turn` in `test_planner_tool_fallback_classifier.py`) were rewritten to use `"...latest price..."` — same literal-`web_search`-keyword invariant under test, just a trigger word `news_search` doesn't now intercept. Full suite: 1042 → 1059 passed. Full design and live verification at §14.9.
+*Update 2026-07-22 — `"news"` moved out of `_WEB_SEARCH_KEYWORDS`, new Priority 3-news added above.* Same pruning rationale as the 2026-07-06 correction below: leaving `"news"` in both `_WEB_SEARCH_KEYWORDS` and the new `_NEWS_KEYWORDS` would just have Priority 3-news and Priority 3 racing on the same word, and Priority 3-news needs to win (it runs first), so `"news"` now lives in exactly one set. Two pre-existing tests keyed to `"...latest news..."` instructions (`test_literal_keyword_still_fires_with_embed_fn` in `test_planner.py`, `test_route_populates_gate1_state_for_next_turn` in `test_planner_tool_fallback_classifier.py`) were rewritten to use `"...latest price..."` — same literal-`web_search`-keyword invariant under test, just a trigger word `news_search` doesn't now intercept. Full suite: 1042 → 1059 passed. Full design and live verification at §14.9.
 
 ---
 
@@ -498,7 +498,7 @@ regex's surrounding `\*` optional. Re-run immediately after the fix
 (`controller_agent.py` reload at 13:52:12; task `b176493e-5d22-4882-876b-79541d20be67`,
 13:52:48, same instruction) wrote a clean 78-character haiku with no
 meta-commentary. New test `test_markdown_italicized_trailing_aside_is_stripped`
-in `TestExtractFileOpContent` (`test_controller_phase4.py`) locks this in.
+in `TestExtractFileOpContent` (`test_controller.py`) locks this in.
 
 **Three further live repros, same session, after the italics fix:**
 
@@ -527,14 +527,14 @@ in `TestExtractFileOpContent` (`test_controller_phase4.py`) locks this in.
 (`test_p3_file_op_content_present_quoted_dispatches_immediately`,
 `test_p3_file_op_content_present_fenced_dispatches_immediately`,
 `test_p3_file_op_generation_required_is_deferred`, all in
-`test_planner_phase3.py`) plus 15 new `controller_agent.py` tests across
+`test_planner.py`) plus 15 new `controller_agent.py` tests across
 `TestExtractFileOpContent` (8), `TestFileOpConfirmationLine` (4), and
-`TestDeferredFileOpDispatch` (3, in `test_controller_phase4.py`) — 595
+`TestDeferredFileOpDispatch` (3, in `test_controller.py`) — 595
 tests total, 593 passed / 2 failed, same 2 pre-existing network-dependent
 failures tracked in §14.6, unchanged before and after.
 
 **Blocker hit mid-session, resolved same session.** `test_file_op_guard_defers_to_p3`
-(`test_planner_phase3.py`, part of §21's 2026-07-06 keyword prune — see
+(`test_planner.py`, part of §21's 2026-07-06 keyword prune — see
 `sessions-log.md`) still asserted against `"save the results"`, a phrase
 that only worked as a `file_op` trigger back when `"save"` was in
 `_FILE_OP_KEYWORDS`; that keyword was already pruned in this same
@@ -666,7 +666,7 @@ traffic (not just mocks): a genuine NewsAPI query returned real dated
 articles; a forced nonsense-query miss correctly fell through to a real,
 successful Brave result tagged `news_search:brave_fallback`; a dedicated
 test (`test_news_search_double_miss_triggers_corpus_fallback` in
-`test_tool_dispatcher_phase6.py`) proves a full double-miss still reaches
+`test_mcp_integration.py`) proves a full double-miss still reaches
 Step 3b's corpus grounding using real embeddings, not a mocked score.
 
 #### 4.6.2 Empty-completion guard + forced-tool retry (added 2026-07-17)
@@ -725,7 +725,7 @@ string could reach the user as the final response.
    retried, or fallback-substituted — is decided, and writes it exactly
    once. Verified directly:
    `TestEmptyCompletionGuard::test_memory_receives_exactly_one_entry_not_two`
-   in `test_controller_phase4.py`.
+   in `test_controller.py`.
 
 2. **`ConversationalAgent.run()`'s legacy (non-prebuilt) RAG path only** —
    a narrower, non-retrying floor: `if not answer.strip():` substitutes
@@ -746,7 +746,7 @@ string could reach the user as the final response.
    controller ever saw the true empty signal it needs to decide whether to
    retry — masking the condition the retry logic depends on, not
    protecting against it. This asymmetry is intentional, not an oversight;
-   see the module docstring in `test_conversational_agent_empty_guard.py`
+   see the module docstring in `test_conversational_agent.py`
    and `TestPrebuiltPathNotGuardedHere` in that file for the explicit
    regression guard on this behavior.
 
@@ -826,7 +826,7 @@ root causes and today's log line couldn't distinguish them. Purely
 additive: no behavior change, `ControllerAgent`'s retry-then-fallback
 guard (§4.6.2 above) still owns recovery. Covered by
 `TestDoneMeta`/`TestZeroContentWarning` in
-`tests/test_ollama_runtime_client.py`; full suite green (1498 passed) at
+`tests/runtime/test_ollama_client.py`; full suite green (1498 passed) at
 implementation time. Item (3) remains not started.
 
 *Update 2026-08-05 — `think:false` decision re-tested live for an unrelated job, reconfirmed.*
@@ -885,7 +885,7 @@ directly through the real `OllamaRuntimeClient`, not just raw
 `gemma4:31b-cloud`, which never emitted `thinking` in any of Finding B's
 trials, so this is safe to send unconditionally rather than needing a
 per-model branch. Covered by `TestThinkDisabled` in
-`tests/test_ollama_runtime_client.py`; full suite green (1501 passed) at
+`tests/runtime/test_ollama_client.py`; full suite green (1501 passed) at
 implementation time.
 
 **Explicitly rejected: surfacing `thinking` live in the UI.** The
@@ -1009,10 +1009,10 @@ results, so only `empty`, `script_mismatch` and `degenerate` can fire
 there.
 
 **Verification.** Tests:
-- `TestClassifyNonAnswer` in `test_conversational_agent_empty_guard.py`,
+- `TestClassifyNonAnswer` in `test_conversational_agent.py`,
   using the real failure strings plus terse, non-English, code-block and
   table-only answers that must pass.
-- `TestNonAnswerGuard` in `test_controller_phase4.py`.
+- `TestNonAnswerGuard` in `test_controller.py`.
 
 Live smoke (real ControllerAgent and OpenRouter, temp DB, News Feed
 context):

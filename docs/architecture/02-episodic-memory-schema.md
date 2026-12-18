@@ -444,8 +444,8 @@ that"`, `"disregard that"`, `"scratch that"`) were not reported as
 colliding and are far less naturally used with a `"don't"` negation in this
 sense, so left untouched. Genuine (unnegated) `"forget that"` still
 retracts correctly — regression-tested alongside the fix
-(`test_episodic_phase5.py::TestDetectExplicitSignalBareRememberPattern`,
-`test_planner_phase3.py::TestNegatedForgetPattern`). Full detail:
+(`test_episodic.py::TestDetectExplicitSignalBareRememberPattern`,
+`test_planner.py::TestNegatedForgetPattern`). Full detail:
 `diagnostics/reports/explicit_memory_write_gate_2026-07-23.md`.
 
 ### 2.13 Related Memory Query Fix + BM25 Keyword-Fallback Upgrade (2026-07-24)
@@ -496,7 +496,7 @@ scoring swap only. Existing tests asserting specific Jaccard-bounded scores
 regressions. New tests cover BM25's actual differentiation from plain
 overlap — a document with one rare matching term outranking a document
 padded with a common matching term repeated many times — both directly
-(`test_bm25.py`) and through `query_corpus()`/`by_similarity()`.
+(`test_retrieval.py`) and through `query_corpus()`/`by_similarity()`.
 
 **Fallout: the 0.55/0.45 absolute relevance floors, and why they're now
 conditional.** `controller_agent.py` gates RAG-source inclusion (2 call
@@ -515,7 +515,7 @@ once — a perfectly good single-mention match, the common case for a short
 wiki page — at roughly 40% of scale, which pushed several genuinely
 relevant real documents below 0.55 and broke previously-passing tests
 (`test_rag_sources_appear_in_prompt`, the corpus-fallback tests in
-`test_tool_dispatcher_phase6.py`).
+`test_mcp_integration.py`).
 
 Adopted instead: `DocumentResult` (`memory_manager.py`) and
 `EpisodicMemoryReader._score_all_active()` both now carry a

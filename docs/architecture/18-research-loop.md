@@ -255,7 +255,7 @@ passes) were not re-verified, so a new false-negative introduced by the
 stricter gate on a previously-fine case can't be ruled out without a full
 18-query re-run — not done as part of this fix.
 
-Test coverage: `test_mcp_tool_dispatcher.py`'s `TestResearchLoop` gained 3
+Test coverage: `test_dispatch_research.py`'s `TestResearchLoop` gained 3
 new tests (prompt correctly threads `instruction` alongside `text`; a
 wrong-tier snippet now exhausts instead of false-passing; a snippet
 naming the specific tier asked about still passes) — full suite 940 → 943
@@ -325,7 +325,7 @@ before they were wired into `planner.py`:
 
 ### 18.6 Test Coverage
 
-- **`TestResearchLoop`** (`backend/tests/test_mcp_tool_dispatcher.py`,
+- **`TestResearchLoop`** (`backend/tests/tools/test_dispatch_research.py`,
   16 tests) — gate-passes-immediately, gate-fails-then-passes-after-fetch,
   iteration-cap exhaustion appending the synthetic failure result, the
   repeat-guard stopping before the iteration cap, a connectivity failure
@@ -336,10 +336,10 @@ before they were wired into `planner.py`:
   `_derive_initial_query`'s two resolution paths, and four
   `_extract_first_url` variants (bracket-wrapped, paren-wrapped, trailing
   sentence punctuation, and an unwrapped URL left unaffected).
-- **`test_ollama_runtime_client.py`** (14 tests, new file) — the NDJSON
+- **`test_ollama_client.py`** (14 tests, new file) — the NDJSON
   mid-stream-error / done-less-stream fix (§18.7) and the `timeout`
   parameter override, both described below.
-- **`planner.py` semantic-gating tests** (`test_planner_phase3.py`) —
+- **`planner.py` semantic-gating tests** (`test_planner.py`) —
   the negative-filter conflict-resolution redesign has dedicated coverage
   (no-conflict-no-model-call, conflict-confirmed-by-tiebreak,
   conflict-overridden-by-tiebreak), and the `_TUNED_EMBEDDING_MODEL` guard
@@ -350,7 +350,7 @@ before they were wired into `planner.py`:
 `_priority3_tool()`'s `web_search` → `"research"` upgrade branch itself
 (the `tools[tools.index("web_search")] = "research"` line in §18.2) —
 neither the threshold check nor the `LOCALIST_RESEARCH_LOOP_ENABLED` gate
-around it has a dedicated assertion in `test_planner_phase3.py`. The
+around it has a dedicated assertion in `test_planner.py`. The
 surrounding machinery (`_semantic_search_intent()`'s scoring, the
 negative-filter tie-break, the embedding-model guard) is well covered;
 the upgrade decision that consumes `research_intent`'s score is not.
@@ -522,11 +522,11 @@ per turn today, so at most one `workflow_id` can appear per
 `dispatched_tool_results` list; the extraction logic does not attempt to
 handle multiple concurrent workflows in one turn.
 
-Test coverage: `test_mcp_tool_dispatcher.py::TestResearchLoop` (id shared
+Test coverage: `test_dispatch_research.py::TestResearchLoop` (id shared
 across all results in one loop run, including the synthetic failure
 result; two separate `dispatch()` calls get different ids; a plain
 `web_search` never sets one) and
-`test_controller_phase4.py::TestWorkflowStepsMetadata` (metadata
+`test_controller.py::TestWorkflowStepsMetadata` (metadata
 populated on a research turn, omitted entirely on a non-research turn and
 on a plain-`web_search` turn without a `workflow_id`).
 
@@ -570,7 +570,7 @@ Before this, the P0 command word went into the search query.
 The research loop's own flag (`LOCALIST_RESEARCH_LOOP_ENABLED`, default off) and `/research` are
 unchanged. Wikipedia here runs only when research mode runs.
 
-**Tests.** `tests/test_wikipedia_routing.py` covers:
+**Tests.** `tests/routing/test_wikipedia_routing.py` covers:
 - `TestResearchKind`;
 - `TestDeriveInitialQuerySlash`;
 - `TestResearchLoopWikipedia`: background then citation answers, citation cap, background reaching

@@ -904,7 +904,7 @@ panel's store only populates once on mount) but no longer calls `goto()` — the
 whatever page the user was on, since there is no conversation to navigate to. `handleAskAboutArticle()`
 (§7.16, per-article chat) is unaffected — it never wrote to `chat_turns` directly and still runs through
 the normal `submitTask()` pipeline. Backend regression tests updated in
-`tests/test_main_news_endpoints.py`'s `TestBriefOpen` to assert `chat_turns`/`conversation_log` stay
+`tests/api/test_feed_endpoints.py`'s `TestBriefOpen` to assert `chat_turns`/`conversation_log` stay
 empty across a refresh. Verified via `pytest tests/` (1160 passed) and `npm run check` (0 errors).
 
 ### 7.19 Collapsed the Duplicative World/National Sections into One "Top Stories" Section (2026-07-24)
@@ -924,7 +924,7 @@ all 3 topics selected from 6 NewsAPI calls to 5. `PreviewsPanel.svelte` needed n
 panel renders sections generically by `section.label`/`section.key` from the backend response, no
 per-section frontend logic existed to update. `settings/+page.svelte`'s Daily News Brief card description
 updated to describe "Top Stories" instead of "World and National." Backend tests in
-`tests/test_news_brief.py`'s `TestBuildBrief` updated for the single section (was two), plus a new test
+`tests/tools/test_news_brief.py`'s `TestBuildBrief` updated for the single section (was two), plus a new test
 asserting the call is still anchored to `home_country`. Verified via `pytest tests/` (1161 passed) and
 `npm run check` (0 errors).
 
@@ -1053,7 +1053,7 @@ resolved at startup — this only rebinds `file_ops`'s in-process module-global 
 process, leaving the separate `localist-mcp` process's copy (and its own `LOCALIST_MCP_PROJECT_ROOT`
 resolution) untouched — guaranteeing the new endpoint always writes into the exact directory
 `GET /files/generated`/`/files/download`/`DELETE /files` already read from. 7 new tests
-(`tests/test_files_generated_endpoint.py`, fixture pattern mirrors §7.11's precedent): both
+(`tests/api/test_files_endpoints.py`, fixture pattern mirrors §7.11's precedent): both
 extensions, collision auto-versioning, path-traversal sanitization, empty-content/empty-filename
 rejection, invalid-extension rejection. Full suite 1492 passed, 0 failed.
 

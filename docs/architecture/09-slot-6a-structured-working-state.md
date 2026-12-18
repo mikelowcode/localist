@@ -20,9 +20,9 @@
   `controller_agent.py` post-response hook; runs regardless of `plan.graph_query`.
 - v4→v5 migration (`memory_manager.py`) — removes `turn_summaries_json` column dropped
   after live diagnostic testing confirmed 4-field format failure (see §9.2).
-- `tests/test_episodic_phase5.py` — covers full Tier 2 extraction arc including the
+- `tests/memory/test_episodic.py` — covers full Tier 2 extraction arc including the
   new `test_exactly_three_labels_required` test added in this session.
-- `tests/test_memory_phase1.py` — updated for v5 schema (version assertion, column
+- `tests/memory/test_memory_manager.py` — updated for v5 schema (version assertion, column
   checks, `upsert()` call sites).
 
 **Explicitly deferred or not yet wired:**
@@ -161,9 +161,9 @@ the Slot 6A build arc):
 
 | File | Before | After | Delta |
 |---|---|---|---|
-| `test_episodic_phase5.py` | 61 | 62 | +1 (`test_exactly_three_labels_required`) |
-| `test_memory_phase1.py` | unchanged count | unchanged count | tests updated for v5 (version assertion, column checks, `upsert()` signatures) |
-| `test_tool_dispatcher_phase6.py` | pre-existing test broken | fixed | +0 net (fix, not new test) |
+| `test_episodic.py` | 61 | 62 | +1 (`test_exactly_three_labels_required`) |
+| `test_memory_manager.py` | unchanged count | unchanged count | tests updated for v5 (version assertion, column checks, `upsert()` signatures) |
+| `test_mcp_integration.py` | pre-existing test broken | fixed | +0 net (fix, not new test) |
 
 The total rose from approximately 314 (pre-SUMMARY-removal, with the tool ceiling
 test already broken) to 318 after the session. Per-file breakdowns across the
@@ -344,7 +344,7 @@ same `PARSE_FAILURE` this Open Item originally fixed. Corrected same-day to
 prior 1024 (which was never a tuned value, only a reused convention borrowed
 from the main conversational call's budget — see *Status* above). The current
 value sent to `runtime.infer()` is 750, confirmed by an updated assertion in
-`tests/test_episodic_phase5.py` (`test_max_tokens_is_1024` — name unchanged,
+`tests/memory/test_episodic.py` (`test_max_tokens_is_1024` — name unchanged,
 assertion updated to `== 750`). Full suite held at baseline throughout this
 change (566/2 pre-existing → 572/2 pre-existing after the concurrency work in
 §7.7; the 2 failures are a pre-existing flaky pair asserting on live
