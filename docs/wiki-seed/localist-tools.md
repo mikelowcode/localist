@@ -15,7 +15,8 @@ updated: 2026-12-11
 - **news_search:** NewsAPI (key in API Keys), falling back to web search. Localist searches for
   the subject of your request, not the whole sentence, and a quoted headline is searched as
   written. "Top headlines" (optionally "tech", "business", "sports"…) gets the current top US
-  stories. Naming an outlet ("What is CNBC reporting about Nvidia?", "What's TechCrunch running?")
+  stories. Naming an outlet ("What is CNBC reporting about Nvidia?", "What does CNBC have on Nvidia?",
+  "What's TechCrunch running?")
   searches that outlet's own stories. NewsAPI's top-headlines list covers the US only; for another
   country, name it as a topic ("news about the UK").
 - **github_search, github_read, github_release:** public GitHub repos, files and release notes. A
@@ -30,6 +31,10 @@ updated: 2026-12-11
   Localist reads starts with the README's own words.
   Repos you watch or pin on GitHub are recognised by name ("release notes for oMLX"), and come
   first in searches.
+  A follow-up such as "How many stars does the repo have?" or "How many stars does it have?" uses
+  the repo already named in the chat. If no repo has been named yet, the reply asks which one you
+  mean. A typed repo with such a question ("star count of allenai/molmoweb") goes to GitHub, not web
+  search.
 - **hacker_news_search:** Hacker News stories and their comments. No key needed. "Find me the
   Skillworld Hacker News article" searches "Skillworld": the request wording around the name is
   removed first. Stories that don't mention what you asked for are left out; if none do, the reply

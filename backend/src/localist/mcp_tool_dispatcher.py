@@ -177,7 +177,7 @@ from mcp.client.sse import sse_client
 from .chart_tool_schema import KNOWN_TOOL_NAMES, SYSTEM_PROMPT_FEWSHOT, validate_chart_arguments
 from .json_envelope_repair import repair_envelope
 from . import wikipedia_match
-from .news_targets import NewsShape, news_request_shape
+from .news_targets import TODAY_WORD, NewsShape, find_outlet, news_request_shape, normalize_apostrophes
 from .result_refs import find_repo_ref, find_story_ref, hn_story_id, refers_back
 from .query_text import (
     mentions_subject,
@@ -376,6 +376,21 @@ _GITHUB_FRAMING_RES: tuple[re.Pattern[str], ...] = (
     re.compile(rf"\s*\bgithub(?:'s|’s)?\s+(?:{_GITHUB_REPO_NOUN}|page)\b", re.IGNORECASE),
 )
 _GITHUB_TRAILING_REPO_NOUN_RE = re.compile(rf"\s+{_GITHUB_REPO_NOUN}\s*$", re.IGNORECASE)
+# Repo-stats wording (Phase J of PLAN_tool_fetch_targeting.md, 2026-12-19):
+# "How many stars does the repo have?" was searched word for word.
+#   "how many stars does fastapi have"  -> "fastapi"
+#   "star count of allenai/molmoweb"    -> "allenai/molmoweb"
+#   "what's the license of pallets/flask" -> "pallets/flask"
+_GITHUB_STAT = (
+    r"(?:stars?|stargazers?|forks?|watchers?|contributors?|licen[sc]e|"
+    r"(?:star|fork|stargazer|watcher|contributor)\s+count)"
+)
+_GITHUB_STATS_LEADING_RE = re.compile(
+    rf"^(?:how\s+many|what(?:'s|’s|\s+is|\s+are)?(?:\s+the)?(?:\s+number\s+of)?|"
+    rf"(?:the\s+)?number\s+of)?\s*{_GITHUB_STAT}\s+(?:does|do|did|has|have|of|for|on|in|to)\s+",
+    re.IGNORECASE,
+)
+_GITHUB_STATS_TRAILING_RE = re.compile(r"\s+(?:have|has|got|get)\s*\??\s*$", re.IGNORECASE)
 _GITHUB_TRAILING_JUNK_RE      = re.compile(r"(?:[\s.,;:!?]|\bplease\b)+$", re.IGNORECASE)
 _GITHUB_QUERY_FILLER_PREFIXES: tuple[str, ...] = (
     "what's the ", "what is the ", "what are the ", "what's ", "what is ",
@@ -467,6 +482,13 @@ _GITHUB_NON_SUBJECT_WORDS: frozenset[str] = frozenset({
     "latest", "last", "newest", "new", "current", "recent", "release", "releases",
     "notes", "note", "changelog", "changes", "changed", "version", "tag",
     "github", "repo", "repos", "repository", "repositories", "project", "page",
+    # Repo stats (Phase J, 2026-12-19): "How many stars does the repo have?"
+    # read as a request about a project called "many stars have", so the
+    # remembered repo was skipped. Not "open" ("open webui") or "issues"
+    # ("issues with X" can name a topic).
+    "stars", "star", "stargazers", "forks", "fork", "watchers", "count", "number",
+    "many", "much", "have", "has", "size", "license", "language", "languages",
+    "contributors", "updated", "which", "use", "uses", "using",
 })
 _GITHUB_SUBJECT_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9._'-]*")
 
@@ -539,6 +561,74 @@ def _github_uses_remembered_repo(instruction: str, remembered: str, tool: str) -
     return bool(joined & {owner.lower(), repo.lower(), f"{owner}-{repo}".lower()})
 
 
+def _github_points_back(instruction: str) -> bool:
+    """Whether a request names no project and only points back at one ("How
+    many stars does the repo have?", "what's in it?"). Not the user's own
+    repo: _GITHUB_OWN_REPO_MENTION_RE has its own handling."""
+    if _github_subject_words(instruction) or _GITHUB_OWN_REPO_MENTION_RE.search(instruction):
+        return False
+    words = set(_GITHUB_SUBJECT_TOKEN_RE.findall(instruction.lower()))
+    return bool(words & _GITHUB_DEICTIC_WORDS or _GITHUB_DEICTIC_REPO_RE.search(instruction))
+
+
+# Phase K of PLAN_tool_fetch_targeting.md (2026-12-19): repo wording with no
+# GitHub keyword. "Search for star count of allenai/molmoweb" went to
+# web_search; "How many stars does it have?" (after reading a repo) had no
+# GitHub signal at all. Planner P3-github uses these two with a typed
+# owner/repo or a repo remembered in this conversation.
+GITHUB_REPO_FACT_RE = re.compile(
+    r"\b(?:stars?|stargazers?|star\s+count|forks?|fork\s+count|watchers?|contributors?|"
+    r"licen[sc]e[ds]?|open\s+issues|issues|pull\s+requests?|commits?|"
+    r"(?:written|coded)\s+in|languages?|topics?)\b",
+    re.IGNORECASE,
+)
+_GITHUB_REPO_STATS_RE = re.compile(
+    r"\b(?:stars?|stargazers?|star\s+count|forks?|fork\s+count|watchers?|contributors?|"
+    r"licen[sc]e[ds]?|open\s+issues)\b",
+    re.IGNORECASE,
+)
+
+
+def github_typed_repo_fact(instruction: str) -> bool:
+    """A typed owner/repo plus repo wording ("star count of allenai/molmoweb",
+    "What's the license of pallets/flask?"). A bare owner/repo isn't enough."""
+    return (
+        _extract_github_owner_repo(instruction) is not None
+        and GITHUB_REPO_FACT_RE.search(instruction) is not None
+    )
+
+
+def github_stats_points_back(instruction: str) -> bool:
+    """A repo-stats question that names no project and points back ("How
+    many stars does it have?", "what license does the repo use?"). It means
+    a GitHub repo only if the conversation has one; the caller checks."""
+    return (
+        _GITHUB_REPO_STATS_RE.search(instruction) is not None
+        and _github_points_back(instruction)
+    )
+
+
+def _github_no_repo_to_point_at_text(instruction: str) -> str:
+    """[TOOL FAILED] text for a request that points back at a repo when this
+    conversation hasn't named one (Phase J, 2026-12-19). Searching GitHub
+    for "repo" would list unrelated repos."""
+    return (
+        f"ERROR: github_search — nothing was searched: {instruction.strip()[:80]!r} refers to "
+        f"\"the repo\" or \"it\", but no repo was named earlier in this conversation. "
+        f"Ask the user which repo (owner/repo) they mean. Don't suggest repos from memory or "
+        f"earlier answers as guesses."
+    )
+
+
+def _github_remembered_hint(remembered: str) -> str:
+    """Appended to a search miss when this conversation named a repo the
+    request didn't use (Phase J): the one repo worth offering."""
+    return (
+        f" If they meant {remembered} (named earlier in this conversation), offer that "
+        f"repo; don't suggest any other."
+    )
+
+
 def _github_name_matches(query: str, repo: str) -> bool:
     """Whether a search query is exactly a repo's name, ignoring case and
     treating spaces as hyphens ("open webui" matches open-webui)."""
@@ -605,7 +695,8 @@ def _github_search_miss_text(query: str, kind: str) -> str:
     return (
         f"{_GITHUB_SEARCH_MISS_PREFIX} {noun} for {query!r}. Tell the user what was "
         f"searched; if they meant a specific repo, ask for its exact owner/repo name. "
-        f"Don't guess why the search missed."
+        f"Don't guess why the search missed, and don't suggest repos from memory or "
+        f"earlier answers as guesses."
     )
 
 
@@ -670,6 +761,7 @@ def _derive_github_query(instruction: str) -> str:
       "look up the FastAPI github repo"                -> "FastAPI"
       "Is there a markdown linter on GitHub?"          -> "markdown linter"
       "search github for github actions examples"      -> "github actions examples"
+      "How many stars does fastapi have?"              -> "fastapi"
     """
     text = _strip_github_framing(instruction)
     for pattern in _GITHUB_READ_FRAMING_RES:
@@ -682,6 +774,9 @@ def _derive_github_query(instruction: str) -> str:
     for pattern in _GITHUB_READ_FRAMING_RES:
         text = pattern.sub(" ", text)
     text = re.sub(r"\s+", " ", text).strip()
+    stats = _GITHUB_STATS_LEADING_RE.match(text)
+    if stats:
+        text = _GITHUB_STATS_TRAILING_RE.sub("", text[stats.end():])
     for filler in _GITHUB_QUERY_FILLER_PREFIXES:
         if text.lower().startswith(filler):
             text = text[len(filler):]
@@ -886,18 +981,23 @@ _NEWS_FRAMING_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\s*what(?:'s|\s+is)\s+(?:happening|going on|new)\s+(?:with|in|at|on)\s+", re.IGNORECASE),
     # "(the) (latest|top|breaking|live) (news|headlines…) (about|on|from|for|regarding)"
     re.compile(
-        rf"\b(?:the\s+)?(?:(?:latest|top|breaking|recent|current|today's|todays|live|major|big)\s+)*"
+        rf"\b(?:the\s+)?(?:(?:latest|top|breaking|recent|current|{TODAY_WORD}|live|major|big)\s+)*"
         rf"{_NEWS_NOUN}(?:\s+(?:about|on|from|for|regarding|concerning|involving|of))?\b",
         re.IGNORECASE,
     ),
     # "the latest on/about X", "any updates on X"
     re.compile(r"\b(?:the\s+)?latest\s+(?:on|about|from|regarding)\b", re.IGNORECASE),
 )
-# "What is CNBC reporting about Nvidia?" -> "CNBC Nvidia" (Phase F narrows
-# to the outlet's own domain).
+# "What is CNBC reporting about Nvidia?" -> "Nvidia" for a known outlet
+# (searched by its domain, news_targets), "Semafor Nvidia" for an unknown one.
+# Phase I (2026-12-19): also "What does CNBC have on Nvidia?" and "Does
+# Reuters have anything new about the Fed?", which derived "What does have on
+# Nvidia" (the outlet name is removed later, the rest wasn't).
 _NEWS_OUTLET_REPORTING_RE = re.compile(
-    r"^\s*what(?:'s|\s+is|\s+are|\s+does|\s+do)?\s+(?:the\s+)?(\S+(?:\s+\S+)?)\s+"
-    r"(?:reporting|saying|running|covering|publishing|posting|report|say|cover)"
+    r"^\s*(?:what(?:'s|\s+is|\s+are|\s+does|\s+do|\s+has)?|does|do|has)\s+((?:the\s+)?\S+(?:\s+\S+)?)\s+"
+    r"(?:reporting|saying|running|covering|publishing|posting|report|say|cover|"
+    r"(?:have|has)\s+got|have|has|got)"
+    r"(?:\s+(?:anything|something|much|any\s+news)(?:\s+new)?)?"
     r"(?:\s+(?:about|on|regarding|concerning))?\s+(.+?)[\s?.!]*$",
     re.IGNORECASE,
 )
@@ -908,9 +1008,11 @@ _PREAMBLE_ONLY_RE = re.compile(
     r"i\s+(?:want|need|would like|'d like)(?:\s+you)?(?:\s+to)?)[,.!]?\s+)+",
     re.IGNORECASE,
 )
-# What the noun patterns leave in front: "in the US", "any AI …".
+# What the noun patterns leave in front: "in the US", "any AI …", "today's"
+# (Phase H: "What are today's Live US top headlines?" searched "today's Live
+# US"). Not "live": "Live Nation news" is about Live Nation.
 _NEWS_LEADING_LEFTOVER_RE = re.compile(
-    r"^(?:(?:in|from|on|about|for|at|of|regarding|concerning|any|some|with)\s+)+(?:the\s+)?",
+    rf"^(?:(?:in|from|on|about|for|at|of|regarding|concerning|any|some|with|{TODAY_WORD})\s+)+(?:the\s+)?",
     re.IGNORECASE,
 )
 
@@ -2814,6 +2916,20 @@ class MCPToolDispatcher:
                     ),
                     success    = False,
                 )
+        if (
+            owner_repo is None
+            and earlier_repo is None
+            and kind == "repositories"
+            and not context.get("web_search_queries")
+            and "/" not in remembered
+            and _github_points_back(instruction)
+        ):
+            return ToolResult(
+                tool_name  = "github_search",
+                parameters = f"query={instruction[:60]!r} kind={kind!r}",
+                result     = _github_no_repo_to_point_at_text(instruction),
+                success    = False,
+            )
         if owner_repo is None:
             query = (
                 context["web_search_queries"][0]
@@ -2845,6 +2961,12 @@ class MCPToolDispatcher:
                 top = self._extract_owner_repo_from_search_result(result.result)
                 if top is not None and _github_name_matches(query, top[1]):
                     context["github_confirmed_repo"] = f"{top[0]}/{top[1]}"
+            if (
+                not result.success
+                and "/" in remembered
+                and (result.result or "").startswith(_GITHUB_SEARCH_MISS_PREFIX)
+            ):
+                result = replace(result, result=result.result + _github_remembered_hint(remembered))
             return result
 
         owner, repo, _ = owner_repo
@@ -3745,7 +3867,7 @@ class MCPToolDispatcher:
         if title:
             return title[:120]
 
-        text = _LEADING_SLASH_COMMAND_RE.sub(" ", instruction).strip()
+        text = _LEADING_SLASH_COMMAND_RE.sub(" ", normalize_apostrophes(instruction)).strip()
         text = _PREAMBLE_ONLY_RE.sub("", text)
         outlet = _NEWS_FRAMING_RES[0].match(text)
         if outlet:
@@ -3753,7 +3875,13 @@ class MCPToolDispatcher:
         else:
             reporting = _NEWS_OUTLET_REPORTING_RE.match(text)
             if reporting:
-                text = f"{reporting.group(1)} {reporting.group(2)}"
+                # A known outlet is searched by its domain (news_targets),
+                # so only the topic is left; an unknown one stays in the
+                # query ("Semafor Nvidia"). Phase I: keeping "The Verge" in
+                # the text lost "The" to the article strip below, and
+                # "Verge" then counted as the topic.
+                source, topic = reporting.group(1), reporting.group(2)
+                text = topic if find_outlet(source) is not None else f"{source} {topic}"
         for pattern in _NEWS_FRAMING_RES[1:]:
             text = pattern.sub(" ", text)
         text = strip_request_framing(re.sub(r"\s+", " ", text))

@@ -33,6 +33,15 @@ class TestShape:
         ("what's the latest tech news", "technology"),
         ("Tell me the biggest business stories right now", "business"),
         ("any sports headlines today?", "sports"),
+        # Phase H (2026-12-19 DMG test): "today's" left an "s" behind that
+        # counted as a topic, so these went to a plain /everything search.
+        ("What are today’s Live US top headlines?", None),
+        ("What are today's Live US top headlines?", None),
+        ("What are todays top tech headlines?", "technology"),
+        ("What are today's top headlines?", None),
+        ("todays top headlines", None),
+        ("today's top business news", "business"),
+        ("What’s the latest news?", None),
     ])
     def test_top_headlines(self, instruction, category):
         shape = _shape(instruction)
@@ -47,6 +56,12 @@ class TestShape:
         ("top stories on the BBC", "bbc.co.uk,bbc.com", ""),
         ("What's on the front page of the New York Times?", "nytimes.com", ""),
         ("What is Wired running?", "wired.com", ""),
+        ("What are today’s top stories on CNBC?", "cnbc.com", ""),
+        # Phase I (2026-12-19 DMG test): "have/got … on" is outlet wording too.
+        ("What does CNBC have on Nvidia?", "cnbc.com", "Nvidia"),
+        ("Does Reuters have anything new about the Fed?", "reuters.com", "Fed"),
+        ("What has the Washington Post got on the election?", "washingtonpost.com", "election"),
+        ("What does The Verge have on the Switch 2?", "theverge.com", "Switch 2"),
         ("any Reuters news on the Fed rate decision", "reuters.com", "Fed rate decision"),
     ])
     def test_outlet(self, instruction, domains, query):
@@ -61,6 +76,8 @@ class TestShape:
         ("top headlines in the UK", "UK"),            # top-headlines only covers the US
         ("news about wired earbuds", "wired earbuds"),  # lowercase "wired" isn't the outlet
         ("Chipotle news", "Chipotle"),
+        ("today's news on the Fed", "Fed"),                # a topic keeps it plain
+        ("what are today’s headlines about Tesla", "Tesla"),
     ])
     def test_plain(self, instruction, query):
         shape = _shape(instruction)
@@ -246,6 +263,11 @@ class TestPlannerRouting:
         "Tell me the biggest business stories right now",
         "What does the Washington Post say about the Fed?",
         "What is Wired running?",
+        "What are today’s top stories?",
+        "todays biggest stories",
+        "What does CNBC have on Nvidia?",                       # 2026-12-19, went to P6
+        "Does Reuters have anything new about the Fed?",
+        "Has Bloomberg got anything on Tesla?",
     ])
     def test_routes_to_news(self, instruction):
         assert self._route(instruction) == ["news_search"]
@@ -256,6 +278,9 @@ class TestPlannerRouting:
         "Write me a short story about a dragon",
         "Is Bloomberg a good terminal?",
         "the economist said inflation would fall",
+        "Do I have anything on Reuters in my wiki?",   # outlet after "have … on"
+        "Does CNN have a podcast?",                    # no "on/about"
+        "What does Apple have on its roadmap?",        # not an outlet
     ])
     def test_ordinary_words_do_not(self, instruction):
         assert "news_search" not in self._route(instruction)

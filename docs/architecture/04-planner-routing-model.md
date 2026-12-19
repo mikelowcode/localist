@@ -1047,6 +1047,19 @@ for single-tool turns.
 - "the biggest/top/main/latest … stories" (`_TOP_STORIES_RE`).
 "What is CNBC reporting about Nvidia?" and "the front page of the New York Times" had gone untooled. See
 §14.30 for how the dispatcher then targets the outlet or the top headlines.
+A third signal was added on 2026-12-19 (Phase I, §14.34): "have/has/got … on/about" (`_OUTLET_HAVE_ON_RE`),
+which counts only when the outlet comes before it. `_TOP_STORIES_RE` also accepts "today's", "today’s" and
+"todays" (Phase H, §14.32).
+
+**P3-github without a GitHub keyword (2026-12-19, `PLAN_tool_fetch_targeting.md` Phase K, §14.35).** With
+no `_GITHUB_KEYWORDS` match, `_priority3_github` routes to `github_search` on either of two signals:
+- a typed owner/repo plus repo wording (`github_typed_repo_fact`: stars, forks, license, contributors,
+  open issues, language, "written in"…), as in "Search for star count of allenai/molmoweb";
+- a repo-stats question that points back and names nothing (`github_stats_points_back`, e.g. "How many
+  stars does it have?"), when `context["github_route_repo"]` holds a repo.
+`ControllerAgent._route` sets that key from the conversation log (`_conversation_github_repo`). It reads
+the log only for such a question, and removes the key after routing. Release wording still goes to
+P3-github-release first. A bare owner/repo, "TCP/IP" or "and/or" doesn't route.
 
 ### 4.7 Gemma 4B Behavioral Constraints
 

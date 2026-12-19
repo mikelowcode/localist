@@ -25,8 +25,10 @@ from typing import TYPE_CHECKING, Any, Callable
 # mcp_tool_dispatcher.py; reused here (not duplicated) so Priority 3's
 # content-present-vs-generation-required split can never drift from what
 # actually runs at dispatch time.
-from .news_targets import find_outlet
+from .news_targets import TODAY_WORD, find_outlet
 from .mcp_tool_dispatcher import (
+    github_stats_points_back,
+    github_typed_repo_fact,
     _FILE_OP_PATH_PATTERNS,
     _derive_file_op_action,
     _derive_file_op_content,
@@ -380,8 +382,17 @@ _OUTLET_NEWS_WORDING_RE = re.compile(
     r"publish(?:es|ed|ing)?|leading with|lead story)\b",
     re.IGNORECASE,
 )
+# "What does CNBC have on Nvidia?", "Does Reuters have anything new about
+# the Fed?" (Phase I of PLAN_tool_fetch_targeting.md, 2026-12-19: went to P6
+# untooled in the v0.1.11 DMG test). Counts only when the outlet comes
+# before it: "Do I have anything on Reuters in my wiki?" isn't a news ask.
+_OUTLET_HAVE_ON_RE = re.compile(
+    r"\b(?:have|has|got)\s+(?:got\s+)?(?:(?:anything|something|much|any\s+news)\s+(?:new\s+)?)?"
+    r"(?:on|about|regarding)\b",
+    re.IGNORECASE,
+)
 _TOP_STORIES_RE = re.compile(
-    r"\b(?:biggest|big|top|main|major|latest|breaking|today'?s)\s+(?:\w+\s+)?stories\b",
+    rf"\b(?:biggest|big|top|main|major|latest|breaking|{TODAY_WORD})\s+(?:\w+\s+)?stories\b",
     re.IGNORECASE,
 )
 
@@ -2110,7 +2121,7 @@ class Planner:
         # ordering between the two doesn't matter since they gate on
         # disjoint keyword sets — both must stay before generic P3 and
         # after P3c, same as P3-news documents above).
-        plan = self._priority3_github(instruction, lowered)
+        plan = self._priority3_github(instruction, lowered, context)
         if plan is not None:
             return plan
 
@@ -3017,7 +3028,15 @@ class Planner:
         #    replay and were answered from the model's memory.
         news_kw = self._any_whole_word(_NEWS_KEYWORDS, lowered)
         if not news_kw:
-            if find_outlet(instruction) is not None and _OUTLET_NEWS_WORDING_RE.search(instruction):
+            found_outlet = find_outlet(instruction)
+            outlet_end = (
+                found_outlet[1].search(instruction).end() if found_outlet is not None else -1
+            )
+            have_on = _OUTLET_HAVE_ON_RE.search(instruction)
+            if found_outlet is not None and (
+                _OUTLET_NEWS_WORDING_RE.search(instruction)
+                or (have_on is not None and outlet_end <= have_on.start())
+            ):
                 news_kw = "outlet"
             elif _TOP_STORIES_RE.search(instruction):
                 news_kw = "top stories"
@@ -3099,7 +3118,12 @@ class Planner:
             tool_signal_source = "keyword",
         )
 
-    def _priority3_github(self, instruction: str, lowered: str) -> RoutingPlan | None:
+    def _priority3_github(
+        self,
+        instruction: str,
+        lowered:     str,
+        context:     dict[str, Any] | None = None,
+    ) -> RoutingPlan | None:
         """
         Priority 3-github — GitHub query ("github", "repo", "readme",
         "pull request", etc.). Same tier as Priority 3-news — wins over a
@@ -3139,10 +3163,23 @@ class Planner:
         ):
             return None
 
-        # 2. GitHub keyword match.
+        # 2. GitHub keyword match — or (Phase K of PLAN_tool_fetch_targeting.md,
+        #    2026-12-19) repo wording with a typed owner/repo ("star count of
+        #    allenai/molmoweb"), or a stats question that points back ("How
+        #    many stars does it have?") in a conversation that has a repo:
+        #    ControllerAgent puts it in context["github_route_repo"] only for
+        #    such a question.
         github_kw = self._any_whole_word(_GITHUB_KEYWORDS, lowered)
         if not github_kw:
-            return None
+            if github_typed_repo_fact(instruction):
+                github_kw = "owner/repo"
+            elif (
+                "/" in str((context or {}).get("github_route_repo") or "")
+                and github_stats_points_back(instruction)
+            ):
+                github_kw = "remembered repo"
+            else:
+                return None
 
         # 3. Statement guard (Phase D): only weak keywords, the turn states
         #    "my/our/the … repo is …", and it isn't a question.

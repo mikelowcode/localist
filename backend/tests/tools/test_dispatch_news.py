@@ -163,10 +163,19 @@ class TestNewsQueryDerivation:
         ("any news about AI regulation in the EU", "AI regulation in the EU"),
         ("what are the latest headlines from the BBC", "BBC"),
         ("breaking news in Ukraine today", "Ukraine"),
-        ("What is CNBC reporting about Nvidia?", "CNBC Nvidia"),
+        ("What is CNBC reporting about Nvidia?", "Nvidia"),     # Phase I: cnbc.com is the domain filter
+        ("What does CNBC have on Nvidia?", "Nvidia"),
+        ("What is Semafor reporting about Nvidia?", "Semafor Nvidia"),   # not in OUTLETS: name stays
         ("Find news about the Skillworld launch", "Skillworld launch"),
         ('Tell me more about this news story: "Chipotle moves away from nonstick grills"',
          "Chipotle moves away from nonstick grills"),
+        # Phase H (2026-12-19): "today's" with either apostrophe, or "todays",
+        # is framing, not the topic. "live" stays: it can be a name.
+        ("today's news on the Fed", "Fed"),
+        ("what are today’s headlines about Tesla", "Tesla"),
+        ("todays headlines about Tesla", "Tesla"),
+        ("What are today’s Live US top headlines?", "Live US"),
+        ("Live Nation news", "Live Nation"),
     ])
     def test_derived(self, instruction, expected):
         assert MCPToolDispatcher._derive_news_query(instruction, {}) == expected

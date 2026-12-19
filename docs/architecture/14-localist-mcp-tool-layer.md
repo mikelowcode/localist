@@ -2807,3 +2807,169 @@ right on both models, and no reply was flagged as a non-answer:
 On 2026-12-18 the same turns produced a junk HN match (`me the Skillworld`), no README read at all, and two
 62-word "Let me fetch…" replies. One small leftover: answers sometimes credit their source as "web search"
 when it was a named tool; this is wording, not a wrong fetch.
+
+
+### 14.32 "Today's" in News Requests (2026-12-19)
+
+**Problem.** In the user's test of the v0.1.11 DMG, "What are today’s Live US top headlines?" and "What
+are todays top tech headlines?" went to `/v2/everything` as plain searches (`today’s Live US`,
+`todays top tech`) instead of top-headlines. The first came back with a Wired movie list, a marketing
+recap and a devotional. Cause: §14.30's filler stripped the word `today` but left the `s` of
+`today's`/`today’s` behind, and didn't strip `todays` at all. The leftover counted as a topic, so
+`news_request_shape` chose a plain search. Several patterns also only accepted a straight apostrophe,
+while iOS and macOS type a curly one. Plan: `PLAN_tool_fetch_targeting.md`, Phase H.
+
+**Fix.**
+- `news_targets.TODAY_WORD` (`today`, `today's`, `today’s`, `todays`) is the one pattern for this word.
+  It is used by `_LEFTOVER_FILLER_RE` and `_TOP_WORDING_RE` (news_targets.py), `_TOP_STORIES_RE`
+  (planner.py), and the news framing and leading-leftover patterns in `_derive_news_query`.
+- `news_targets.normalize_apostrophes()` straightens curly apostrophes at the start of
+  `news_request_shape` and `_derive_news_query`. Without it, "What’s the latest news?" also left an `s`.
+- "live" is still not stripped from the news query: "Live Nation news" is about Live Nation.
+
+**Result.** Both 2026-12-19 prompts now go to top-headlines `us` (the second with `technology`).
+"today's news on the Fed" and "today’s headlines about Tesla" stay plain searches for `Fed` and `Tesla`.
+"What are today’s top stories?" now routes to `news_search`.
+
+**Tests.** 17 new cases in `tests/tools/test_news_targets.py` and `tests/tools/test_dispatch_news.py`. 11
+of them fail on the code before the fix. Full suite: 3194 passed.
+
+
+### 14.33 Repo-Stats Follow-Ups Use the Remembered Repo (2026-12-19)
+
+**Problem.** In the v0.1.11 DMG test, the chat had just read allenai/molmoweb's README (confirmed and
+remembered, §14.23). The user then asked "How many stars does the repo have?". `github_search` searched
+for that whole sentence and found nothing. The reply then offered mikelowcode/localist and RiskTrace, both
+taken from episodic memory. Two causes:
+- `_github_subject_words` returned `['many', 'stars', 'have']`, so rule 2 of
+  `_github_uses_remembered_repo` ("names nothing and points back") never applied.
+- `_derive_github_query` had no stats framing to strip.
+
+Plan: `PLAN_tool_fetch_targeting.md`, Phase J.
+
+**Fix** (`mcp_tool_dispatcher.py`):
+- **Stats words aren't a project name.** `_GITHUB_NON_SUBJECT_WORDS` gains stars, star, stargazers,
+  forks, fork, watchers, count, number, many, much, have, has, size, license, language(s), contributors
+  and updated. Two words are deliberately left out: "open" (as in "open webui") and "issues" ("issues
+  with X" can name a topic).
+- **The search text drops the stats wording.** `_GITHUB_STATS_LEADING_RE` and
+  `_GITHUB_STATS_TRAILING_RE` turn "How many stars does fastapi have?" into `fastapi`, "star count of
+  allenai/molmoweb" into `allenai/molmoweb`, and "number of contributors to the ollama repo" into
+  `ollama`. "a github repo for star charts" is unchanged.
+- **A pointing-back request with no repo named asks instead of searching.** If a request names nothing,
+  points back ("the repo", "it"), has no remembered repo and no earlier-result match,
+  `_github_points_back` returns a `[TOOL FAILED]` asking which owner/repo is meant. No search runs:
+  searching for `repo` would list unrelated repos.
+- **A miss offers only the remembered repo.** The text for a bare-name search miss now always ends with
+  "don't suggest repos from memory or earlier answers as guesses". When the conversation has a remembered
+  repo that the request didn't use, the text also says "If they meant <owner/repo> (named earlier in this
+  conversation), offer that repo; don't suggest any other."
+
+**Tests.** 14 new cases in `tests/tools/test_github_remembered_repo.py` (`TestRepoStatsFollowUp` plus
+rule cases) and `tests/tools/test_dispatch_github.py` (query derivation). 12 of them fail on the code
+before the fix. Full suite: 3208 passed.
+
+**Not covered here.** "How many stars does it have?" has no GitHub keyword, so the planner doesn't route
+it to GitHub. Phase K covers a typed owner/repo, not a pronoun.
+
+
+### 14.34 "What Does <Outlet> Have On X" (2026-12-19)
+
+**Problem.** In the v0.1.11 DMG test, "What is CNBC reporting about Nvidia?" worked (§14.30), but "What
+does CNBC have on Nvidia?" fell to P6 with no tool. The model then ran its own web search, fetched
+CNBC's NVDA quote page (1 word of text) and answered with stock figures that can't be verified.
+`_OUTLET_NEWS_WORDING_RE` had no "have … on" wording. `_NEWS_OUTLET_REPORTING_RE` had no "have" verb
+either, so the query would have been `What does have on Nvidia`. Plan: `PLAN_tool_fetch_targeting.md`,
+Phase I.
+
+**Fix.**
+- **Planner** (`_priority3_news`): a new `_OUTLET_HAVE_ON_RE` (`have/has/got [got] [anything/something/
+  much/any news] [new] on/about/regarding`) counts as outlet news wording **only when the outlet comes
+  before it**. This differs from the plan, which would have added it to `_OUTLET_NEWS_WORDING_RE`: with
+  the order check, "Do I have anything on Reuters in my wiki?" isn't sent to news. "Does CNN have a
+  podcast?" (no on/about) and "What does Apple have on its roadmap?" (not an outlet) aren't either.
+- **Dispatcher** (`_NEWS_OUTLET_REPORTING_RE`): it also accepts a "does/do/has …" opening and the verbs
+  have / has / got / has got, with an optional "anything (new)". The outlet group keeps its leading
+  "the".
+- **Dispatcher** (`_derive_news_query`): a known outlet (`find_outlet`) is left out of the query, since
+  the outlet's domain already limits the search; an unknown one stays ("Semafor Nvidia"). Before, the
+  name was kept and the article strip that runs later turned "The Verge" into "Verge", which then counted
+  as the topic. The search sent is unchanged (`q=Nvidia, domains=cnbc.com`), as is the Brave fallback
+  (`CNBC Nvidia`, from `NewsShape.fallback_query`).
+
+**Known limit.** "the Verge" with a lowercase "the" still isn't recognised as an outlet. The alias is "The
+Verge", case-sensitive, so "on the verge of" stays ordinary text (§14.30).
+
+**Tests.** `tests/tools/test_news_targets.py`: 4 outlet shapes, 3 routing positives and 3 negatives.
+`tests/tools/test_dispatch_news.py`: 2 query cases, and the CNBC expectation changed from "CNBC Nvidia"
+to "Nvidia". 7 of the new tests fail on the code before Phase I. Full suite: 3220 passed.
+
+
+### 14.35 Repo Questions Without a GitHub Keyword (2026-12-19)
+
+**Problem.** In the v0.1.11 DMG test, "Search for star count of allenai/molmoweb" went to `web_search`. It
+returned 676 stars from a scraped page, when a `repo:` lookup returns the count directly
+(`mcp_server/github.py:165`). After §14.33, "How many stars does it have?" would still not reach GitHub:
+P3-github needs a `_GITHUB_KEYWORDS` word, and "it" isn't one. Plan: `PLAN_tool_fetch_targeting.md`,
+Phase K; the user asked for the "it" case to be included.
+
+**Fix.**
+- **`mcp_tool_dispatcher.py`** gains two pure helpers, shared with the planner:
+  - `github_typed_repo_fact(instruction)`: a typed owner/repo (`_extract_github_owner_repo`, which
+    already rejects dates, "24/7", "and/or" and file paths) **plus** `GITHUB_REPO_FACT_RE` (stars, forks,
+    watchers, contributors, license, open issues, issues, pull requests, commits, language, topics,
+    "written in").
+  - `github_stats_points_back(instruction)`: a narrower `_GITHUB_REPO_STATS_RE` (stars, forks, watchers,
+    contributors, license, open issues) **plus** `_github_points_back` (names nothing and says
+    it/this/that/the repo, §14.33).
+  - `_GITHUB_NON_SUBJECT_WORDS` also gains "which", "use", "uses" and "using", so "Which license does it
+    use?" counts as naming nothing.
+- **Planner** (`_priority3_github`, which now receives the routing context): with no GitHub keyword, it
+  routes to `github_search` on a typed repo fact. It also routes on a stats question that points back,
+  but only when `context["github_route_repo"]` holds an owner/repo.
+- **`ControllerAgent._route`** wraps every `Planner.route` call (`route_task` with or without hybrid,
+  and `_execute`). For a `github_stats_points_back` question it reads the conversation's repo with
+  `_conversation_github_repo` (typed or tool-confirmed, §14.23) into `github_route_repo`. It removes the
+  key after routing, so the dispatcher still decides with its own `github_conversation_repo` (§14.33 rule
+  2 then makes it a `repo:` lookup). No other turn reads the log.
+
+**Not routed.** A bare owner/repo; "Compare TCP/IP and UDP stars"; "How many stars are in the Milky Way?"
+(names a subject); "What does it do?" (not a stats question); "Is it licensed under MIT?" ("MIT" is a
+subject, so this conservative check leaves it alone); any stats "it" question when the conversation has
+no repo. Release wording with a typed repo still goes to `github_release` (P3-github-release runs first).
+
+**Tests.** `TestPlannerP3GithubWithoutKeyword` in `tests/routing/test_planner.py` (17 cases), and
+`TestControllerRouteHint` in `tests/tools/test_github_remembered_repo.py` (3 cases: the hint reaches the
+planner and is removed, another conversation gets none, and the log isn't read for other questions). 10
+fail on the code before Phase K; the rest are cases that should not route. Full suite: 3241 passed.
+
+
+### 14.36 End-to-End Replay of the 2026-12-19 DMG Test (2026-12-19)
+
+The 10 prompts from the user's v0.1.11 DMG test, plus "How many stars does it have?" for §14.35's new
+case, were sent in one conversation to the real backend (`POST /task`) and localist-mcp, with live
+NewsAPI, Algolia and GitHub. Setup: a scratch copy of the app database, hybrid off, embeddinggemma as in
+the app, and the app's GitHub token. It ran once on gemma4:31b-cloud and once on the local
+gemma4:12b-mlx. **All 11 turns got the right tool call on both models**, and no reply was flagged as a
+non-answer.
+
+| # | Prompt | Tool call(s) now made (both models) | DMG test, before the fixes |
+|---|---|---|---|
+| 1 | What are today’s Live US top headlines? | `news_search(top_headlines, country=us)` | `/everything` "today’s Live US" (soft stories) |
+| 2 | Top stories on Hacker News today | `hacker_news_search` | same |
+| 3 | What does CNBC have on Nvidia? | `news_search("Nvidia", domains=cnbc.com)` | no tool; the model's own web search hit a quote page |
+| 4 | What is CNBC reporting about Nvidia? | `news_search("Nvidia", domains=cnbc.com)` | same |
+| 5 | What are todays top tech headlines? | `news_search(top_headlines, us, technology)` | `/everything` "todays top tech" |
+| 6 | Release notes, latest ollama/ollama | `github_release(ollama/ollama)` → v0.40.24 | same |
+| 7 | Find the repo for MolmoWeb2… README | `github_search("MolmoWeb2")`, then an honest `github_read` miss | same |
+| 8 | Find allenai/molmoweb… README | `github_search(repo:allenai/molmoweb)` + `github_read` | same |
+| 9 | How many stars does the repo have? | `github_search(repo:allenai/molmoweb)`, remembered → 698 ⭐ | sentence searched; reply offered the user's own repos |
+| 10 | Search for star count of allenai/molmoweb | `github_search(repo:allenai/molmoweb)` → 698 ⭐ | `web_search` (676, scraped) |
+| 11 | How many stars does it have? | `github_search(repo:allenai/molmoweb)`, remembered → 698 ⭐ | (not in the DMG test; not routed before §14.35) |
+
+**Leftovers (wording, not wrong fetches):**
+- On 31b-cloud, answers 2, 9 and 10 credit "(Source: web search)" when the tool was
+  `hacker_news_search` or `github_search` (as noted in §14.31). The 12B named the tool correctly.
+- Turn 1 calls the articles "from December 18" on the 19th. That is the stories' own date.
+- Turn 7: the real repo is `allenai/molmoweb`, and a search for "MolmoWeb2" doesn't find it. The miss is
+  honest: no README is invented, and the reply offers only the repo the search found.

@@ -55,6 +55,10 @@ class TestUsesRememberedRepo:
         ("github_release", "release notes for Sample-Repo"),
         ("github_search", "Search Github for sample-repo."),
         ("github_search", "search github for octo-org"),
+        # 2 again, with repo-stats words (Phase J, the 2026-12-19 DMG test)
+        ("github_search", "How many stars does the repo have?"),
+        ("github_search", "what's the star count of it?"),
+        ("github_search", "how many forks does that repo have"),
     ])
     def test_uses(self, tool: str, instruction: str):
         assert _github_uses_remembered_repo(instruction, REMEMBERED, tool) is True
@@ -65,6 +69,7 @@ class TestUsesRememberedRepo:
         ("github_search", "Search Github for Ollama."),
         ("github_search", "search github for a pdf parser for my project"),
         ("github_search", "search github"),
+        ("github_search", "How many stars does fastapi have?"),
     ])
     def test_does_not_use(self, tool: str, instruction: str):
         assert _github_uses_remembered_repo(instruction, REMEMBERED, tool) is False
@@ -200,6 +205,65 @@ class TestDispatcherRememberedRepo:
             {"github_conversation_repo": REMEMBERED},
         )
         assert seen == [("github_search", {"query": "Ollama", "kind": "repositories"})]
+
+
+class TestRepoStatsFollowUp:
+    """Phase J of PLAN_tool_fetch_targeting.md (2026-12-19 DMG test): after
+    reading allenai/molmoweb's README, "How many stars does the repo have?"
+    searched GitHub for the whole sentence, missed, and the reply offered
+    the user's own repos (from memory) instead."""
+
+    def _run(self, dispatcher, instruction, context, response):
+        seen: list = []
+
+        async def fake_call(session, name, arguments):
+            seen.append((name, arguments))
+            return response, False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call=["github_search"], instruction=instruction, context=context,
+            )
+        return seen, results[0]
+
+    def test_follow_up_uses_remembered_repo(self, dispatcher):
+        seen, result = self._run(
+            dispatcher, "How many stars does the repo have?",
+            {"github_conversation_repo": "allenai/molmoweb"}, _search_ok("allenai/molmoweb"),
+        )
+        assert seen == [("github_search", {"query": "repo:allenai/molmoweb", "kind": "repositories"})]
+        assert result.success
+        assert result.result.startswith("(Using allenai/molmoweb, the repo named earlier")
+
+    def test_follow_up_with_nothing_remembered_asks_without_searching(self, dispatcher):
+        seen, result = self._run(
+            dispatcher, "How many stars does the repo have?",
+            {"github_conversation_repo": ""}, _search_ok("someone/repo"),
+        )
+        assert seen == []
+        assert not result.success
+        assert "no repo was named earlier in this conversation" in result.result
+        assert "Don't suggest repos from memory" in result.result
+
+    def test_miss_offers_only_the_remembered_repo(self, dispatcher):
+        miss = json.dumps({"query": "q", "result_count": 0, "is_miss": True, "result_text": ""})
+        seen, result = self._run(
+            dispatcher, "Search Github for MolmoWeb2.",
+            {"github_conversation_repo": "ollama/ollama"}, miss,
+        )
+        assert [args["query"] for _, args in seen] == ["MolmoWeb2"]
+        assert not result.success
+        assert result.result.startswith("ERROR: github_search found no repositories for 'MolmoWeb2'")
+        assert result.result.endswith(
+            "If they meant ollama/ollama (named earlier in this conversation), offer that "
+            "repo; don't suggest any other."
+        )
+
+    def test_miss_with_nothing_remembered_suggests_nothing(self, dispatcher):
+        miss = json.dumps({"query": "q", "result_count": 0, "is_miss": True, "result_text": ""})
+        _, result = self._run(dispatcher, "Search Github for MolmoWeb2.", {}, miss)
+        assert "named earlier" not in result.result
+        assert "don't suggest repos from memory or earlier answers as guesses" in result.result
 
 
 # ── Controller: the conversation's repo reaches the dispatcher ──────────────
@@ -635,3 +699,50 @@ class TestGithubLogin:
             assert github_watch.github_login("placeholder-token-c") is None
             assert github_watch.github_login("placeholder-token-c") is None
             assert get.call_count == 1
+
+
+# ── Controller: the routing hint for "How many stars does it have?" ─────────
+
+class TestControllerRouteHint:
+    """Phase K: ControllerAgent._route puts the conversation's repo in
+    context["github_route_repo"] for a stats question that points back,
+    reads the log only for such a question, and removes the key after
+    routing."""
+
+    def _ctrl(self, memory):
+        return ControllerAgent(
+            runtime=make_ctrl_runtime(), agents=[make_conv_agent()], memory_manager=memory,
+        )
+
+    def _seen_context(self, ctrl, instruction, context):
+        seen: dict = {}
+
+        def fake_route(instruction, context):
+            seen.update(context)
+            return _plan([])
+
+        with patch.object(ctrl._planner, "route", side_effect=fake_route):
+            ctrl.route_task(instruction, context)
+        return seen
+
+    def test_remembered_repo_reaches_planner_then_is_removed(self, tmp_path):
+        memory = MemoryManager(db_path=tmp_path / "hint.db")
+        memory.add("user", "Find allenai/molmoweb on Github and sumarize the README file.",
+                   metadata={}, task_id="c1")
+        ctrl = self._ctrl(memory)
+        context = {"conversation_id": "c1"}
+        seen = self._seen_context(ctrl, "How many stars does it have?", context)
+        assert seen["github_route_repo"] == "allenai/molmoweb"
+        assert "github_route_repo" not in context
+
+    def test_other_conversation_gets_no_hint(self, tmp_path):
+        memory = MemoryManager(db_path=tmp_path / "hint.db")
+        memory.add("user", "Find allenai/molmoweb on Github", metadata={}, task_id="c1")
+        seen = self._seen_context(self._ctrl(memory), "How many stars does it have?", {"conversation_id": "c2"})
+        assert "github_route_repo" not in seen
+
+    def test_log_not_read_for_other_questions(self):
+        memory = MagicMock()
+        seen = self._seen_context(self._ctrl(memory), "What's the weather like?", {"conversation_id": "c1"})
+        memory.get_context_window.assert_not_called()
+        assert "github_route_repo" not in seen

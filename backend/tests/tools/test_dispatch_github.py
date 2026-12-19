@@ -843,6 +843,13 @@ class TestGithubQueryDerivation:
         ("what's the most popular rust web framework on github?", "most popular rust web framework"),
         ("search github for topic:mcp language:python stars:>100", "topic:mcp language:python stars:>100"),
         ("search github", "search github"),
+        # Phase J (2026-12-19): repo-stats wording isn't the search text.
+        ("How many stars does fastapi have?", "fastapi"),
+        ("Search for star count of allenai/molmoweb", "allenai/molmoweb"),
+        ("what's the license of pallets/flask", "pallets/flask"),
+        ("how many forks does open webui have", "open webui"),
+        ("number of contributors to the ollama repo", "ollama"),
+        ("find a github repo for star charts", "star charts"),   # "star" as a topic stays
     ])
     def test_search_query(self, instruction: str, expected: str):
         assert _derive_github_query(instruction) == expected

@@ -49,7 +49,7 @@ python -m pytest tests/routing/test_planner.py -v    # one file
 python -m pytest tests/routing/test_planner.py -k test_whats_up_with_question_mark_filtered -v   # one test
 ```
 All tests mock inference and SQLite — no live oMLX/Ollama server or API keys required to run them.
-Verified clean as of 2026-12-18: 3177 passed, 0 failed.
+Verified clean as of 2026-12-19: 3241 passed, 0 failed.
 
 Tests are grouped by area under `backend/tests/` (`api/`, `routing/`, `agents/`, `prompt/`, `memory/`,
 `tools/`, `runtime/`, `wiki/`, `files/`; table in `CONTRIBUTING.md`). Add a test to the existing file

@@ -84,6 +84,7 @@ from .mcp_tool_dispatcher import (
     MCPToolDispatcher,
     _wikipedia_globally_enabled,
     find_conversation_github_repo,
+    github_stats_points_back,
 )
 from .prompt_builder import ToolResult as _ToolResult
 from .wiki_doc import load_wiki_doc, parse_wiki_doc
@@ -1589,6 +1590,31 @@ class ControllerAgent:
         logger.info("Controller completed task %s with status '%s'.", task.task_id, result.status)
         return result.to_dict()
 
+    def _route(
+        self,
+        instruction: str,
+        context:     dict[str, Any],
+        memory:      _AnyMemory | None,
+    ) -> RoutingPlan:
+        """
+        Planner.route(), with the conversation's remembered GitHub repo in
+        context["github_route_repo"] when the turn is a repo-stats question
+        that points back ("How many stars does it have?"; Phase K of
+        PLAN_tool_fetch_targeting.md). The log is read only for such a
+        question, and the key is removed again after routing, so it never
+        reaches the dispatcher or a later turn.
+        """
+        context.pop("github_route_repo", None)
+        key = context.get("conversation_id") or context.get("session_id")
+        if memory is not None and key and github_stats_points_back(instruction):
+            repo = _conversation_github_repo(memory, key)
+            if repo:
+                context["github_route_repo"] = repo
+        try:
+            return self._planner.route(instruction=instruction, context=context)
+        finally:
+            context.pop("github_route_repo", None)
+
     def route_task(self, instruction: str, context: dict[str, Any]) -> RoutingPlan:
         """
         Run the routing step standalone, without executing the rest of the
@@ -1600,14 +1626,14 @@ class ControllerAgent:
         """
         hybrid = self._hybrid()
         if hybrid is None:
-            return self._planner.route(instruction=instruction, context=context)
+            return self._route(instruction, context, self._memory_manager)
         # Routing runs before handle_task_with_plan() decides this turn's
         # tier, so its few small classifier calls follow the conversation's
         # existing latch rather than re-deciding (which would consume the
         # "swapped" signal before the turn that owns it).
         key = context.get("conversation_id") or context.get("session_id")
         with hybrid.use_tier(hybrid.tracker.tier_of(key)):
-            return self._planner.route(instruction=instruction, context=context)
+            return self._route(instruction, context, self._memory_manager)
 
     def handle_task_with_plan(
         self,
@@ -2784,10 +2810,7 @@ class ControllerAgent:
         """
         Route via rule-based Planner → execute plan → return.
         """
-        plan = self._planner.route(
-            instruction = task.instruction,
-            context     = task.context,
-        )
+        plan = self._route(task.instruction, task.context, memory)
 
         logger.info(
             "Planner plan: agent=%s  fetch_rag=%s  fetch_episodic=%s  "

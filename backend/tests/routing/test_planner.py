@@ -1101,6 +1101,65 @@ class TestPlannerP3Github:
         assert plan.agent == "conversational_agent"
 
 
+class TestPlannerP3GithubWithoutKeyword:
+    """Phase K of PLAN_tool_fetch_targeting.md (2026-12-19 DMG test): repo
+    questions with no GitHub keyword. "Search for star count of
+    allenai/molmoweb" went to web_search. "How many stars does it have?"
+    had no GitHub signal at all; ControllerAgent passes the conversation's
+    repo as context["github_route_repo"] for such a question."""
+
+    REMEMBERED = {"github_route_repo": "allenai/molmoweb"}
+
+    @pytest.mark.parametrize("instruction", [
+        "Search for star count of allenai/molmoweb",          # 2026-12-19
+        "What's the license of pallets/flask?",
+        "What language is rust-lang/rust written in?",
+        "how many forks does ollama/ollama have",
+        "open issues in cli/cli",
+    ])
+    def test_typed_repo_with_repo_wording(self, instruction):
+        p = Planner(runtime=make_runtime(infer_return="no"))
+        assert p.route(instruction, context={}).tools_to_call == ["github_search"]
+
+    @pytest.mark.parametrize("instruction", [
+        "allenai/molmoweb",                                   # bare owner/repo isn't enough
+        "Compare TCP/IP and UDP stars",
+        "What are the pros and cons of and/or logic issues?",
+        "how many stars on 24/7 service",
+    ])
+    def test_no_repo_or_no_wording_does_not(self, instruction):
+        p = Planner(runtime=make_runtime(infer_return="no"))
+        assert "github_search" not in p.route(instruction, context={}).tools_to_call
+
+    def test_release_wording_still_goes_to_github_release(self):
+        p = Planner(runtime=make_runtime(infer_return="no"))
+        plan = p.route("latest release of allenai/molmoweb", context={})
+        assert plan.tools_to_call == ["github_release"]
+
+    @pytest.mark.parametrize("instruction", [
+        "How many stars does it have?",                       # 2026-12-19, "it" form
+        "what's the star count of it?",
+        "how many forks does that have",
+        "Which license does it use?",
+    ])
+    def test_stats_pointing_back_with_remembered_repo(self, instruction):
+        p = Planner(runtime=make_runtime(infer_return="no"))
+        assert p.route(instruction, context=dict(self.REMEMBERED)).tools_to_call == ["github_search"]
+
+    def test_stats_pointing_back_with_nothing_remembered_does_not(self):
+        p = Planner(runtime=make_runtime(infer_return="no"))
+        assert p.route("How many stars does it have?", context={}).tools_to_call == []
+
+    @pytest.mark.parametrize("instruction", [
+        "How many stars are in the Milky Way?",               # names a subject
+        "What does it do?",                                   # not a stats question
+        "Is it licensed under MIT?",                          # "MIT" is a subject: left alone
+    ])
+    def test_other_questions_with_remembered_repo_do_not(self, instruction):
+        p = Planner(runtime=make_runtime(infer_return="no"))
+        assert "github_search" not in p.route(instruction, context=dict(self.REMEMBERED)).tools_to_call
+
+
 # ---------------------------------------------------------------------------
 # Priority 3-github-release — github_release tool routing
 # ---------------------------------------------------------------------------

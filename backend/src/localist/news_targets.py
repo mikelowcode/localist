@@ -82,6 +82,22 @@ _OUTLET_ROWS: tuple[tuple[tuple[str, ...], str, str, str], ...] = (
 )
 
 
+# "today", "today's", "today’s" and "todays" as one word (Phase H of
+# PLAN_tool_fetch_targeting.md, 2026-12-19). Filler that stripped only
+# "today" left the "s" behind, which counted as a topic, so "What are
+# today's top headlines?" never reached top-headlines. Shared with planner.py
+# (_TOP_STORIES_RE) and the news query derivation in mcp_tool_dispatcher.py.
+TODAY_WORD = r"today(?:['’]?s)?"
+
+_CURLY_APOSTROPHE_RE = re.compile(r"[’‘ʼ]")
+
+
+def normalize_apostrophes(text: str) -> str:
+    """`text` with curly apostrophes made straight. iOS and macOS type
+    "today’s" and "what’s"; the news patterns are written with "'"."""
+    return _CURLY_APOSTROPHE_RE.sub("'", text or "")
+
+
 @dataclass(frozen=True)
 class Outlet:
     name:       str
@@ -118,7 +134,7 @@ def find_outlet(text: str) -> tuple[Outlet, re.Pattern[str]] | None:
 _TOP_WORDING_RE = re.compile(
     r"\b(?:headlines?|top (?:\w+ )?(?:news|stories|story)|front page|"
     r"(?:biggest|big|main|major|breaking) (?:\w+ )?(?:news|stories)|what'?s in the news|"
-    r"(?:latest|today'?s|current) (?:\w+ )?news|news (?:today|right now|this morning|tonight))\b",
+    rf"(?:latest|{TODAY_WORD}|current) (?:\w+ )?news|news (?:today|right now|this morning|tonight))\b",
     re.IGNORECASE,
 )
 _US_WORDS_RE = re.compile(
@@ -134,7 +150,7 @@ _CATEGORY_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:entertainment|showbiz|celebrity)\b", re.IGNORECASE), "entertainment"),
 )
 _LEFTOVER_FILLER_RE = re.compile(
-    r"\b(?:the|in|of|from|for|on|and|any|some|me|today|now|right|current|currently|latest|"
+    rf"\b(?:the|in|of|from|for|on|and|any|some|me|{TODAY_WORD}|now|right|current|currently|latest|"
     r"top|news|headlines?|stories|story|live|breaking|biggest|big|main|major|get|show|give|"
     r"what's|whats|what|are|is|running|reporting|covering|publishing|leading|with|"
     r"front|page|homepage|site|tell|it|they|there)\b",
@@ -183,6 +199,8 @@ def news_request_shape(instruction: str, query: str) -> NewsShape:
       "top tech headlines"                                -> top-headlines us, technology
       "latest news on the Fed rate decision"              -> plain "Fed rate decision"
     """
+    instruction = normalize_apostrophes(instruction)
+    query = normalize_apostrophes(query)
     found = find_outlet(instruction)
     if found is not None:
         outlet, pattern = found
