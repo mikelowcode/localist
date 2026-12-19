@@ -12,9 +12,9 @@ embedding source is MemoryManager.embed_fn anyway, §16.5).
 
 Why the cap measures the whole conversation, not the prompt sent
 ----------------------------------------------------------------
-Local Ollama reports no max_model_len, so context_profile.py budgets local
-history at its 300-token floor. Measured on the trimmed prompt, a long
-conversation would almost never cross the cap. The caller (ControllerAgent)
+The prompt sent is trimmed to the local history budget (the cap itself
+since §16.39; the 300-token floor before), so measured on the trimmed
+prompt a long conversation would almost never cross the cap. The caller (ControllerAgent)
 passes the conversation's full size — every logged turn, attached session
 files, and the new message, len//4 each — to decide_tier().
 
@@ -319,6 +319,20 @@ class HybridOllamaRuntimeClient:
         # context_profile.profile_for() gives a cloud-tier conversation the
         # cloud history budget and a local one the local budget.
         return self.active_tier == TIER_LOCAL
+
+    @property
+    def local_history_tokens(self) -> int:
+        # §16.38: the local tier only serves a conversation while the whole
+        # conversation is under the cap (decide_tier measures every logged
+        # turn), so the cap is the history it can need. Read on every
+        # call, so a Settings change to the cap applies next turn.
+        return self.tracker.cap
+
+    @property
+    def max_model_len(self) -> int | None:
+        # The local model's context length (/api/show, read by its own
+        # health_check); the cloud tier never reaches the local profile.
+        return self._local.max_model_len
 
     @property
     def prefix_cache_granularity(self) -> str:

@@ -257,6 +257,50 @@ class TestEmptyCompletionGuard:
         assert result["sources"] == []
         assert len(conv._received) == 2, "retry must be bounded to exactly one attempt"
 
+    # Phase B of PLAN_followups_and_history.md (2026-12-19): a no-tool reply
+    # that claims a search gets the real one.
+    _CLAIM = ('I searched for "Google Gemini Helium" and the search results do not '
+              'return any official Google products under that name.')
+
+    def _run_claim(self, mm, answers):
+        rt   = make_runtime(infer_return="no")
+        conv = make_conv_agent_with_answers(answers)
+        ctrl = ControllerAgent(runtime=rt, agents=[conv], memory_manager=mm)
+        mock_dispatcher = MagicMock()
+        mock_dispatcher.dispatch.return_value = [self._tool_result(
+            "Google announced Gemini Helium, a lightweight model replacing Gemini 4 Hydrogen."
+        )]
+        with patch.object(ctrl._planner, "route", return_value=self._plan(tools_to_call=[])), \
+             patch("localist.controller_agent.MCPToolDispatcher", return_value=mock_dispatcher):
+            result = ctrl.handle_task(
+                {"instruction": "I want to know more about Google's Gemini Helium."}
+            )
+        return result, conv, mock_dispatcher
+
+    def test_claimed_search_retries_with_real_web_search(self, mm):
+        good = "Gemini Helium is Google's new lightweight model, replacing Gemini 4 Hydrogen."
+        result, conv, dispatcher = self._run_claim(mm, [self._CLAIM, good])
+
+        assert result["answer"] == good
+        assert len(conv._received) == 2
+        _, kwargs = dispatcher.dispatch.call_args
+        assert "web_search" in kwargs["tools_to_call"]
+        assert "Gemini Helium, a lightweight model" in conv._received[1].context["_prebuilt_prompt"]
+        md = result["metadata"]
+        assert (md["non_answer_reason"], md["non_answer_recovered"]) == ("claimed_search", True)
+
+    def test_first_prompt_carries_no_tools_note(self, mm):
+        _, conv, _ = self._run_claim(mm, ["Gemini Helium is a lightweight model."])
+        assert "[NO TOOLS]" in conv._received[0].context["_prebuilt_prompt"]
+
+    def test_claimed_search_unusable_retry_gets_honest_fallback(self, mm):
+        from localist.controller_agent import _CLAIMED_SEARCH_FALLBACK
+        result, _, _ = self._run_claim(mm, [self._CLAIM, ""])
+
+        assert result["answer"] == _CLAIMED_SEARCH_FALLBACK
+        assert "searched" not in result["answer"].lower().replace("search for", "")
+        assert result["metadata"]["non_answer_recovered"] is False
+
     def test_retry_bounded_even_when_dispatcher_raises(self, mm):
         """A tool-dispatch exception during retry must fall back cleanly, never raise."""
         rt   = make_runtime(infer_return="no")

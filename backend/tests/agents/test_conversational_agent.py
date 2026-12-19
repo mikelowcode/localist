@@ -645,3 +645,43 @@ class TestNonPrebuiltPathSessionFiles:
         assert "/wiki/how-localist-works.md" in result.output["sources"]
         assert "session://notes.md" in result.output["sources"]
         assert "session://todo.txt" in result.output["sources"]
+
+
+class TestClaimedSearch:
+    """Phase B of PLAN_followups_and_history.md (2026-12-19): a reply on a
+    turn where no tool ran that claims a search is a non-answer."""
+
+    GEMINI_HELIUM = (
+        'I do not have any information regarding a product or technology called "Google\'s '
+        'Gemini Helium" in my training data or through current web search results.\n\n'
+        '**Reasoning**\nI searched for "Google Gemini Helium" and "Gemini Helium" to see if it '
+        'refers to a specific hardware accelerator, a lightweight version of the Gemini model, '
+        'or a project related to Google\'s "Helium" (the 5G wireless network).'
+    )   # 2026-12-19 12:21, verbatim opening
+
+    @pytest.mark.parametrize("answer", [
+        GEMINI_HELIUM,
+        "I looked it up and there is no such release.",
+        "I've searched the web and found nothing about that model.",
+        "I ran a quick web search, but nothing came back.",
+        "According to my search, the company was founded in 1998.",
+        "I checked online and the store closes at 9pm.",
+    ])
+    def test_claims_on_no_tool_turn(self, answer):
+        assert classify_non_answer(answer, had_tool_results=False) == "claimed_search"
+
+    @pytest.mark.parametrize("answer", [
+        "From the `news_search` tool results in the previous turn: Helium is a lightweight model.",
+        "You could search for the official announcement to confirm.",
+        "If you search for 'Gemini Helium' you'll find Google's post.",
+        "Paris is the capital of France.",
+        "Researchers searched the archive for years before finding it.",
+    ])
+    def test_not_a_claim(self, answer):
+        assert classify_non_answer(answer, had_tool_results=False) is None
+
+    def test_tool_turn_is_not_checked(self):
+        assert classify_non_answer(
+            "I searched GitHub and found the repo astral-sh/uv, which has 60,000 stars.",
+            had_tool_results=True,
+        ) is None

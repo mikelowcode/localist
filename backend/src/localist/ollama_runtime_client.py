@@ -70,6 +70,7 @@ _DEFAULT_BASE_URL = "http://localhost:11434"
 
 _CHAT_PATH  = "/api/chat"
 _TAGS_PATH  = "/api/tags"
+_SHOW_PATH  = "/api/show"
 _EMBED_PATH = "/api/embed"
 _PS_PATH       = "/api/ps"
 _GENERATE_PATH = "/api/generate"
@@ -100,6 +101,14 @@ KEEP_ALIVE_CHOICES: dict[str, str | int | None] = {
     "always": -1,
 }
 DEFAULT_KEEP_ALIVE = "off"
+
+# Tokens of chat history a local model is sent per turn (§16.38,
+# PLAN_followups_and_history.md Phase A). Local Ollama used to report no
+# context size, so context_profile fell to its 300-token floor and a
+# follow-up lost the previous answer. 2026-12-19 on gemma4:12b-mlx: about
+# +1 s to first token per 1,000 tokens of history, the whole prompt
+# re-evaluated every call (diagnostics/diag_local_history_budget.py).
+DEFAULT_LOCAL_HISTORY_TOKENS = 4_000
 
 # Ollama's built-in idle timeout when OLLAMA_KEEP_ALIVE is unset. Used only to
 # reset a loaded model's timer when the setting goes back to "off": a request
@@ -273,6 +282,19 @@ def _iter_ndjson_chunks(
 # OllamaRuntimeClient
 # ---------------------------------------------------------------------------
 
+def _valid_history_tokens(value: object) -> int:
+    """A usable history ceiling: a positive int, else the default. A bad
+    hand-edited LOCALIST_LOCAL_HISTORY_TOKENS must not stop startup."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    if value is not None:
+        logger.warning(
+            "OllamaRuntimeClient: local history ceiling %r is not a positive whole "
+            "number — using %d.", value, DEFAULT_LOCAL_HISTORY_TOKENS,
+        )
+    return DEFAULT_LOCAL_HISTORY_TOKENS
+
+
 class OllamaRuntimeClient:
     """
     Concrete BaseRuntimeClient for a local Ollama inference backend.
@@ -314,6 +336,7 @@ class OllamaRuntimeClient:
         request_timeout: float = 30.0,
         stream_timeout:  float = 60.0,
         keep_alive:      str   = DEFAULT_KEEP_ALIVE,
+        local_history_tokens: int | None = None,
     ) -> None:
         self._chat_model      = chat_model
         # Public: PUT /settings/ollama-keep-alive updates the live client in
@@ -332,11 +355,21 @@ class OllamaRuntimeClient:
         # known from here.
         self.prefix_cache_granularity = "token" if self.is_local else "unknown"
 
+        # History ceiling and real context size for a local model (§16.38),
+        # read by context_profile.profile_for(). Cloud models: None (the
+        # cloud profile applies). max_model_len is filled by health_check()
+        # from /api/show; None until then or if Ollama doesn't report it.
+        self.local_history_tokens: int | None = (
+            _valid_history_tokens(local_history_tokens) if self.is_local else None
+        )
+        self.max_model_len: int | None = None
+
         # Per-thread record of how the last completion ended (§16.35).
         self._completions = CompletionRecorder()
 
         self._chat_endpoint  = self._base_url + _CHAT_PATH
         self._tags_endpoint  = self._base_url + _TAGS_PATH
+        self._show_endpoint  = self._base_url + _SHOW_PATH
         self._embed_endpoint = self._base_url + _EMBED_PATH
 
         logger.info(
@@ -746,7 +779,31 @@ class OllamaRuntimeClient:
             result["error"] = str(exc)
             logger.warning("OllamaRuntimeClient health_check() failed: %s", exc)
 
+        if self.is_local and result["chat_model_found"]:
+            self.max_model_len = self._read_context_length()
+            result["max_model_len"] = self.max_model_len
+
         return result
+
+    def _read_context_length(self) -> int | None:
+        """The chat model's context length from POST /api/show
+        (model_info "<family>.context_length"), or None. Never raises: a
+        model or Ollama version that doesn't report it keeps the history
+        ceiling alone in charge (context_profile.profile_for)."""
+        try:
+            resp = requests.post(
+                self._show_endpoint,
+                json    = {"model": self._chat_model},
+                timeout = self._request_timeout,
+            )
+            resp.raise_for_status()
+            info = resp.json().get("model_info") or {}
+            for key, value in info.items():
+                if key.endswith(".context_length") and isinstance(value, int) and value > 0:
+                    return value
+        except Exception as exc:
+            logger.debug("OllamaRuntimeClient: /api/show context length unavailable (%s).", exc)
+        return None
 
     # -----------------------------------------------------------------------
     # Dunder helpers

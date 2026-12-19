@@ -260,6 +260,15 @@ class Settings(BaseSettings):
     ollama_hybrid_cloud_model: str  = ""
     ollama_hybrid_token_cap:   int  = 4_000
 
+    # Local Ollama history ceiling (LOCALIST_LOCAL_HISTORY_TOKENS, §16.38):
+    # how many tokens of chat history a local Ollama model is sent per turn.
+    # Local Ollama reported no context size, so history fell to
+    # context_profile's 300-token floor and follow-ups lost the previous
+    # answer. Measured 2026-12-19 on gemma4:12b-mlx: about +1 s to the first
+    # token per 1,000 tokens of history (no prompt-cache reuse). A .env line
+    # only. With hybrid on, the local tier uses the token cap instead.
+    local_history_tokens: int = 4_000
+
     # Shared network timeouts
     stream_timeout:   float = 60.0
     request_timeout:  float = 30.0
@@ -389,6 +398,7 @@ def _ollama_hybrid_kwargs(settings: Settings) -> dict[str, Any]:
         "ollama_hybrid_local_model": settings.ollama_hybrid_local_model,
         "ollama_hybrid_cloud_model": settings.ollama_hybrid_cloud_model,
         "ollama_hybrid_token_cap":   settings.ollama_hybrid_token_cap,
+        "local_history_tokens":      settings.local_history_tokens,
     }
 
 

@@ -476,7 +476,9 @@ class TestSlotGraph:
         _, user_prompt = pb.build(instruction="hello", current_datetime=_FIXED_DT)
         assert "[GRAPH RESULT]" not in user_prompt
         expected_dt_slot = pb._slot_datetime(_FIXED_DT)
-        assert user_prompt == expected_dt_slot + "\n\n[INSTRUCTION]\nhello"
+        # Slot 5c's no-tool note is the only other slot on a bare turn (§3.8,
+        # PLAN_followups_and_history.md Phase B).
+        assert user_prompt == expected_dt_slot + "\n\n" + pb.NO_TOOLS_NOTE + "\n\n[INSTRUCTION]\nhello"
 
 
 # ---------------------------------------------------------------------------
@@ -880,3 +882,27 @@ def test_present_with_only_failures():
 
 def test_absent_without_tools():
     assert "[TOOL NOTE]" not in _prompt()
+
+
+# Slot 5c, no-tool variant (PLAN_followups_and_history.md Phase B, 2026-12-19):
+# on a turn with no tool, the 12B said "I searched for 'Google Gemini Helium'"
+# and offered "Would you like me to fetch the page…?".
+
+def test_no_tools_note_without_tools():
+    prompt = _prompt()
+    assert "[NO TOOLS]" in prompt
+    assert prompt.index("[NO TOOLS]") < prompt.index("[INSTRUCTION]")
+    assert "Don't say or imply that you searched" in prompt
+
+
+def test_no_tools_note_not_with_tools():
+    assert "[NO TOOLS]" not in _prompt(tool_results=[_OK])
+    assert "[NO TOOLS]" not in _prompt(tool_failures=[_FAIL])
+
+
+def test_no_tools_note_leaves_system_prompt_unchanged():
+    with_note, _ = PromptBuilder().build(instruction="hi", current_datetime=datetime(2026, 12, 18))
+    with_tools, _ = PromptBuilder().build(
+        instruction="hi", current_datetime=datetime(2026, 12, 18), tool_results=[_OK],
+    )
+    assert with_note == with_tools

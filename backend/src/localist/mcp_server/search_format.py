@@ -17,7 +17,35 @@ its own line wrapped in literal brackets (used to chain a follow-up
 from __future__ import annotations
 
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
+
+# Tracking parameters (PLAN_followups_and_history.md, Phase D, 2026-12-19):
+# a Show HN link came back as github.com/sergiotapia/magnetissimo?utm=hn and
+# the model quoted it with the ?utm=hn. Only parameters that identify the
+# click, never the page: utm/utm_*, and the ad-click ids below.
+_TRACKING_PARAMS: frozenset[str] = frozenset({
+    "fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid", "igshid", "yclid",
+})
+
+
+def strip_tracking_params(url: str) -> str:
+    """`url` without tracking query parameters (utm, utm_*, fbclid, gclid,
+    …). Other parameters, their order and the #fragment are kept; a URL
+    with nothing to strip comes back unchanged."""
+    if not url or "?" not in url:
+        return url
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    kept = [
+        (k, v) for k, v in pairs
+        if not (k.lower() == "utm" or k.lower().startswith("utm_") or k.lower() in _TRACKING_PARAMS)
+    ]
+    if len(kept) == len(pairs):
+        return url
+    return urlunsplit(parts._replace(query=urlencode(kept)))
 
 
 @dataclass
@@ -82,7 +110,7 @@ def format_results(results: list[SearchResult], *, per_result_budget: int) -> st
             header += f" — {r.published_at}"
 
         summary = truncate_summary(r.summary, per_result_budget)
-        block = f"• {header}\n  {summary}\n  [{r.url}]"
+        block = f"• {header}\n  {summary}\n  [{strip_tracking_params(r.url)}]"
         if r.extra:
             block += f"\n  {r.extra}"
         blocks.append(block)

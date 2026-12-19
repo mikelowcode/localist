@@ -28,6 +28,7 @@ Layer placement
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import logging
 import os
@@ -59,7 +60,7 @@ from .builtin_docs import (
 )
 from .setup_help import HelpAnswer, answer_command, answer_without_model, docs_query
 from .paths import get_backend_root
-from .result_refs import extract_refs
+from .result_refs import extract_refs, github_repo_from_url, hn_story_id, looks_like_reference
 from .prompt_builder import PromptBuilder, Turn, EpisodeBullet, RagSource, UserProfileFact, GraphQueryResult, GraphNeighborhood, GraphLinkEntry, WorkingMemoryState
 from .context_profile import profile_for
 from .omlx_runtime_client import OMLXRuntimeClient
@@ -91,6 +92,14 @@ from .wiki_doc import load_wiki_doc, parse_wiki_doc
 from .episode_graph import link_episode_to_wiki
 from . import session_files as _session_files
 from .conversational_agent import _EMPTY_RESPONSE_FALLBACK, classify_non_answer
+
+# Phase B of PLAN_followups_and_history.md: substituted when a no-tool reply
+# claimed a search and the forced web_search retry didn't produce a usable
+# answer either. Says what happened and what to ask, never "I searched".
+_CLAIMED_SEARCH_FALLBACK = (
+    "I didn't run a search for that, so I can't confirm it from current sources. "
+    "Ask me to \"search for\" the topic and I'll look it up."
+)
 
 logger = logging.getLogger(__name__)
 
@@ -665,6 +674,93 @@ _REF_TOOLS: frozenset[str] = frozenset({
 })
 _EARLIER_RESULT_TURNS: int = 6
 _EARLIER_RESULTS_MAX: int = 40
+
+
+def _logged_answer_text(content: Any) -> str:
+    """The answer text of a logged agent entry. add_agent_result() stores
+    str() of the output dict ("{'answer': '…', 'sources': …}"), read back
+    with ast.literal_eval (literals only, never code); anything else is
+    taken as the text itself."""
+    text = str(content or "")
+    if text.startswith("{"):
+        try:
+            parsed = ast.literal_eval(text)
+        except (ValueError, SyntaxError, MemoryError, RecursionError):
+            return text
+        if isinstance(parsed, dict) and isinstance(parsed.get("answer"), str):
+            return parsed["answer"]
+    return text
+
+
+def _route_result_refs(memory: _AnyMemory, mem_key: str) -> dict[str, Any]:
+    """For Priority 3-earlier (Phase C of PLAN_followups_and_history.md),
+    from the last _EARLIER_RESULT_TURNS answers:
+
+      last_results / last_answer  — the newest answer with any results, in
+                                    result order, and its text ("that
+                                    story" means its only result);
+      list_results / list_answer  — the newest answer with two or more
+                                    (ordinals count its list: after a
+                                    fetch of headline 1, "the last one"
+                                    is still the headlines' last);
+      earlier_results             — all of them, as _conversation_result_refs
+                                    gives them.
+
+    {} when there are none. Never raises."""
+    try:
+        entries = memory.get_context_window(task_id=mem_key, limit=200)
+    except Exception as exc:
+        logger.debug("_route_result_refs: log read failed (%s).", exc)
+        return {}
+    found: dict[str, Any] = {}
+    turns = 0
+    for entry in reversed(entries):
+        if entry.get("role") != "agent":
+            continue
+        turns += 1
+        if turns > _EARLIER_RESULT_TURNS:
+            break
+        refs = [
+            {k: str(v) for k, v in ref.items() if k in ("title", "url", "source", "tool")}
+            for ref in (entry.get("metadata") or {}).get("result_refs") or []
+            if isinstance(ref, dict) and isinstance(ref.get("url"), str)
+        ]
+        if refs and "last_results" not in found:
+            found["last_results"] = refs
+            found["last_answer"] = _logged_answer_text(entry.get("content"))
+        if len(refs) >= 2:
+            found["list_results"] = refs
+            found["list_answer"] = _logged_answer_text(entry.get("content"))
+            break
+    if found:
+        found["earlier_results"] = _conversation_result_refs(memory, mem_key)
+    return found
+
+
+def _pin_earlier_ref(context: dict[str, Any], ref: dict[str, str], tools: list[str]) -> list[str]:
+    """Point this turn's dispatch at the earlier result Priority 3-earlier
+    chose (Phase C of PLAN_followups_and_history.md): the story for
+    hacker_news_search (its title as the query, pinned to its link, so its
+    top comments come back), the repo for github_search, the article for
+    url_fetch. A key the caller already set is left alone. Returns the keys
+    set, which the caller removes after dispatch."""
+    url, title = ref.get("url", ""), ref.get("title", "")
+    pins: dict[str, Any] = {}
+    if "hacker_news_search" in tools:
+        pins = {"hn_story_url": url, "web_search_queries": [title]}
+        story_id = hn_story_id(url)
+        if story_id:
+            pins["hn_story_id"] = story_id
+    elif "github_search" in tools:
+        repo = github_repo_from_url(url)
+        if repo:
+            pins = {"github_earlier_repo": repo}
+    elif "url_fetch" in tools:
+        pins = {"fetch_url": url}
+    set_keys = [key for key in pins if key not in context]
+    for key in set_keys:
+        context[key] = pins[key]
+    return set_keys
 
 
 def _conversation_result_refs(memory: _AnyMemory, mem_key: str) -> list[dict[str, str]]:
@@ -1604,16 +1700,28 @@ class ControllerAgent:
         question, and the key is removed again after routing, so it never
         reaches the dispatcher or a later turn.
         """
-        context.pop("github_route_repo", None)
+        route_keys = (
+            "github_route_repo", "route_last_results", "route_last_answer", "route_list_results",
+            "route_list_answer", "route_earlier_results",
+        )
+        for route_key in route_keys:
+            context.pop(route_key, None)
         key = context.get("conversation_id") or context.get("session_id")
         if memory is not None and key and github_stats_points_back(instruction):
             repo = _conversation_github_repo(memory, key)
             if repo:
                 context["github_route_repo"] = repo
+        # Priority 3-earlier (Phase C of PLAN_followups_and_history.md): the
+        # earlier results, read only when the request looks like it points
+        # at one ("the second one", "that story", "tell me more about X").
+        if memory is not None and key and looks_like_reference(instruction):
+            for name, value in _route_result_refs(memory, key).items():
+                context[f"route_{name}"] = value
         try:
             return self._planner.route(instruction=instruction, context=context)
         finally:
-            context.pop("github_route_repo", None)
+            for route_key in route_keys:
+                context.pop(route_key, None)
 
     def route_task(self, instruction: str, context: dict[str, Any]) -> RoutingPlan:
         """
@@ -1916,11 +2024,21 @@ class ControllerAgent:
                     task.context["earlier_results"] = _conversation_result_refs(
                         memory, _memory_key(task),
                     )
-                dispatched_tool_results = dispatcher.dispatch(
-                    tools_to_call = plan.tools_to_call,
-                    instruction   = task.instruction,
-                    context       = task.context,
+                # Phase C of PLAN_followups_and_history.md: a follow-up that
+                # Priority 3-earlier resolved to one earlier result.
+                pinned_keys = (
+                    _pin_earlier_ref(task.context, plan.earlier_ref, plan.tools_to_call)
+                    if plan.earlier_ref else []
                 )
+                try:
+                    dispatched_tool_results = dispatcher.dispatch(
+                        tools_to_call = plan.tools_to_call,
+                        instruction   = task.instruction,
+                        context       = task.context,
+                    )
+                finally:
+                    for pinned_key in pinned_keys:
+                        task.context.pop(pinned_key, None)
                 task.context["result_refs"] = extract_refs(dispatched_tool_results)
                 logger.info(
                     "_execute_plan: tool dispatch complete — "
@@ -3198,7 +3316,10 @@ class ControllerAgent:
             if on_status is not None:
                 on_status("Retrying — the model's reply was unusable…")
 
-            force_web_search = reason == "empty" and not had_tool_results
+            # A claimed search (Phase B of PLAN_followups_and_history.md)
+            # gets the real one: the user asked something the model thought
+            # needed looking up.
+            force_web_search = reason in ("empty", "claimed_search") and not had_tool_results
             retried = False
             for _attempt in range(_EMPTY_RESPONSE_RETRY_LIMIT):
                 try:
@@ -3302,7 +3423,10 @@ class ControllerAgent:
                     "_execute_plan: non-answer retry exhausted for "
                     "subtask %s — substituting fallback.", subtask.subtask_id,
                 )
-                result.output["answer"]   = _EMPTY_RESPONSE_FALLBACK
+                result.output["answer"]   = (
+                    _CLAIMED_SEARCH_FALLBACK if reason == "claimed_search"
+                    else _EMPTY_RESPONSE_FALLBACK
+                )
                 result.output["sources"]  = []
                 result.output["grounded"] = False
             result.diagnostics.update({

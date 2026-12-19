@@ -197,6 +197,18 @@ def profile_for(runtime: object) -> ContextProfile:
     if not is_local:
         return CLOUD_PROFILE
 
+    # Local Ollama (§16.38, PLAN_followups_and_history.md Phase A): a
+    # history ceiling of its own (LOCALIST_LOCAL_HISTORY_TOKENS, or the
+    # hybrid token cap), kept under the model's real context length minus
+    # the reserved headroom when /api/show reported one. Before this, local
+    # Ollama reported nothing and history fell to the 300-token floor.
+    ceiling = getattr(runtime, "local_history_tokens", None)
+    if isinstance(ceiling, int) and not isinstance(ceiling, bool) and ceiling > 0:
+        reported = getattr(runtime, "max_model_len", None)
+        if isinstance(reported, int) and not isinstance(reported, bool) and reported > 0:
+            ceiling = min(ceiling, _build_local_profile(reported).working_memory_tokens)
+        return ContextProfile(working_memory_tokens=ceiling, working_memory_limit=None)
+
     raw_max_model_len = getattr(runtime, "max_model_len", _LOCAL_MAX_MODEL_LEN_FALLBACK)
     max_model_len = (
         raw_max_model_len

@@ -20,6 +20,14 @@ request that points back at one of them:
   find_repo_ref()     — the one GitHub repo, linked by an earlier result,
                         whose name is the request's subject
 
+Follow-ups with no tool word (PLAN_followups_and_history.md, Phase C,
+2026-12-19): "Tell me more about the second one", "Summarize the top
+comments on that story", "I want to know more about Google's Gemini
+Helium". looks_like_reference() says whether a request might point back;
+resolve_reference() picks the item (an ordinal of the latest results, a
+title match, or the only result of the latest turn), and the Planner routes
+to the tool that fits it.
+
 Pure functions, no I/O.
 """
 
@@ -28,7 +36,8 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
-from .query_text import mentions_subject, result_blocks
+from .mcp_server.search_format import strip_tracking_params
+from .query_text import key_terms, mentions_subject, result_blocks, strip_request_framing, subject_terms
 
 MAX_REFS_PER_TURN: int = 12
 MAX_TITLE_CHARS: int = 200
@@ -75,6 +84,7 @@ def extract_refs(tool_results: Iterable[Any]) -> list[dict[str, str]]:
     seen: set[str] = set()
 
     def add(title: str, url: str, source: str, tool: str) -> None:
+        url = strip_tracking_params(url)
         if not url or url in seen or len(refs) >= MAX_REFS_PER_TURN:
             return
         seen.add(url)
@@ -182,3 +192,204 @@ def find_repo_ref(refs: list[dict[str, str]], name: str) -> str | None:
         return next(iter(linked))
     from_stories = [repo for repo, story in linked.items() if story]
     return from_stories[0] if len(from_stories) == 1 else None
+
+
+# ── Follow-ups that point at an earlier result (Phase C of
+#    PLAN_followups_and_history.md) ─────────────────────────────────────────
+
+_ORDINAL_WORDS: dict[str, int] = {
+    "first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
+    "fifth": 5, "5th": 5, "sixth": 6, "6th": 6, "seventh": 7, "7th": 7, "eighth": 8, "8th": 8,
+    "ninth": 9, "9th": 9, "tenth": 10, "10th": 10, "last": -1,
+}
+_ITEM_NOUN = (
+    r"(?:one|story|article|post|item|headline|link|result|repo|repository|project|thread|"
+    r"piece|entry|submission)"
+)
+# "the second one", "the 2nd story", "the last headline". The noun is
+# required: "the first time", "a second opinion" aren't references.
+_ORDINAL_RE = re.compile(
+    r"\b(?P<ord>" + "|".join(_ORDINAL_WORDS) + r")\s+" + _ITEM_NOUN + r"\b(?!s)",
+    re.IGNORECASE,
+)
+# "number 3", "no. 3", "#3", "item 2", "story 4".
+_NUMBERED_RE = re.compile(
+    r"(?:(?<!\w)#\s*|\bnumber\s+|\bno\.\s*|\b(?:item|story|result|headline|article|link)\s+)"
+    r"(?P<n>10|[1-9])\b",
+    re.IGNORECASE,
+)
+# "tell me more about X", "I want to know more about X", "more on X".
+_MORE_ABOUT_RE = re.compile(
+    r"\b(?:tell\s+me\s+(?:more\s+|a\s+bit\s+more\s+)?about|"
+    r"(?:know|learn|hear|read|say)\s+(?:a\s+(?:bit|little)\s+)?more\s+(?:about|on)|"
+    r"more\s+(?:details?\s+)?(?:about|on)|expand\s+on|go\s+deeper\s+(?:on|into)|"
+    r"what(?:'s|\s+is)\s+the\s+(?:deal|story)\s+with)\s+(?P<x>.+)$",
+    re.IGNORECASE,
+)
+_COMMENTS_RE = re.compile(
+    r"\b(?:comments?|commenters?|discussion|replies|what\s+(?:did\s+)?people\s+(?:say|said|think))\b",
+    re.IGNORECASE,
+)
+# Words that point or ask rather than name the item.
+_REFERENCE_FILLER: frozenset[str] = frozenset({
+    "one", "ones", "item", "items", "headline", "headlines", "link", "links", "result",
+    "results", "piece", "entry", "submission", "thing", "comment", "comments", "commenters",
+    "discussion", "replies", "people", "say", "said", "think", "summarize", "summarise",
+    "summary", "tell", "know", "learn", "hear", "read", "open", "fetch", "details", "detail",
+    "bit", "little", "deeper", "expand", "deal", "please", "first", "second", "third",
+    "last", "next", "previous", "earlier", "above", "mentioned", "listed", "again",
+})
+
+
+def ordinal_index(instruction: str) -> int | None:
+    """1-based position a request picks from a list ("the second one" → 2,
+    "number 3" → 3), -1 for "the last one", None when it names none."""
+    text = instruction or ""
+    match = _ORDINAL_RE.search(text)
+    if match:
+        return _ORDINAL_WORDS[match.group("ord").lower()]
+    match = _NUMBERED_RE.search(text)
+    return int(match.group("n")) if match else None
+
+
+def looks_like_reference(instruction: str) -> bool:
+    """Whether a request might point at an earlier result: an ordinal, a
+    definite "that/the … story/article/repo", "tell me more about X" or a
+    question about the comments. Cheap; decides whether the controller
+    reads the conversation's earlier results before routing."""
+    text = instruction or ""
+    return bool(
+        ordinal_index(text) is not None
+        or refers_back(text)
+        or _MORE_ABOUT_RE.search(text)
+        or _COMMENTS_RE.search(text)
+    )
+
+
+def _naming_terms(text: str) -> list[str]:
+    """The words of `text` that could name an item: key terms (names)
+    when there are any, else subject terms; request wording and reference
+    words dropped. The first word is lowercased first, so a sentence's
+    opening verb ("Summarize") isn't taken for a name."""
+    cleaned = strip_request_framing(text or "").strip(" ?.!,")
+    if cleaned:
+        cleaned = cleaned[0].lower() + cleaned[1:]
+    keep = lambda terms: [t for t in terms if t.lower().strip("'’") not in _REFERENCE_FILLER]
+    return keep(key_terms(cleaned)) or keep(subject_terms(cleaned))
+
+
+def find_title_ref(refs: list[dict[str, str]], text: str) -> dict[str, str] | None:
+    """The first ref (callers pass the latest results first) whose title
+    matches every naming term of `text` ("Google's Gemini Helium" →
+    "Google drops AI version numbers, announces Gemini Helium …"). None
+    when `text` names nothing or nothing matches."""
+    terms = _naming_terms(text)
+    if not terms:
+        return None
+    for ref in refs:
+        title = ref.get("title", "")
+        if all(mentions_subject(title, term) for term in terms):
+            return ref
+    return None
+
+
+# Top-level list items of an answer: "* …", "- …", "• …", "1. …" with at
+# most three spaces of indent (nested source/detail bullets are deeper).
+_ANSWER_ITEM_RE = re.compile(r"^ {0,3}(?:[*\-•]|\d{1,2}[.)])\s+(.+)$", re.MULTILINE)
+_TITLE_SOURCE_SUFFIX_RE = re.compile(r"\s+[-–—|]\s+[^-–—|]{1,40}$")
+# Share of a title's words an answer item must mention to count as that
+# result. On the 2026-12-19 answers, bullets scored 0.4–0.8 against their own
+# article (the Cash App bullet 0.42 against NBC's long title); theme bullets
+# ("Anthropic (ANT) Surge", drawn from live-coverage pages) scored at most
+# 0.15 against any result.
+_ITEM_MATCH_SHARE: float = 0.4
+
+
+def answer_items(answer: str) -> list[str]:
+    """The answer's top-level list items, in order."""
+    return [m.group(1).strip() for m in _ANSWER_ITEM_RE.finditer(answer or "")]
+
+
+def _item_ref(item: str, refs: list[dict[str, str]]) -> dict[str, str] | None:
+    """The one result an answer item is about: the best share of the
+    title's words the item mentions, at least _ITEM_MATCH_SHARE, and better
+    than every other result's."""
+    scored: list[tuple[float, int]] = []
+    for i, ref in enumerate(refs):
+        title = _TITLE_SOURCE_SUFFIX_RE.sub("", ref.get("title", ""))
+        terms = [t for t in subject_terms(title) if len(t) > 2 or t.isupper()]
+        if not terms:
+            continue
+        share = sum(mentions_subject(item, t) for t in terms) / len(terms)
+        scored.append((share, i))
+    scored.sort(reverse=True)
+    if not scored or scored[0][0] < _ITEM_MATCH_SHARE:
+        return None
+    if len(scored) > 1 and scored[1][0] >= scored[0][0]:
+        return None
+    return refs[scored[0][1]]
+
+
+def _ordinal_ref(index: int, refs: list[dict[str, str]], answer: str | None) -> dict[str, str] | None:
+    """The result at an ordinal position as the user saw it. With the
+    answer text, the position is the answer's own list: on 2026-12-19 the
+    results came back in one order and the answer grouped them by theme,
+    so "the second one" was the Cash App bullet, not the second result.
+    That item must match one result clearly (_item_ref); otherwise None,
+    and the reply is left to the model, which has the answer in its
+    history. Without the answer text (None), the results' own order."""
+    if answer is None:
+        items: list = refs
+    else:
+        items = answer_items(answer)
+    if not items:
+        return None
+    if index == -1:
+        picked = items[-1]
+    elif index <= len(items):
+        picked = items[index - 1]
+    else:
+        return None
+    return picked if answer is None else _item_ref(picked, refs)
+
+
+def resolve_reference(
+    instruction: str,
+    last_refs:   list[dict[str, str]],
+    earlier_refs: list[dict[str, str]],
+    last_answer: str | None = None,
+    *,
+    list_refs:   list[dict[str, str]] | None = None,
+    list_answer: str | None = None,
+) -> dict[str, str] | None:
+    """
+    The earlier result a follow-up points at, or None.
+
+      - an ordinal picks from the newest answer that listed several results
+        (`list_refs`/`list_answer`; the latest ones when not given), counted
+        in the answer's list as shown and matched to a result (see
+        _ordinal_ref), or in result order when the answer text isn't given:
+        "the second one", "number 3", "the last one";
+      - "tell me more about X" picks the result whose title matches X, the
+        latest turn's first;
+      - "that story", "the comments": a named item ("that Chipotle story")
+        by title; with no name, the latest turn's result when it had
+        exactly one.
+    """
+    text = instruction or ""
+    index = ordinal_index(text)
+    if index is not None:
+        refs, answer = (list_refs, list_answer) if list_refs else (last_refs, last_answer)
+        return _ordinal_ref(index, refs, answer) if refs else None
+    more = _MORE_ABOUT_RE.search(text)
+    if more:
+        subject = more.group("x")
+        if not _naming_terms(subject):   # "about that", "about this story"
+            return last_refs[0] if len(last_refs) == 1 else None
+        return find_title_ref(last_refs, subject) or find_title_ref(earlier_refs, subject)
+    if refers_back(text) or _COMMENTS_RE.search(text):
+        if _naming_terms(text):
+            return find_title_ref(last_refs, text) or find_title_ref(earlier_refs, text)
+        return last_refs[0] if len(last_refs) == 1 else None
+    return None
+

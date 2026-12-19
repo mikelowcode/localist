@@ -2973,3 +2973,191 @@ non-answer.
 - Turn 1 calls the articles "from December 18" on the 19th. That is the stories' own date.
 - Turn 7: the real repo is `allenai/molmoweb`, and a search for "MolmoWeb2" doesn't find it. The miss is
   honest: no README is invented, and the reply offers only the repo the search found.
+
+### 14.37 Newest Repo Reference Wins; README With No Repo Named (2026-12-19)
+
+From the second v0.1.11 DMG test (`PLAN_followups_and_history.md`, Phase D). Two chains failed:
+- 12:24, after "What's the latest release of astral-sh/uv?": "Summarize the README." ran
+  `github_search('Summarize the README.')` and a failed `github_read`. The reply listed five unrelated
+  "README summarizer" repos. "README" counted as a project name, so the remembered repo was skipped, and
+  `_derive_github_query` fell back to the whole sentence once the read wording was removed.
+- 12:27, after the Show HN result for Magnetissimo (linking `github.com/sergiotapia/magnetissimo?utm=hn`):
+  "Look up its repo on GitHub" searched `repo:astral-sh/uv`. `find_conversation_github_repo` counted only
+  typed and tool-confirmed repos, never one a result linked to. The answer quoted the right link (with
+  `?utm=hn`) from history by luck, and the next "Summarize the README" failed like the 12:24 one.
+
+Changes:
+- **Linked repos count, newest wins.** `find_conversation_github_repo` also reads each answer entry's
+  `result_refs` (§14.29). GitHub repos linked by a non-`github_search` result count: one linked repo is the
+  turn's repo. If several are linked, the one the answer names (owner/repo or bare name, whole word)
+  counts, as long as exactly one is named. The Magnetissimo turn also linked `asciimoo/hister`, but the answer
+  named only Magnetissimo. Otherwise the reference is ambiguous: `None`, so an older repo can't win and
+  "its repo" is asked about (§14.33's no-repo text). Answer text alone still never makes a repo; it only
+  chooses among the repos a tool linked. A `github_search` listing never counts. A confirmed repo
+  (`metadata["github_repo"]`) on the same turn comes first.
+- **Read wording names no project.** `_GITHUB_NON_SUBJECT_WORDS` gains readme, file(s), docs, code, source,
+  summary, overview, content(s). `_github_subject_words` also drops a README token ("readme.md") and a file
+  the request names (`_derive_github_read_path`: "setup.py"). `_github_uses_remembered_repo` rule 3 now
+  covers `github_search` when the request asks to read (`_GITHUB_READ_WORDING_RE`), and `_github_points_back`
+  counts the same wording, so with nothing remembered the search isn't run and the reply asks which repo.
+- **No whole-sentence fallback.** `_derive_github_query` returns `""` when cleanup leaves nothing.
+  `_run_github_search` then searches nothing and asks: the no-repo text for a request that points back or
+  asks to read, otherwise `_github_nothing_to_search_text` ("search github" doesn't say what to look for).
+- **Tracking parameters stripped.** `search_format.strip_tracking_params` drops `utm`, `utm_*`, `fbclid`,
+  `gclid` and similar ad-click ids (other parameters and the fragment are kept). It is applied to every search
+  result's `[url]` line and to every stored result reference (`extract_refs`).
+
+Not changed: a bare file request with no GitHub keyword ("show me the setup.py") still doesn't route to
+P3-github. Routing on it would compete with session files. With a GitHub keyword ("show me setup.py in the
+repo"), the file no longer counts as a project.
+
+Tests: `TestNewestReferenceWins` and `TestReadmeWithNoRepoNamed` (the 12:24 and 12:27 chains verbatim) in
+`tests/tools/test_github_remembered_repo.py`; `TestTrackingParams` in `tests/tools/test_result_refs.py`. On
+the old code: the Magnetissimo chain returned `astral-sh/uv`, "Summarize the README." didn't use the
+remembered repo and derived the whole sentence, and the stored link kept `?utm=hn`. Full suite 3300 passed.
+
+Live replay (`gemma4:12b-mlx`, hybrid on, scratch DB), 5/5 right:
+
+| Turn | Tool calls | Result |
+|---|---|---|
+| What's the latest release of astral-sh/uv? | `github_release` | 0.14.0 |
+| Summarize the README. | `github_search` (repo:astral-sh/uv) + `github_read` | uv README summary |
+| Find the Show HN post about a self-hosted search engine. | `hacker_news_search` | Magnetissimo, link without `?utm=hn` |
+| Look up its repo on GitHub | `github_search` | sergiotapia/magnetissimo, 3,116 stars |
+| Summarize the README | `github_search` + `github_read` | Magnetissimo README summary |
+
+"Summarize the README." as the first message of a new chat ran no search and asked which `owner/repo`.
+
+### 14.38 Follow-Ups That Point at an Earlier Result (2026-12-19)
+
+`PLAN_followups_and_history.md` Phase C; routing rule in §4 (Priority 3-earlier). This section covers what the
+dispatch does with the chosen item.
+
+- **Pinning.** `ControllerAgent._pin_earlier_ref` writes the item into the turn's context before dispatch and
+  removes it after: for `hacker_news_search`, the title as `web_search_queries[0]`, the link as
+  `hn_story_url` and, for an HN item link, `hn_story_id`. Those are the Live Feed's own pin keys, so the tool
+  finds that story and fetches its top comments. For `github_search`, the repo goes in
+  `github_earlier_repo`, an exact `repo:` lookup noted as "the repo an earlier result in this conversation
+  linked to", and the `github_read` after it reads that repo. For `url_fetch`, the link goes in `fetch_url`. A
+  key the caller already set (the Live Feed's pin) is left alone.
+- **No comments, said plainly.** A pinned Hacker News story with 0 comments now carries "Comments: none —
+  this story has no comments on Hacker News." Before, with only "1 points · 0 comments", the 12B said the
+  result "does not include the content of the comments" and offered a page fetch.
+- **Ordinals follow the answer, not the result order.** Live on 2026-12-19, the headlines answer grouped
+  its results by theme (Market Performance / Corporate & Legal / Other), and "the second one" was first
+  resolved to the second *result*: a MarketWatch story, while the user saw the Anthropic bullet. The
+  ordinal now counts the answer's top-level list, and an item that matches no single result (theme
+  bullets drawn from live-coverage pages) picks nothing. A later one-article fetch turn doesn't
+  restart the count: "And the last one?" after "Tell me more about the first one" counts the headlines.
+
+Tests: `TestPlannerP3EarlierResult` (`tests/routing/test_planner.py`); `TestOrdinals`,
+`TestResolveReference`, `TestControllerEarlierRoute`, `TestPinEarlierRef`, `TestControllerPinsEarlierRef`
+(`tests/tools/test_result_refs.py`); `test_pinned_story_with_no_comments_says_so`
+(`tests/tools/test_mcp_server.py`). On the old planner, the 15 routing tests fail (no route). Full suite
+3353 passed.
+
+Live (`gemma4:12b-mlx`, hybrid on, scratch DB, today's business headlines):
+
+| Turn | Route | Result |
+|---|---|---|
+| Tell me more about the second one. | P6 (themed bullet, no single result) | Answered from history (the Cash App settlement) |
+| Tell me more about the first one. | P3-earlier → `url_fetch` (Yahoo Finance live coverage) | Details from the article: index moves, drivers |
+| And the last one? | P6 (themed bullet) | Answered from history; no wrong fetch |
+| Summarize the top comments on that story. (after the HN grants result) | P3-earlier → `hacker_news_search` pinned | "There are currently no comments on this story." |
+| Tell me more about rust | P6 | Unchanged |
+
+The 2026-12-19 field-test answer (bullets in result order) resolves "the second one" to the Gemini Helium
+article and "the fourth one" to the Theranos story (its fourth top-level bullet). "I want to know more about
+Google's Gemini Helium" matches that title. Today's headlines didn't include it, so this was tested offline
+only.
+
+### 14.39 Hacker News Discussion Links; Stories With Comments First (2026-12-19)
+
+`PLAN_followups_and_history.md` Phase E. In the second v0.1.11 DMG test, "Find the Hacker News discussion about
+Anthropic's biology grants" found one story (item 50949586, 0 comments) whose result line showed only its
+article link, techxplore.com. The reply called that "the Hacker News discussion". People had discussed the same
+news on another submission (item 50943890, the NYT article, 3 comments), which Algolia's every-word match
+didn't return for "grants".
+
+- **Discussion link on every story.** `hacker_news_search` and `hacker_news_story` add
+  `Discussion: https://news.ycombinator.com/item?id=…` after the points/comments line when the story links an
+  outside article (`_discussion_line`); a self-post's link already is the discussion. The bracketed `[url]`
+  line stays the article, so result references and URL extraction are unchanged.
+- **Discussion requests** (`_HN_DISCUSSION_RE`: discussion, comments, thread, reactions, "what is HN /
+  are people saying") on an unpinned search:
+  - stories with comments are listed first;
+  - if none has comments, up to two narrower searches (`_hn_discussion_queries`). Each drops one non-name
+    subject word, last first, with possessives removed: Algolia matched "Anthropic's biology" to a different
+    set of stories than "Anthropic biology" (live). The plan's key-terms-only retry ("Anthropic's") was
+    checked live and returned unrelated stories with thousands of comments, so it wasn't used;
+  - a stand-in must have comments, and its title must mention every name and all but one of the subject
+    words (`_hn_discussion_match`). "Did Anthropic's A.I. Really Make a Scientific Discovery…" (4 comments)
+    doesn't qualify. The best is read by id, with its top comments;
+  - the result then carries only that story, after a note naming the 0-comment match by title, without its
+    link. Live, with both stories listed, the 12B still answered with the 0-comment one, and "that story" on the
+    next turn had two to choose from;
+  - a one-line hint says the "Discussion:" link is the thread and the bracketed link is the article.
+
+Tests: `TestHackerNewsDiscussion` (`tests/tools/test_dispatch_hacker_news.py`, the grants chain with the real
+titles and ids); `TestHackerNewsDiscussionLine` and the updated format tests (`tests/tools/test_mcp_server.py`).
+Full suite 3361 passed.
+
+Live (`gemma4:12b-mlx`, hybrid on, scratch DB):
+
+| Turn | Result |
+|---|---|
+| Find the Hacker News discussion about Anthropic's biology grants. | Searches "Anthropic's biology grants", then "Anthropic biology" → item 50943890 with comments. Reply gives `news.ycombinator.com/item?id=50943890` for "Anthropic Releases a Trove of Hypotheses in Biology…" |
+| Summarize the top comments on that story. | P3-earlier (§14.38) → that story pinned; reply summarizes the real comments (ChrisArchitect's source link, matt3210's "no proofs") |
+
+### 14.40 End-to-End Replay of the Second 2026-12-19 DMG Test (2026-12-19)
+
+`PLAN_followups_and_history.md` Phase F, with every v0.1.12 change (§3.8, §4 Priority 3-earlier, §4.6.2,
+§14.37–§14.39, §16.39). Same setup as §14.36: scratch copy of the packaged DB, real localist-mcp,
+NewsAPI/Algolia/GitHub, one conversation per set. Models: `gemma4:12b-mlx` with hybrid inference on
+(cap 4,000, the tier the user hits), and `gemma4:31b-cloud` with hybrid off. News is live: these are the
+2026-12-19 afternoon headlines, not the morning's.
+
+The 15 questions of the second test, in order:
+
+| # | Turn | 12B (hybrid on) | 31b-cloud |
+|---|---|---|---|
+| 1 | Today’s Live US top headlines? | `news_search`; right answer | `news_search`; right answer |
+| 2 | Todays top tech headlines? | `news_search`; right answer | `news_search`; right answer |
+| 3 | What does CNBC have on Nvidia? | `news_search`; right answer | `news_search`; right answer |
+| 4 | Does Bloomberg have anything new on Nvidia's export restrictions? | `news_search`; right answer | `news_search`; right answer |
+| 5 | What are today's top business headlines? | `news_search`; right answer | `news_search`; right answer |
+| 6 | Tell me more about the second one. | `url_fetch`; `url_fetch` of the answer's 2nd bullet (DEA marijuana ruling) | none; no tool: the 2nd bullet was a heading ("AI & Tech"), so it deferred; answered from history |
+| 7 | I want to know more about Google's Gemini Helium. | none; no tool; not in today's news; no claimed search | none; no tool; not in today's news; no claimed search, suggests "search for" |
+| 8 | Find the Hacker News discussion about Anthropic's biology grants. | `hacker_news_search`; item 50943890 (NYT, 3 comments) via the narrower retry | `hacker_news_search`; same |
+| 9 | Summarize the top comments on that story. | `hacker_news_search`; pinned to 50943890; real top comments | `hacker_news_search`; same |
+| 10 | What's the latest release of astral-sh/uv? | `github_release`; right answer | `github_release`; right answer |
+| 11 | Summarize the README. | `github_search`, `github_read`; README of astral-sh/uv | `github_search`, `github_read`; same |
+| 12 | Summarize the README of astral-sh/uv | `github_search`, `github_read`; right answer | `github_search`, `github_read`; right answer |
+| 13 | Find the Show HN post about a self-hosted search engine. | `hacker_news_search`; right answer | `hacker_news_search`; right answer |
+| 14 | Look up its repo on GitHub | `github_search`; sergiotapia/magnetissimo | `github_search`; same |
+| 15 | Summarize the README | `github_search`, `github_read`; Magnetissimo README | `github_search`, `github_read`; same |
+
+All 15 right on both models. The six that failed in the field test (6, 7, 9, 11, 14, 15) now work, or, in
+two cases, safely defer: 7 can't match because the story isn't in today's headlines, and the reply says it has
+no information without claiming a search. The 12B averaged about 16 s a turn with history up to 4,000 tokens;
+31b-cloud about 2 s.
+
+The 11-turn v0.1.11 replay (§14.36) as a regression check:
+
+| # | Turn | 12B (hybrid on) | 31b-cloud |
+|---|---|---|---|
+| 1 | What are today’s Live US top headlines? | `news_search` | `news_search` |
+| 2 | What are the top stories on Hacker News today? | `hacker_news_search` | `hacker_news_search` |
+| 3 | What does CNBC have on Nvidia? | `news_search` | `news_search` |
+| 4 | What is CNBC reporting about Nvidia? | `news_search` | `news_search` |
+| 5 | What are todays top tech headlines? | `news_search` | `news_search` |
+| 6 | Summarize the release notes for the latest release of ollama/ollama | `github_release` | `github_release` |
+| 7 | Find the repo for MolmoWeb2 on Github and sumarize it’s README page. | `github_search`, `github_read` | `github_search`, `github_read` |
+| 8 | Find allenai/molmoweb on Github and sumarize the README file. | `github_search`, `github_read` | `github_search`, `github_read` |
+| 9 | How many stars does the repo have? | `github_search` | `github_search` |
+| 10 | Search for star count of allenai/molmoweb | `github_search` | `github_search` |
+| 11 | How many stars does it have? | `github_search` | `github_search` |
+
+11/11 on both, the same tool calls as §14.36. Turn 7 (MolmoWeb2) is still the honest miss: the search finds
+one unrelated benchmark repo, no README is invented, and the reply says how to ask.
+

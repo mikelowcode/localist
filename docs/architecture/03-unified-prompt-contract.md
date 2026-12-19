@@ -677,7 +677,7 @@ Turn -1 [assistant]: {most recent prior assistant response}
 | 3b — User profile | `[USER PROFILE]` | 100 | Conditional | User |
 | 4 — RAG snippets | `[CONTEXT]` | 800 | Conditional | User |
 | 5 — Tool results | `[TOOL RESULTS]` | 1,500 | Conditional | User |
-| 5c — Tools-ran note | `[TOOL NOTE]` | ~80 (fixed text) | Conditional (any tool result or failure) | User |
+| 5c — Tools-ran / no-tools note | `[TOOL NOTE]` or `[NO TOOLS]` | ~80 (fixed text) | Always: `[TOOL NOTE]` with any tool result or failure, else `[NO TOOLS]` (since 2026-12-19, §3.8) | User |
 | 5b — Graph result | `[GRAPH RESULT]` | 300 | Conditional | User |
 | 6A — Working state | `[WORKING STATE]` | 100 | Conditional | User |
 | 6 — Working memory | `[WORKING MEMORY]` | 300 | Conditional | User |
@@ -1653,4 +1653,19 @@ content, thinking or tool call, which looks like an attempted tool call it can't
 Hitendra1632/skillworld"). Without the history, both variants answered (6/6 each); the note's version
 named what was missing and how to ask. `gemma4:31b-cloud` with the note: 3/3 the same. Without the note,
 that model returned HTTP 500 at the time of the run. Plan: `PLAN_tool_fetch_targeting.md`, Phase E.
+
+**No-tool variant, `[NO TOOLS]` (2026-12-19, `PLAN_followups_and_history.md` Phase B).** In the
+2026-12-19 DMG test, a follow-up about Google's Gemini Helium was routed to P6 (no tool), and the local
+12B replied "I searched for 'Google Gemini Helium'… The search results do not return any official Google
+products". Nothing had run, and two earlier answers in the same chat described the product. With Phase A's
+longer history it stopped claiming a search, but it still offered "Would you like me to run a new search…?".
+Slot 5c now always appears. When no tool result or failure is in the prompt, it carries
+`PromptBuilder.NO_TOOLS_NOTE`: no search, fetch or lookup ran for this message; don't say or imply a search
+happened or offer to run one; answer from the conversation, documents and what the model knows; if that isn't
+enough, say so and suggest what to ask ("search for <topic>"). It sits at the same position as
+`TOOLS_RAN_NOTE`, after the variable slots, so the system message and cached prefix are unchanged. A claim that
+gets through anyway is caught by §4.6.2's `claimed_search` verdict. Live check (`gemma4:12b-mlx`, hybrid on,
+scratch DB, business headlines → "Tell me more about the second one" → "I want to know more about Google's
+Gemini Helium"): 3/3 answered from the earlier news results, with no claimed search, no offer to search and
+no retry.
 

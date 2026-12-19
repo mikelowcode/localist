@@ -1,12 +1,24 @@
 ---
 type: SYSTEM
 title: Localist release history (what's new in each version)
-description: What changed in each Localist release, newest first, from v0.1.10 back to v0.1.3. The built-in docs describe the latest version.
+description: What changed in each Localist release, newest first, from v0.1.12 back to v0.1.3. The built-in docs describe the latest version.
 tags: [localist, releases, changelog, whats-new, versions]
 created: 2026-12-09
-updated: 2026-12-11
+updated: 2026-12-19
 ---
 
+- **v0.1.12:** follow-up questions work on the local model: it keeps up to 4,000 tokens of the
+  chat instead of about 300. "Tell me more about the second one", "that story" and "tell me more
+  about X" open the item Localist just showed. Replies no longer claim a search that didn't run.
+  "Summarize the README" and "its repo" use the repo mentioned most recently, including one a story
+  linked to. Hacker News results show the discussion link, and a request for the discussion finds
+  the submission people commented on. Links lose tracking tags like `?utm=hn`.
+- **v0.1.11:** top headlines and news from an outlet you name ("What is CNBC reporting about
+  Nvidia?"). Searches send the subject, not the whole sentence. "That article" or "the skillworld
+  repo" uses what an earlier reply found. Unrelated results are dropped rather than passed off as
+  the answer. READMEs and named files are read from GitHub in chat, and repo questions such as "How
+  many stars does it have?" use the repo already named. Replies no longer promise fetches the
+  tools can't make.
 - **v0.1.10:** questions about Localist are answered from built-in docs that ship inside the app.
   `/help` shows the setup guide and `/docs` shows the pages on how Localist works, even with no
   model running. Every `/help` or `/docs` command, page link and 📘 source chip in a reply can be

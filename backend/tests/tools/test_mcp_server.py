@@ -1206,7 +1206,7 @@ class TestHackerNewsSearchSuccess:
         text = result["result_text"]
         assert text.startswith("• A great story — Hacker News\n")
         assert "[https://example.com/article]" in text
-        assert text.endswith("200 points · 42 comments")
+        assert text.endswith("200 points · 42 comments\nDiscussion: https://news.ycombinator.com/item?id=12345")
 
     def test_self_post_falls_back_to_hn_discussion_url(self):
         hits = [{"objectID": "999", "title": "Ask HN: something", "url": None, "points": 5, "num_comments": 1}]
@@ -1215,6 +1215,9 @@ class TestHackerNewsSearchSuccess:
             result = asyncio.run(hacker_news.hacker_news_search("ask hn"))
 
         assert "[https://news.ycombinator.com/item?id=999]" in result["result_text"]
+        # Phase E of PLAN_followups_and_history.md: the link already is the
+        # discussion, so no separate "Discussion:" line.
+        assert "Discussion:" not in result["result_text"]
 
     def test_query_searches_stories(self):
         get = AsyncMock(return_value=_hn_search_response([]))
@@ -1408,6 +1411,16 @@ class TestHackerNewsSearchComments:
         assert "Top comments:" in text
         assert "alice: This is a great point." in text
         assert "bob: I disagree & here is why." in text
+
+    def test_pinned_story_with_no_comments_says_so(self):
+        """Phase C of PLAN_followups_and_history.md: the grants story had 0
+        comments and the reply said the result didn't include them."""
+        hits = [{"objectID": "1", "title": "Story", "url": "https://example.com/one", "points": 1, "num_comments": 0}]
+        with patch.object(httpx.AsyncClient, "get", AsyncMock(side_effect=[
+            _hn_search_response(hits), _hn_item_response([]),
+        ])):
+            result = asyncio.run(hacker_news.hacker_news_search("story", url="https://example.com/one"))
+        assert "Comments: none — this story has no comments on Hacker News." in result["result_text"]
 
     def test_unpinned_search_never_fetches_comments(self):
         hits = [{"objectID": "1", "title": "Story", "url": "https://example.com/one", "points": 10, "num_comments": 2}]
@@ -1954,7 +1967,7 @@ class TestMCPToolsInProcess:
         data = json.loads(text)
         assert data["result_count"] == 1
         assert "two" in data["result_text"]
-        assert "one" not in data["result_text"]
+        assert "• one —" not in data["result_text"]
 
     def test_ocr_extract_tool_success(self, tmp_path: Path):
         ocr.set_upload_root(tmp_path)
@@ -2366,3 +2379,16 @@ class TestReadImageDescription:
         }))
         assert is_error is True
         assert "file not found" in text
+
+
+class TestHackerNewsDiscussionLine:
+    """Phase E of PLAN_followups_and_history.md: the story read by id also
+    carries its discussion link."""
+
+    def test_story_by_id_has_discussion_line(self):
+        item = {"id": 50943890, "type": "story", "title": "Anthropic Releases a Trove of Hypotheses",
+                "url": "https://www.nytimes.com/x", "points": 2, "children": []}
+        with patch.object(hacker_news, "_fetch_item", AsyncMock(return_value=item)):
+            result = asyncio.run(hacker_news.hacker_news_story("50943890"))
+        assert "Discussion: https://news.ycombinator.com/item?id=50943890" in result["result_text"]
+        assert "[https://www.nytimes.com/x]" in result["result_text"]

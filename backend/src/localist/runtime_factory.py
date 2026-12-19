@@ -125,6 +125,7 @@ def _make_ollama(kwargs: dict[str, Any]) -> BaseRuntimeClient:
         request_timeout = kwargs.get("request_timeout", 30.0),
         stream_timeout  = kwargs.get("stream_timeout",  60.0),
         keep_alive      = keep_alive,
+        local_history_tokens = kwargs.get("local_history_tokens"),
     )
 
 
@@ -225,6 +226,8 @@ def create_runtime(
             ollama_hybrid_cloud_model (str) — "-cloud" model
             ollama_hybrid_token_cap (int)   — conversation size that moves
                                               a conversation to cloud
+            local_history_tokens (int)      — history ceiling for a local
+                                              Ollama model (§16.38)
 
     Returns
     -------

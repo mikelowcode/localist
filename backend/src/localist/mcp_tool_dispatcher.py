@@ -178,13 +178,15 @@ from .chart_tool_schema import KNOWN_TOOL_NAMES, SYSTEM_PROMPT_FEWSHOT, validate
 from .json_envelope_repair import repair_envelope
 from . import wikipedia_match
 from .news_targets import TODAY_WORD, NewsShape, find_outlet, news_request_shape, normalize_apostrophes
-from .result_refs import find_repo_ref, find_story_ref, hn_story_id, refers_back
+from .result_refs import find_repo_ref, find_story_ref, github_repo_from_url, hn_story_id, refers_back
 from .query_text import (
+    key_terms,
     mentions_subject,
     narrower_query,
     quoted_title,
     result_blocks,
     strip_request_framing,
+    subject_terms,
 )
 from .mcp_server.news_search import _normalize_article_url
 from .prompt_builder import ToolResult
@@ -489,23 +491,67 @@ _GITHUB_NON_SUBJECT_WORDS: frozenset[str] = frozenset({
     "stars", "star", "stargazers", "forks", "fork", "watchers", "count", "number",
     "many", "much", "have", "has", "size", "license", "language", "languages",
     "contributors", "updated", "which", "use", "uses", "using",
+    # What to read (Phase D of PLAN_followups_and_history.md, 2026-12-19):
+    # "Summarize the README" read as a project called "readme", so the
+    # remembered repo was skipped and GitHub was searched for the sentence.
+    # A file name ("setup.py") is dropped in _github_subject_words.
+    "readme", "file", "files", "docs", "code", "source", "summary", "overview",
+    "content", "contents",
 })
+# Read wording with no project named: "Summarize the README", "show me the
+# file setup.py". With a remembered repo, that repo; with none, ask.
+_GITHUB_READ_WORDING_RE = re.compile(
+    r"\b(?:read[\s-]?me(?:\.\w+)?|summ?ar(?:y|ize|ise)|summery|overview|contents?|files?|source|docs)\b",
+    re.IGNORECASE,
+)
 _GITHUB_SUBJECT_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9._'-]*")
+
+
+def _turn_linked_repos(entry: dict[str, Any]) -> list[str]:
+    """Distinct GitHub repos linked by one answer entry's earlier results
+    (metadata["result_refs"]), in result order. GitHub search listings
+    don't count: a list of five candidate repos names none of them."""
+    repos: list[str] = []
+    for ref in (entry.get("metadata") or {}).get("result_refs") or []:
+        if not isinstance(ref, dict) or str(ref.get("tool", "")).startswith("github_search"):
+            continue
+        repo = github_repo_from_url(str(ref.get("url") or ""))
+        if repo and repo.lower() not in {r.lower() for r in repos}:
+            repos.append(repo)
+    return repos
+
+
+def _answer_names_repo(content: str, repo: str) -> bool:
+    """Whether an answer's text names `repo` ("owner/repo" or its bare
+    name, as a whole word, any case)."""
+    name = repo.partition("/")[2]
+    return any(
+        re.search(rf"(?<![\w.-]){re.escape(word)}(?![\w-])", content, re.IGNORECASE)
+        for word in (repo, name)
+    )
 
 
 def find_conversation_github_repo(entries: list[dict[str, Any]]) -> str | None:
     """
     The newest repo in a conversation, as "owner/repo", or None. `entries`
     are conversation-log dicts (role, content, metadata) in chronological
-    order, as get_context_window() returns them. Two kinds count, newest
+    order, as get_context_window() returns them. Three kinds count, newest
     first whichever it is:
 
       - an owner/repo the user typed (Phase 1). The text of an answer never
-        counts: the model can name any repo.
+        counts by itself: the model can name any repo.
       - a repo a GitHub tool confirmed on an earlier turn (Phase 2): a
         fetched release or an exact repo: hit, stored as
         metadata["github_repo"] on that turn's answer entry. Never in the
         answer text, so it never reaches a prompt.
+      - a repo linked by that turn's results (metadata["result_refs"]; Phase
+        D of PLAN_followups_and_history.md, 2026-12-19): "Look up its repo"
+        after a Show HN post linking github.com/sergiotapia/magnetissimo
+        used the older astral-sh/uv. One linked repo counts. Several count
+        only if the answer names exactly one of them (the Magnetissimo
+        result also linked asciimoo/hister); otherwise the newest reference
+        is ambiguous and None is returned, so an older repo can't win and
+        "its repo" gets asked which.
     """
     for entry in reversed(entries):
         role = entry.get("role")
@@ -517,6 +563,13 @@ def find_conversation_github_repo(entries: list[dict[str, Any]]) -> str | None:
             confirmed = (entry.get("metadata") or {}).get("github_repo")
             if isinstance(confirmed, str) and "/" in confirmed:
                 return confirmed
+            linked = _turn_linked_repos(entry)
+            if len(linked) == 1:
+                return linked[0]
+            if linked:
+                content = str(entry.get("content") or "")
+                named = [repo for repo in linked if _answer_names_repo(content, repo)]
+                return named[0] if len(named) == 1 else None
     return None
 
 
@@ -526,6 +579,12 @@ def _github_subject_words(instruction: str) -> list[str]:
     any. [] means it names none ("read me the release notes")."""
     text = _strip_github_framing(instruction).lower()
     text = _GITHUB_VERSION_RE.sub(" ", text)
+    # A file the request names isn't a project (Phase D of PLAN_followups_
+    # and_history.md): "show me the file setup.py" names none.
+    read_path = _derive_github_read_path(instruction, None)
+    if read_path:
+        text = text.replace(read_path.lower(), " ")
+    text = re.sub(r"\bread[\s-]?me(?:\.\w+)?\b", " ", text)
     return [
         token.strip("'.-")
         for token in _GITHUB_SUBJECT_TOKEN_RE.findall(text)
@@ -543,7 +602,9 @@ def _github_uses_remembered_repo(instruction: str, remembered: str, tool: str) -
          is named ("search my repo", not "a PDF parser for my project").
       2. It names nothing and points back: "it", "this", "that", "the repo".
       3. It names nothing at all ("read me the release notes") —
-         github_release only; a search with no topic isn't a request.
+         github_release always; github_search when it asks to read
+         ("Summarize the README", Phase D of PLAN_followups_and_history.md).
+         A search with no topic and nothing to read isn't a request.
       4. It names the remembered repo: its name, owner, or "owner-repo"
          ("release notes for Localist" when it's mikelowcode/localist).
     """
@@ -556,7 +617,7 @@ def _github_uses_remembered_repo(instruction: str, remembered: str, tool: str) -
         words = set(_GITHUB_SUBJECT_TOKEN_RE.findall(instruction.lower()))
         if words & _GITHUB_DEICTIC_WORDS or _GITHUB_DEICTIC_REPO_RE.search(instruction):
             return True
-        return tool == "github_release"
+        return tool == "github_release" or bool(_GITHUB_READ_WORDING_RE.search(instruction))
     joined = {"-".join(subject), "".join(subject), " ".join(subject)}
     return bool(joined & {owner.lower(), repo.lower(), f"{owner}-{repo}".lower()})
 
@@ -568,7 +629,11 @@ def _github_points_back(instruction: str) -> bool:
     if _github_subject_words(instruction) or _GITHUB_OWN_REPO_MENTION_RE.search(instruction):
         return False
     words = set(_GITHUB_SUBJECT_TOKEN_RE.findall(instruction.lower()))
-    return bool(words & _GITHUB_DEICTIC_WORDS or _GITHUB_DEICTIC_REPO_RE.search(instruction))
+    return bool(
+        words & _GITHUB_DEICTIC_WORDS
+        or _GITHUB_DEICTIC_REPO_RE.search(instruction)
+        or _GITHUB_READ_WORDING_RE.search(instruction)   # "Summarize the README" (Phase D)
+    )
 
 
 # Phase K of PLAN_tool_fetch_targeting.md (2026-12-19): repo wording with no
@@ -614,9 +679,20 @@ def _github_no_repo_to_point_at_text(instruction: str) -> str:
     for "repo" would list unrelated repos."""
     return (
         f"ERROR: github_search — nothing was searched: {instruction.strip()[:80]!r} refers to "
-        f"\"the repo\" or \"it\", but no repo was named earlier in this conversation. "
+        f"\"the repo\", \"it\" or a repo's README or files, but no repo was named earlier in "
+        f"this conversation. "
         f"Ask the user which repo (owner/repo) they mean. Don't suggest repos from memory or "
         f"earlier answers as guesses."
+    )
+
+
+def _github_nothing_to_search_text(instruction: str) -> str:
+    """[TOOL FAILED] text for a GitHub request that names nothing to search
+    for ("search github"; Phase D of PLAN_followups_and_history.md)."""
+    return (
+        f"ERROR: github_search — nothing was searched: {instruction.strip()[:80]!r} doesn't say "
+        f"what to look for on GitHub. Ask the user which repo (owner/repo) or topic they mean. "
+        f"Don't suggest repos from memory or earlier answers as guesses."
     )
 
 
@@ -754,8 +830,10 @@ def _derive_github_query(instruction: str) -> str:
     A GitHub search query from a chat instruction: _strip_github_framing,
     then leading filler ("what's the", "find me", …), a leading article,
     and a trailing "repo"/"project" are removed. GitHub qualifiers
-    ("language:python", "stars:>100") pass through untouched. Falls back
-    to the plain instruction (capped at 120) if cleanup leaves nothing.
+    ("language:python", "stars:>100") pass through untouched. "" when
+    cleanup leaves nothing ("Summarize the README."): searching the whole
+    sentence found five "README summarizer" repos (Phase D of
+    PLAN_followups_and_history.md), so the caller asks which repo instead.
 
       "Search Github for Localist."                    -> "Localist"
       "look up the FastAPI github repo"                -> "FastAPI"
@@ -784,7 +862,7 @@ def _derive_github_query(instruction: str) -> str:
     text = re.sub(r"^\s*(?:the|a|an)\b\s*", "", text, flags=re.IGNORECASE)
     text = _GITHUB_TRAILING_REPO_NOUN_RE.sub("", text)
     text = _GITHUB_TRAILING_JUNK_RE.sub("", text).strip()
-    return text[:120] or instruction.strip()[:120]
+    return text[:120]
 
 # Maximum number of web_search queries per dispatch call — same cap as
 # legacy ToolDispatcher._run_web_search.
@@ -1062,6 +1140,72 @@ def _earlier_note(ref: dict[str, str]) -> str:
     """First line of a result found through an earlier result (Phase C),
     so the reply can say which item it took and the user can correct it."""
     return f"(This is the item listed earlier in this conversation: {ref['title']!r}.)\n"
+
+
+# Hacker News discussions (Phase E of PLAN_followups_and_history.md,
+# 2026-12-19). "Find the Hacker News discussion about Anthropic's biology
+# grants" found one story with 0 comments and the reply called its article
+# link "the discussion"; the story people discussed (3 comments) was another
+# submission of the same news that an every-word search for "grants" missed.
+_HN_DISCUSSION_RE = re.compile(
+    r"\b(?:discussions?|comments?|commenters?|thread|reactions?|"
+    r"what\s+(?:is|are|'s|’s)\s+(?:hn|hacker\s+news|people|everyone|folks|commenters)\s+saying)\b",
+    re.IGNORECASE,
+)
+_HN_COMMENT_COUNT_RE = re.compile(r"\b(\d+)\s+comments?\b")
+_HN_DISCUSSION_HINT = (
+    "(Each story's \"Discussion:\" link is its Hacker News comment thread; the bracketed link is "
+    "the article it points to.)\n\n"
+)
+# At most this many narrower searches when no matching story has comments.
+_HN_DISCUSSION_RETRIES: int = 2
+
+
+def _hn_block_comments(block: str) -> int:
+    """The comment count on one hacker_news_search result block (0 when
+    absent)."""
+    match = _HN_COMMENT_COUNT_RE.search(block)
+    return int(match.group(1)) if match else 0
+
+
+def _hn_block_title(block: str) -> str:
+    header = block.lstrip().removeprefix("•").strip().split("\n", 1)[0]
+    return header.split(" — ")[0].strip()
+
+
+def _hn_discussion_queries(query: str) -> list[str]:
+    """Narrower searches for a story with comments: the query with one
+    subject word dropped, last word first, never a name (key term). Algolia
+    needs every word, so "Anthropic's biology grants" misses the story
+    titled "Anthropic Releases a Trove of Hypotheses in Biology…", which
+    "Anthropic biology" finds. Dropping the name instead ("biology
+    grants") would search outside the subject. Possessives are dropped:
+    Algolia matched "Anthropic's biology" to a different set of stories
+    (live, 2026-12-19)."""
+    terms = [re.sub(r"['’]s$", "", t) for t in subject_terms(query)]
+    if len(terms) < 2:
+        return []
+    keys = {re.sub(r"['’]s$", "", t).lower() for t in key_terms(query)}
+    queries: list[str] = []
+    for drop in reversed(range(len(terms))):
+        if terms[drop].lower() in keys:
+            continue
+        queries.append(" ".join(t for i, t in enumerate(terms) if i != drop))
+        if len(queries) >= _HN_DISCUSSION_RETRIES:
+            break
+    return queries
+
+
+def _hn_discussion_match(block: str, query: str) -> int:
+    """How many of the query's subject words a story's title mentions, when
+    it is a close enough match to stand in for the asked-for story: every
+    name and all but one word. 0 otherwise."""
+    terms = subject_terms(query)
+    title = _hn_block_title(block)
+    if not all(mentions_subject(title, k) for k in key_terms(query)):
+        return 0
+    matched = sum(mentions_subject(title, t) for t in terms)
+    return matched if matched >= max(len(terms) - 1, 1) else 0
 
 
 def _hn_miss_text(query: str, *, off_topic: bool = False) -> str:
@@ -2864,6 +3008,14 @@ class MCPToolDispatcher:
         remembered = str(context.get("github_conversation_repo") or "")
         used_remembered = False
         own_note = ""
+        # An earlier result the follow-up points at ("tell me more about the
+        # second one" after a repo listing; Priority 3-earlier, Phase C of
+        # PLAN_followups_and_history.md): that repo, exactly.
+        earlier_pin = str(context.get("github_earlier_repo") or "")
+        if owner_repo is None and kind == "repositories" and "/" in earlier_pin:
+            p_owner, _, p_repo = earlier_pin.partition("/")
+            owner_repo = (p_owner, p_repo, earlier_pin)
+            own_note = _repo_note(earlier_pin, _NOTE_EARLIER)
         if (
             owner_repo is None
             and kind == "repositories"
@@ -2936,6 +3088,19 @@ class MCPToolDispatcher:
                 if context.get("web_search_queries")
                 else _derive_github_query(instruction)
             )
+            if not query.strip():
+                # Nothing left to search for (Phase D of PLAN_followups_and_
+                # history.md): ask, rather than search the sentence.
+                return ToolResult(
+                    tool_name  = "github_search",
+                    parameters = f"query={instruction[:60]!r} kind={kind!r}",
+                    result     = (
+                        _github_no_repo_to_point_at_text(instruction)
+                        if _github_points_back(instruction)
+                        else _github_nothing_to_search_text(instruction)
+                    ),
+                    success    = False,
+                )
             result = await self._execute_github_search_query(session, connect_error, query, kind)
             if kind == "repositories":
                 result = await self._github_relevance_check(session, connect_error, result, query)
@@ -3706,12 +3871,82 @@ class MCPToolDispatcher:
                 )
             result_text = "\n\n".join(kept)
 
+        # A request for the discussion (Phase E of PLAN_followups_and_
+        # history.md): stories with comments first; if none has any, look
+        # once more for another submission of the same news that does, and
+        # bring its top comments.
+        if query and not story_url and not story_id and _HN_DISCUSSION_RE.search(instruction):
+            blocks = result_blocks(result_text)
+            discussed = [b for b in blocks if _hn_block_comments(b) > 0]
+            if discussed:
+                result_text = "\n\n".join(discussed + [b for b in blocks if b not in discussed])
+            else:
+                found = await self._hn_find_discussion(session, query)
+                if found is not None:
+                    found_block, found_text, found_query = found
+                    params_str += f", discussion_retry={found_query!r}"
+                    # Only the story with the discussion: live, with both
+                    # listed, the 12B still answered with the 0-comment one,
+                    # and "that story" next turn had two to choose from.
+                    names = "; ".join(f'"{_hn_block_title(b)}"' for b in blocks[:2])
+                    result_text = (
+                        f"(The closest match{'es' if len(blocks) > 1 else ''}, {names}, "
+                        f"{'have' if len(blocks) > 1 else 'has'} no comments on Hacker News. The discussion "
+                        f"is on another submission of the same news, below.)\n\n{found_text}"
+                    )
+            result_text = _HN_DISCUSSION_HINT + result_text
+
         return ToolResult(
             tool_name  = "hacker_news_search",
             parameters = params_str,
             result     = result_text,
             success    = True,
         )
+
+    async def _hn_find_discussion(
+        self, session: ClientSession | None, query: str,
+    ) -> tuple[str, str, str] | None:
+        """For a discussion request whose matching stories have no comments
+        (Phase E of PLAN_followups_and_history.md): up to
+        _HN_DISCUSSION_RETRIES narrower searches (_hn_discussion_queries)
+        for a story that has comments and whose title still matches
+        (_hn_discussion_match), best match then most comments; then that
+        story by id, with its top comments. (block, story text, query) or
+        None. Never raises."""
+        best: tuple[int, int, str, str] | None = None
+        for narrower in _hn_discussion_queries(query):
+            try:
+                text, is_error = await self._call_mcp_tool(session, "hacker_news_search", {"query": narrower})
+                data = {} if is_error else json.loads(text)
+            except Exception as exc:
+                logger.debug("hacker_news_search: discussion retry %r failed (%s).", narrower, exc)
+                continue
+            for block in result_blocks(data.get("result_text", "")):
+                comments = _hn_block_comments(block)
+                matched = _hn_discussion_match(block, query)
+                if comments > 0 and matched and (best is None or (matched, comments) > best[:2]):
+                    best = (matched, comments, block, narrower)
+            if best is not None:
+                break
+        if best is None:
+            return None
+        _, _, block, narrower = best
+        story_id = hn_story_id(block)
+        if story_id is None:
+            return block, block, narrower
+        try:
+            text, is_error = await self._call_mcp_tool(
+                session, "hacker_news_search", {"query": _hn_block_title(block), "story_id": story_id},
+            )
+            story_text = "" if is_error else str(json.loads(text).get("result_text") or "")
+        except Exception as exc:
+            logger.debug("hacker_news_search: discussion story %s failed (%s).", story_id, exc)
+            story_text = ""
+        logger.info(
+            "MCPToolDispatcher: hacker_news_search found a discussion for %r via %r: item %s.",
+            query, narrower, story_id,
+        )
+        return block, story_text or block, narrower
 
     # -----------------------------------------------------------------------
     # list_files — served by localist-mcp (2026-12-08)

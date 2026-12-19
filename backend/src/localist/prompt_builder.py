@@ -610,14 +610,28 @@ class PromptBuilder:
         "something."
     )
 
+    # Slot 5c, no-tool variant (PLAN_followups_and_history.md, Phase B,
+    # 2026-12-19). With no tool in the turn, the 12B answered "I searched for
+    # 'Google Gemini Helium'… The search results do not return…" (nothing
+    # ran) and offered "Would you like me to fetch the page…?". Same slot
+    # and position as TOOLS_RAN_NOTE, so the cached prefix is unchanged.
+    NO_TOOLS_NOTE: str = (
+        "[NO TOOLS]\n"
+        "No search, fetch or lookup ran for this message. Don't say or imply that you "
+        "searched, looked something up or checked a source, and don't offer to do it "
+        "yourself. Answer from this conversation, any documents above and what you "
+        "know. If that isn't enough, say so plainly and suggest what the user can ask "
+        "(for example \"search for <topic>\")."
+    )
+
     def _slot5c_tools_ran(
         self,
         tool_results: list[ToolResult] | None,
         tool_failures: list[ToolResult] | None,
     ) -> str:
-        """Return Slot 5c (TOOLS_RAN_NOTE) when any tool result or failure
-        is in the prompt, else ""."""
-        return self.TOOLS_RAN_NOTE if (tool_results or tool_failures) else ""
+        """Return Slot 5c: TOOLS_RAN_NOTE when any tool result or failure
+        is in the prompt, else NO_TOOLS_NOTE."""
+        return self.TOOLS_RAN_NOTE if (tool_results or tool_failures) else self.NO_TOOLS_NOTE
 
     def _slot_graph(self, graph_result: GraphQueryResult | None) -> str:
         """

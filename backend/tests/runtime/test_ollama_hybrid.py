@@ -734,7 +734,10 @@ def test_cloud_failure_rebuilds_with_local_history_and_retries_cloud_next_turn(m
     assert result["status"] == "complete"
     assert result["answer"] == "local answer"
     assert [c["tier"] for c in agent.calls] == [TIER_CLOUD, TIER_LOCAL]
-    assert len(agent.calls[1]["prompt"]) < len(agent.calls[0]["prompt"]) // 2
+    # Rebuilt with the local history budget: the token cap since §16.38
+    # (was the 300-token floor), so shorter than cloud's but not halved.
+    assert len(agent.calls[1]["prompt"]) < len(agent.calls[0]["prompt"])
+    assert len(agent.calls[1]["prompt"]) // 4 < wired_hybrid.tracker.cap + 1_500
     h = result["metadata"]["hybrid"]
     assert (h["tier"], h["model"], h["fell_back"]) == (TIER_LOCAL, LOCAL, True)
     assert any("Cloud model unavailable" in s for s in statuses)
@@ -785,3 +788,29 @@ def test_keep_alive_setting_applies_to_hybrid(wired_hybrid, monkeypatch):
     monkeypatch.setattr(main._state, "runtime", wired_hybrid)
     assert main._apply_keep_alive_live("1m") is True
     assert wired_hybrid._local.keep_alive == "1m"
+
+
+# §16.38 (PLAN_followups_and_history.md Phase A): the local tier's history
+# budget is the token cap, not the 300-token floor ---------------------------
+
+def test_local_tier_history_budget_is_token_cap():
+    from localist.context_profile import CLOUD_PROFILE, profile_for
+    h = HybridOllamaRuntimeClient.build(LOCAL, CLOUD, token_cap=4_000)
+    with h.use_tier(TIER_LOCAL):
+        assert profile_for(h).working_memory_tokens == 4_000
+    with h.use_tier(TIER_CLOUD):
+        assert profile_for(h) is CLOUD_PROFILE
+
+
+def test_local_tier_history_budget_follows_cap_change():
+    from localist.context_profile import profile_for
+    h = HybridOllamaRuntimeClient.build(LOCAL, CLOUD, token_cap=4_000)
+    h.tracker.cap = 6_000
+    with h.use_tier(TIER_LOCAL):
+        assert profile_for(h).working_memory_tokens == 6_000
+
+
+def test_hybrid_reports_local_context_length():
+    h = HybridOllamaRuntimeClient.build(LOCAL, CLOUD)
+    h._local.max_model_len = 262_144
+    assert h.max_model_len == 262_144

@@ -119,6 +119,18 @@ def _comment_block(comments: list[dict]) -> str:
     return f"Top comments:\n{lines}"
 
 
+def _discussion_line(object_id: str, article_url: str) -> str | None:
+    """ "Discussion: https://news.ycombinator.com/item?id=…" for a story whose
+    link is an outside article (PLAN_followups_and_history.md, Phase E). On
+    2026-12-19 the result showed only the techxplore.com article link, and
+    the model called it "the Hacker News discussion". None for a self-post,
+    whose link already is the discussion."""
+    if not object_id:
+        return None
+    hn_url = f"{_HN_ITEM_URL_BASE}{object_id}"
+    return None if article_url == hn_url else f"Discussion: {hn_url}"
+
+
 async def hacker_news_story(story_id: str) -> dict | None:
     """
     One known story by its Hacker News id, via Algolia's item API: the
@@ -147,6 +159,9 @@ async def hacker_news_story(story_id: str) -> dict | None:
         extra_bits.append(f"{item['points']} points")
     extra_bits.append(f"{_count_comments(item)} comments")
     extra = " · ".join(extra_bits)
+    discussion = _discussion_line(str(item.get("id") or story_id), item.get("url") or hn_url)
+    if discussion:
+        extra = f"{extra}\n{discussion}"
     comments = _top_comments(item)
     if comments:
         extra = f"{extra}\n{_comment_block(comments)}"
@@ -270,6 +285,9 @@ async def hacker_news_search(query: str, url: str | None = None, story_id: str |
         if num_comments is not None:
             extra_bits.append(f"{num_comments} comments")
         extra = " · ".join(extra_bits) if extra_bits else None
+        discussion = _discussion_line(str(hit.get("objectID") or ""), _article_url(hit))
+        if discussion:
+            extra = f"{extra}\n{discussion}" if extra else discussion
 
         if pinned:
             object_id = hit.get("objectID", "")
@@ -285,6 +303,12 @@ async def hacker_news_search(query: str, url: str | None = None, story_id: str |
             if comments:
                 comment_block = _comment_block(comments)
                 extra = f"{extra}\n{comment_block}" if extra else comment_block
+            elif num_comments == 0:
+                # Phase C of PLAN_followups_and_history.md: asked for "the top
+                # comments on that story" (0 comments), the 12B said the
+                # result "does not include the comments" and offered a fetch.
+                none_line = "Comments: none — this story has no comments on Hacker News."
+                extra = f"{extra}\n{none_line}" if extra else none_line
 
         results.append(search_format.SearchResult(
             title   = hit.get("title") or "",

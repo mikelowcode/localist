@@ -2621,7 +2621,7 @@ Live check through the real backend (`diagnostics/diag_kv_levers_phase3_live.py`
 
 **What.** With hybrid inference on, the Ollama backend answers on a local model (Gemma 4 12B) until a conversation grows past a user-set token cap (default 4,000), then answers that conversation on an Ollama Cloud model (`gemma4:31b-cloud`) for the rest of its life. A new conversation starts local again. Both models are served by the same Ollama daemon, so a swap is just a different `model` on the next request: no restart, no controller rebuild, and the embedding model is never touched. Off by default.
 
-**Why the cap measures the whole conversation, not the prompt sent.** Local Ollama reports no `max_model_len`, so `context_profile.py` falls back to 8,192 and the local history budget sits at its 300-token floor (§16.11). The prompt actually sent barely grows with the conversation, so a cap on it would almost never trip. `ControllerAgent._conversation_size()` sums `len(content)//4` over every `conversation_log` entry for the conversation (user turns, answers, agent/tool results; the new message is already logged) plus attached session files. Once a conversation moves to cloud it gets `CLOUD_PROFILE`'s 60,000-token history budget, which is the real gain: long conversations stop losing their earlier context.
+**Why the cap measures the whole conversation, not the prompt sent.** Local Ollama reported no `max_model_len`, so `context_profile.py` fell back to 8,192 and the local history budget sat at its 300-token floor (§16.11; since 2026-12-19 the local tier's history budget is the cap itself, §16.39). The prompt actually sent barely grows with the conversation, so a cap on it would almost never trip. `ControllerAgent._conversation_size()` sums `len(content)//4` over every `conversation_log` entry for the conversation (user turns, answers, agent/tool results; the new message is already logged) plus attached session files. Once a conversation moves to cloud it gets `CLOUD_PROFILE`'s 60,000-token history budget, which is the real gain: long conversations stop losing their earlier context.
 
 **Phase 0 measurements** (2026-11-14, `diagnostics/diag_ollama_hybrid_swap.py`, results in `diagnostics/ollama_hybrid_swap_*_results.json`):
 - **Prefill, nothing cached** (time to first token): local 12B 3.4 s at 2K tokens, 6.6 s at 4K, 13.4 s at 8K, 29.2 s at 16K, 67.8 s at 32K (~650 tok/s); cloud 0.3–1.3 s at every size. A needle at the start of the 32K prompt was recalled, so the local model doesn't truncate. `len//4` comes out ~6% under Ollama's `prompt_eval_count`.
@@ -2671,3 +2671,48 @@ Live check through the real backend (`diagnostics/diag_kv_levers_phase3_live.py`
 - **Where it's reported:** `ConversationalAgent` adds
   `diagnostics["runtime_unavailable"] = {reason, backend, base_url}` to its failed result, and
   `ControllerAgent` answers from the setup guide when every result failed this way (§26.5).
+
+### §16.39 — Local Ollama history budget: a ceiling instead of the 300-token floor (2026-12-19)
+
+**Problem.** Local Ollama reported no `max_model_len`, so `context_profile.profile_for()` used its
+8,192 fallback, and `8,192 − 27,000` hit the 300-token floor (§16.11). In the 2026-12-19 DMG test (local
+tier, `gemma4:12b-mlx`), each previous answer, a 300–425-token headline list, was dropped from the
+prompt (`working_turns=1`). "Tell me more about the second one" was answered without the list, and
+"I want to know more about Google's Gemini Helium" without the two answers that described it. Plan:
+`PLAN_followups_and_history.md`, Phase A.
+
+**Measured first** (`diagnostics/reports/local_history_budget_2026-12-19.md`): about +1 s to the first
+token per 1,000 tokens of history on the 12B (300 → 1.8 s, 4,000 → 6.1 s, 8,000 → 11.0 s). Ollama
+re-evaluated the whole prompt on every call, so there's no cached-prefix discount on this model; see the
+report's second finding.
+
+**Change.**
+- **`OllamaRuntimeClient`** gains `local_history_tokens` (from `LOCALIST_LOCAL_HISTORY_TOKENS`, Settings
+  `local_history_tokens`, default `DEFAULT_LOCAL_HISTORY_TOKENS` = 4,000). It's a `.env` line only, and an
+  invalid value falls back to the default with a warning. A cloud model gets `None`.
+- **`health_check()`** reads the chat model's context length from `POST /api/show` (`model_info`
+  `<family>.context_length`) into `max_model_len`, for a local model that `/api/tags` lists. It never
+  raises; when the length isn't reported, `max_model_len` stays `None` and the ceiling alone applies.
+  `gemma4:12b-mlx` reports 262,144.
+- **`HybridOllamaRuntimeClient`** gains `local_history_tokens`, which is the token cap. The local tier
+  only serves a conversation while its whole size is under the cap (§16.37), so the cap bounds the
+  history it can need, and the property is read live, so a Settings cap change applies next turn. It
+  also gains `max_model_len`, which comes from the local client.
+- **`profile_for()`**: a local runtime with a positive `local_history_tokens` gets that as
+  `working_memory_tokens`, lowered to `max(max_model_len − 27,000, 300)` when a context length was
+  reported. oMLX (no `local_history_tokens`) is unchanged.
+- The startup line now reads `LOCAL_PROFILE working_memory_tokens=4000 (max_model_len=262144)`.
+- A cloud-tier turn that falls back to local after a cloud failure (§16.37) is rebuilt with up to the cap
+  in history, where it used to get 300 tokens.
+
+**Live check** (dev backend, scratch DB, hybrid on as in the app, local 12B): "What are today's top
+business headlines?" → "Tell me more about the second one." answered about Google Gemini Helium, the
+second item (`working_turns=3`, 6.0 s). "I want to know more about Google's Gemini Helium." answered from
+the earlier results without claiming a search (7.7 s). It still offered "Would you like me to run a new
+search…?", which is Phase B's job.
+
+**Tests.** `tests/runtime/test_runtime_is_local.py`: `TestLocalOllamaHistoryCeiling`,
+`TestOllamaContextLengthFromShow` and `TestPreviousAnswerReachesLocalHistory`.
+`tests/runtime/test_ollama_hybrid.py`: three tests for the hybrid ceiling. One existing assertion was
+updated: the cloud-failure rebuild no longer halves the prompt. 12 of the new tests fail on the code
+before the change. Full suite: 3255 passed.

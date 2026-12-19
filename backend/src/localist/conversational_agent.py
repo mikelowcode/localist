@@ -178,6 +178,22 @@ _FUTURE_ACTION_PATTERN = re.compile(
     r"query|visit|call|run|consult|grab)\b",
     re.IGNORECASE,
 )
+# claimed_search (PLAN_followups_and_history.md, Phase B, 2026-12-19): a
+# reply on a turn where no tool ran that says it searched. Live: "I searched
+# for "Google Gemini Helium" and "Gemini Helium"… The search results do not
+# return any official Google products" — no search had run, and two earlier
+# answers in the conversation described the product. First person only: "the
+# news_search results in the previous turn" (a real earlier search) and "you
+# could search for…" don't count.
+_CLAIMED_SEARCH_PATTERN = re.compile(
+    r"\b(?:i(?:'ve| have)?\s+(?:just\s+|also\s+|quickly\s+)?"
+    r"(?:searched|looked\s+(?:it\s+|this\s+|that\s+)?up|googled|"
+    r"(?:ran|did|performed|conducted)\s+(?:a|an)\s+(?:quick\s+)?(?:web\s+|online\s+|new\s+)?search|"
+    r"checked\s+(?:online|the\s+web|the\s+internet))"
+    r"|(?:according\s+to|based\s+on|from|in)\s+my\s+(?:web\s+|online\s+)?search(?:es)?)\b",
+    re.IGNORECASE,
+)
+
 # A "word" for too_short: 2+ Latin letters, or a number ("87,000" is one) —
 # so a terse factual answer like "Bitcoin is $87,000." still counts as 3.
 _LATIN_WORD_PATTERN = re.compile(r"[A-Za-z]{2,}|\d[\d,.]*")
@@ -235,7 +251,8 @@ def classify_non_answer(
 ) -> str | None:
     """
     Return why `answer` is not a usable answer ("empty", "script_mismatch",
-    "degenerate", "intent_stub", "too_short"), or None when it is fine. Pure — no I/O.
+    "degenerate", "claimed_search", "intent_stub", "too_short"), or None
+    when it is fine. Pure — no I/O.
     See the block comment above for the rules and their evidence.
     """
     stripped = answer.strip()
@@ -249,7 +266,7 @@ def classify_non_answer(
     if _is_degenerate(stripped):
         return "degenerate"
     if not had_tool_results:
-        return None
+        return "claimed_search" if _CLAIMED_SEARCH_PATTERN.search(stripped) else None
     words = len(stripped.split())
     if _INTENT_STUB_PATTERN.search(stripped) and (
         words < _INTENT_STUB_MAX_WORDS

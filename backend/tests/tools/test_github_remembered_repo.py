@@ -22,6 +22,7 @@ import pytest
 from localist.controller_agent import ControllerAgent
 from localist.mcp_tool_dispatcher import (
     MCPToolDispatcher,
+    _derive_github_query,
     _github_uses_remembered_repo,
     find_conversation_github_repo,
 )
@@ -746,3 +747,161 @@ class TestControllerRouteHint:
         seen = self._seen_context(self._ctrl(memory), "What's the weather like?", {"conversation_id": "c1"})
         memory.get_context_window.assert_not_called()
         assert "github_route_repo" not in seen
+
+
+# ── Newest reference wins; README with no repo named (Phase D of
+#    PLAN_followups_and_history.md, the 2026-12-19 DMG test) ────────────────
+
+# The 12:26–12:27 turns, as logged: the Show HN result linked Magnetissimo
+# (with ?utm=hn) and, further down, asciimoo/hister; the answer named only
+# Magnetissimo.
+_MAGNETISSIMO_ANSWER = (
+    "{'answer': 'The Show HN post about a self-hosted search engine is **Magnetissimo**, a "
+    "self-hosted torrent search engine written in Elixir.\\n\\n**Reasoning**\\nFrom the "
+    "`hacker_news_search` tool results:\\n*   **Project:** Magnetissimo\\n*   **Source:** "
+    "[https://github.com/sergiotapia/magnetissimo?utm=hn]', 'sources': [], 'grounded': False}"
+)
+_MAGNETISSIMO_REFS = [
+    {"title": "Show HN: Magnetissimo – Self-hosted torrent search engine written in Elixir",
+     "url": "https://github.com/sergiotapia/magnetissimo?utm=hn", "source": "Hacker News",
+     "tool": "hacker_news_search"},
+    {"title": "MeiliSearch: Self hosted search engine with a RESTful API",
+     "url": "https://docs.meilisearch.com/", "source": "Hacker News", "tool": "hacker_news_search"},
+    {"title": "Hister: A private, self-hosted search engine for the browser history and files",
+     "url": "https://github.com/asciimoo/hister", "source": "Hacker News", "tool": "hacker_news_search"},
+]
+_UV_TURNS = [
+    {"role": "user", "content": "What's the latest release of astral-sh/uv?"},
+    {"role": "agent", "content": "{'answer': 'The latest release of `astral-sh/uv` is 0.14.0.'}",
+     "metadata": {"github_repo": "astral-sh/uv"}},
+]
+_SHOW_HN_TURNS = [
+    {"role": "user", "content": "Find the Show HN post about a self-hosted search engine."},
+    {"role": "agent", "content": _MAGNETISSIMO_ANSWER, "metadata": {"result_refs": _MAGNETISSIMO_REFS}},
+]
+
+
+class TestNewestReferenceWins:
+
+    def test_show_hn_link_beats_older_confirmed_repo(self):
+        """12:27: "Look up its repo on GitHub" searched repo:astral-sh/uv."""
+        entries = _UV_TURNS + _SHOW_HN_TURNS + [{"role": "user", "content": "Look up its repo on GitHub"}]
+        assert find_conversation_github_repo(entries) == "sergiotapia/magnetissimo"
+
+    def test_one_linked_repo_counts_without_being_named(self):
+        entries = _UV_TURNS + [
+            {"role": "user", "content": "find the skillworld HN post"},
+            {"role": "agent", "content": "Here it is.", "metadata": {"result_refs": [
+                {"title": "Show HN: Skillworld", "url": "https://github.com/Hitendra1632/skillworld",
+                 "source": "Hacker News", "tool": "hacker_news_search"},
+            ]}},
+        ]
+        assert find_conversation_github_repo(entries) == "Hitendra1632/skillworld"
+
+    @pytest.mark.parametrize("answer", [
+        "Two projects: Magnetissimo and Hister.",
+        "Here are some self-hosted search engines.",
+    ])
+    def test_several_linked_and_not_one_named_is_ambiguous(self, answer: str):
+        """Ambiguous newest reference: None, not the older astral-sh/uv."""
+        entries = _UV_TURNS + [
+            {"role": "user", "content": "self-hosted search engines on HN?"},
+            {"role": "agent", "content": answer, "metadata": {"result_refs": _MAGNETISSIMO_REFS}},
+        ]
+        assert find_conversation_github_repo(entries) is None
+
+    def test_github_search_listing_does_not_count(self):
+        entries = _UV_TURNS + [
+            {"role": "user", "content": "search github for readme summarizers"},
+            {"role": "agent", "content": "Found pranavv444/ai-summarizer.", "metadata": {"result_refs": [
+                {"title": "pranavv444/ai-summarizer", "url": "https://github.com/pranavv444/ai-summarizer",
+                 "source": "GitHub", "tool": "github_search"},
+            ]}},
+        ]
+        assert find_conversation_github_repo(entries) == "astral-sh/uv"
+
+    def test_turn_without_repo_links_is_skipped(self):
+        entries = _UV_TURNS + [
+            {"role": "user", "content": "news about rust"},
+            {"role": "agent", "content": "Rust news.", "metadata": {"result_refs": [
+                {"title": "Rust 2.0", "url": "https://example.com/rust", "source": "x", "tool": "news_search"},
+            ]}},
+        ]
+        assert find_conversation_github_repo(entries) == "astral-sh/uv"
+
+    def test_newer_typed_repo_still_wins(self):
+        entries = _SHOW_HN_TURNS + [{"role": "user", "content": "actually, look at astral-sh/ruff"}]
+        assert find_conversation_github_repo(entries) == "astral-sh/ruff"
+
+
+class TestReadmeWithNoRepoNamed:
+
+    @pytest.mark.parametrize("instruction", [
+        "Summarize the README.",          # 12:24, verbatim
+        "Summarize the README",           # 12:27, verbatim
+        "give me a summary of the readme.md",
+        "show me the file setup.py",
+        "what's in the docs",
+    ])
+    def test_read_request_uses_remembered(self, instruction: str):
+        assert _github_uses_remembered_repo(instruction, "astral-sh/uv", "github_search") is True
+
+    @pytest.mark.parametrize("instruction", [
+        "Summarize the ollama README",
+        "show me setup.py in the fastapi repo",
+    ])
+    def test_read_request_naming_a_project_does_not(self, instruction: str):
+        assert _github_uses_remembered_repo(instruction, "astral-sh/uv", "github_search") is False
+
+    def test_derived_query_is_empty_not_the_sentence(self):
+        assert _derive_github_query("Summarize the README.") == ""
+
+    def _run(self, dispatcher, instruction, context):
+        seen: list = []
+
+        async def fake_call(session, name, arguments):
+            seen.append((name, arguments))
+            if name == "github_read":
+                return json.dumps({
+                    "owner": arguments["owner"], "repo": arguments["repo"], "path": "README.md",
+                    "kind": "file", "content": "uv is fast", "truncated": False,
+                }), False
+            return _search_ok("astral-sh/uv"), False
+
+        with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
+            results = dispatcher.dispatch(
+                tools_to_call=["github_search", "github_read"], instruction=instruction, context=context,
+            )
+        return seen, results
+
+    def test_12_24_chain_reads_the_remembered_readme(self, dispatcher):
+        seen, results = self._run(
+            dispatcher, "Summarize the README.", {"github_conversation_repo": "astral-sh/uv"},
+        )
+        assert seen == [
+            ("github_search", {"query": "repo:astral-sh/uv", "kind": "repositories"}),
+            ("github_read", {"owner": "astral-sh", "repo": "uv"}),
+        ]
+        assert results[1].success and "uv is fast" in results[1].result
+
+    def test_12_27_chain_reads_the_show_hn_repo(self, dispatcher):
+        entries = _UV_TURNS + _SHOW_HN_TURNS
+        remembered = find_conversation_github_repo(entries)
+        seen, results = self._run(
+            dispatcher, "Summarize the README", {"github_conversation_repo": remembered},
+        )
+        assert seen[0] == ("github_search", {"query": "repo:sergiotapia/magnetissimo", "kind": "repositories"})
+        assert seen[1] == ("github_read", {"owner": "sergiotapia", "repo": "magnetissimo"})
+
+    def test_nothing_remembered_asks_without_searching(self, dispatcher):
+        seen, results = self._run(dispatcher, "Summarize the README.", {"github_conversation_repo": ""})
+        assert seen == []
+        assert not results[0].success
+        assert "no repo was named earlier in this conversation" in results[0].result
+        assert "README" in results[0].result
+        assert not results[1].success   # github_read: nothing confirmed to read
+
+    def test_bare_search_github_asks_what_to_look_for(self, dispatcher):
+        seen, results = self._run(dispatcher, "search github", {})
+        assert seen == []
+        assert "doesn't say what to look for" in results[0].result

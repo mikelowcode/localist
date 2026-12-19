@@ -34,16 +34,24 @@ updated: 2026-12-11
   A follow-up such as "How many stars does the repo have?" or "How many stars does it have?" uses
   the repo already named in the chat. If no repo has been named yet, the reply asks which one you
   mean. A typed repo with such a question ("star count of allenai/molmoweb") goes to GitHub, not web
-  search.
+  search. "Summarize the README" with no repo named reads the chat's repo, or asks which one. The
+  chat's repo is the one mentioned most recently, including one linked by a story Localist just
+  showed ("Look up its repo" after a Show HN post).
 - **hacker_news_search:** Hacker News stories and their comments. No key needed. "Find me the
   Skillworld Hacker News article" searches "Skillworld": the request wording around the name is
   removed first. Stories that don't mention what you asked for are left out; if none do, the reply
-  says nothing was found rather than offering an unrelated story.
+  says nothing was found rather than offering an unrelated story. Each story shows its discussion
+  link as well as the article it points to. Asking for "the discussion" or "the comments" prefers
+  stories people commented on, including another submission of the same news when the closest
+  match has no comments.
 - **Earlier results:** Localist remembers the titles and links its tools found in the last few
   replies of a chat. Asking for "the Skillworld Hacker News article", "that Chipotle story" or "the
   skillworld repo" uses the item already found (the article itself, or the repo a story linked to)
   instead of starting a new search. Asking for "the latest" or "news about" something still
-  searches afresh.
+  searches afresh. Follow-ups such as "Tell me more about the second one", "tell me more about the
+  Zipline deal" or "Summarize the top comments on that story" open that item: the article, the
+  Hacker News story with its top comments, or the repo. "The second one" counts the list in
+  Localist's reply; if that item isn't clearly one result, the reply answers from the conversation.
 - **wikipedia_search, wikipedia_read:** Wikipedia articles and their cited sources. No key needed.
   Can be turned off in Settings → Advanced → Wikipedia, but `/wikipedia` always works.
 - **read_file, write_file, append_file:** files in Localist's `generated_files/` folder, for

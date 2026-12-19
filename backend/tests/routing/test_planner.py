@@ -3056,3 +3056,106 @@ class TestSet1TemplateFix20260628:
         })
         result = p._priority3_tool("would you look at this")
         assert result is None
+
+
+class TestPlannerP3EarlierResult:
+    """Phase C of PLAN_followups_and_history.md (2026-12-19 DMG test):
+    follow-ups that point at an earlier result but name no tool fell to P6.
+    ControllerAgent passes the earlier results as route_last_results /
+    route_earlier_results only when the request looks like a reference."""
+
+    BUSINESS = [
+        {"title": "Exclusive: Amazon taps Zipline for its first drone delivery partnership - Axios",
+         "url": "https://www.axios.com/2026/12/18/exclusive-amazon-zipline", "source": "Axios", "tool": "news_search"},
+        {"title": "Google drops AI version numbers, announces Gemini Helium as new lightweight option - Ars Technica",
+         "url": "https://arstechnica.com/ai/2026/12/gemini-helium/", "source": "Ars Technica", "tool": "news_search"},
+        {"title": "Stock Market Today: Major Indexes Extend Gains Even as Micron Shares Slide - WSJ",
+         "url": "https://www.wsj.com/livecoverage/stock-market-today", "source": "WSJ", "tool": "news_search"},
+    ]
+    GRANTS = [
+        {"title": "Anthropic offers $100M in grants to help test biology 'conjectures'",
+         "url": "https://techxplore.com/news/2026-12-anthropic-million-grants-hundreds-biology.html",
+         "source": "Hacker News", "tool": "hacker_news_search"},
+    ]
+    REPOS = [
+        {"title": "astral-sh/uv", "url": "https://github.com/astral-sh/uv", "source": "GitHub", "tool": "github_search"},
+        {"title": "astral-sh/ruff", "url": "https://github.com/astral-sh/ruff", "source": "GitHub", "tool": "github_search"},
+    ]
+
+    def _route(self, instruction, last, earlier=None, answer=None):
+        p = Planner(runtime=make_runtime(infer_return="no"))
+        context = {"route_last_results": last, "route_earlier_results": earlier if earlier is not None else last}
+        if answer is not None:
+            context["route_last_answer"] = answer
+        return p.route(instruction, context=context)
+
+    def test_ordinal_counts_the_answers_list(self):
+        answer = (
+            "*   **Market Updates:** Major indexes extend gains even as Micron shares slide.\n"
+            "*   **Google Gemini Helium:** Google drops version numbers and announces Gemini Helium, a lightweight option.\n"
+        )
+        plan = self._route("Tell me more about the first one.", self.BUSINESS, answer=answer)
+        assert plan.earlier_ref["url"] == "https://www.wsj.com/livecoverage/stock-market-today"
+
+    def test_second_one_fetches_that_article(self):
+        """09:5x: "Tell me more about the second one." answered from nothing."""
+        plan = self._route("Tell me more about the second one.", self.BUSINESS)
+        assert plan.tools_to_call == ["url_fetch"]
+        assert plan.earlier_ref["url"] == "https://arstechnica.com/ai/2026/12/gemini-helium/"
+        assert plan.tool_signal_source == "earlier_result"
+        assert plan.priority == 3
+
+    def test_more_about_title_match(self):
+        """ "I want to know more about Google's Gemini Helium." claimed a search."""
+        plan = self._route("I want to know more about Google's Gemini Helium.", [], self.BUSINESS)
+        assert plan.tools_to_call == ["url_fetch"]
+        assert "Gemini Helium" in plan.earlier_ref["title"]
+
+    def test_comments_on_that_story_go_to_hacker_news(self):
+        """ "Summarize the top comments on that story." fell to P6."""
+        plan = self._route("Summarize the top comments on that story.", self.GRANTS, self.GRANTS + self.BUSINESS)
+        assert plan.tools_to_call == ["hacker_news_search"]
+        assert plan.earlier_ref["url"].startswith("https://techxplore.com/")
+
+    @pytest.mark.parametrize("instruction, url", [
+        ("what about the last one?", "https://www.wsj.com/livecoverage/stock-market-today"),
+        ("Open number 1", "https://www.axios.com/2026/12/18/exclusive-amazon-zipline"),
+        ("tell me more about the 3rd headline", "https://www.wsj.com/livecoverage/stock-market-today"),
+        ("Tell me more about the Zipline deal", "https://www.axios.com/2026/12/18/exclusive-amazon-zipline"),
+    ])
+    def test_other_reference_shapes(self, instruction, url):
+        assert self._route(instruction, self.BUSINESS).earlier_ref["url"] == url
+
+    def test_ordinal_repo_reads_that_repo(self):
+        """ "the second repo" has the GitHub keyword "repo"; the ordinal wins."""
+        plan = self._route("Summarize the second repo", self.REPOS)
+        assert plan.tools_to_call == ["github_search", "github_read"]
+        assert plan.earlier_ref["url"] == "https://github.com/astral-sh/ruff"
+
+    @pytest.mark.parametrize("instruction", [
+        "Tell me more about rust",                   # no title matches
+        "Tell me more about the fifth one",          # only three results
+        "what was the first time Apple shipped a phone?",
+    ])
+    def test_unresolved_falls_through(self, instruction):
+        plan = self._route(instruction, self.BUSINESS)
+        assert plan.tool_signal_source != "earlier_result"
+        assert plan.earlier_ref is None
+
+    def test_no_earlier_results_unchanged(self):
+        p = Planner(runtime=make_runtime(infer_return="no"))
+        plan = p.route("Tell me more about the second one.", context={})
+        assert plan.earlier_ref is None and plan.tools_to_call == []
+
+    @pytest.mark.parametrize("instruction, tool", [
+        ("Find the latest news about Gemini Helium", "news_search"),
+        ("Find me the Zipline Hacker News article", "hacker_news_search"),
+    ])
+    def test_tool_keywords_keep_their_routes(self, instruction, tool):
+        plan = self._route(instruction, self.BUSINESS)
+        assert plan.earlier_ref is None
+        assert tool in plan.tools_to_call
+
+    def test_url_in_request_defers(self):
+        plan = self._route("Tell me more about the second one: https://example.com/x", self.BUSINESS)
+        assert plan.earlier_ref is None

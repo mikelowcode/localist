@@ -961,6 +961,7 @@ had_tool_results, instruction)` returns the first matching reason, or
 | `empty` | Blank after strip (the original rule). | Every turn |
 | `script_mismatch` | More than 20% of the reply's letters are non-Latin while the instruction is Latin-script. Also: a short reply (fewer than 3 words) that contains any non-Latin letter. A user writing in another script is never flagged. | Every turn |
 | `degenerate` | Token soup, measured outside ``` code fences on 12+ non-space characters: under 80% of the content characters belong to words or numbers (markdown syntax and sentence punctuation are not counted), or more than 35% of the text is whitespace. | Every turn |
+| `claimed_search` | First person says it searched when no tool ran: "I searched / looked it up / googled / ran a web search / checked online", or "according to / based on / in my search" (`_CLAIMED_SEARCH_PATTERN`; added 2026-12-19, see below). "The search results above" or "you could search for" don't count. | No-tool turns only |
 | `intent_stub` | Opening with "let me / I'll / I will / I'm going to / searching / looking up / one moment" followed by search/look/check/find/fetch/pull, and either under 60 words, or under 200 words with at least two promised actions in all ("I will use…", "I need to access…"; added 2026-12-18, see below). | Tool-result turns only |
 | `too_short` | Fewer than 3 words. A word is 2+ Latin letters or a number; non-Latin replies are measured in letters and digits instead (fewer than 4). | Tool-result turns only |
 
@@ -1038,6 +1039,18 @@ and `test_long_stub_twice_is_not_recovered`.
 chars of the result) used to be saved only for research-loop workflows (those with a `workflow_id`). The
 2026-12-18 Hacker News and GitHub turns therefore stored no record of the query they sent. Every tool turn
 now records its steps: a workflow's own when there is one, otherwise all of the turn's results.
+
+**Claimed searches (2026-12-19, `PLAN_followups_and_history.md` Phase B).** On a no-tool (P6) turn
+the local 12B answered "I searched for 'Google Gemini Helium'… The search results do not return any
+official Google products", although no tool had run. A reply on a turn with no tool results that claims a
+search in the first person is now classified `claimed_search`. The guard treats it like an empty reply with
+no tool results: one retry that forces a real `web_search` and rebuilds the prompt. If the retry is still
+unusable, the fallback is `_CLAIMED_SEARCH_FALLBACK` ("I didn't run a search for that… Ask me to \"search
+for\" the topic"), never a reply that claims a search. Prevention comes first: Slot 5c's `[NO TOOLS]` note
+(§3.8) tells the model no search ran. In the live check (3/3 turns), the guard never fired. Tests:
+`TestClaimedSearch` (claims and non-claims, including references to an earlier real search) and three
+controller tests: the retry runs a real `web_search`, the first prompt carries the note, and an unusable
+retry gets the honest fallback.
 `workflow_id` and the "Workflow" badge are unchanged. The Episode Browser's step view now also appears
 for single-tool turns.
 
@@ -1060,6 +1073,30 @@ no `_GITHUB_KEYWORDS` match, `_priority3_github` routes to `github_search` on ei
 `ControllerAgent._route` sets that key from the conversation log (`_conversation_github_repo`). It reads
 the log only for such a question, and removes the key after routing. Release wording still goes to
 P3-github-release first. A bare owner/repo, "TCP/IP" or "and/or" doesn't route.
+
+**Priority 3-earlier: follow-ups that point at an earlier result (2026-12-19,
+`PLAN_followups_and_history.md` Phase C, §14.38).** In the second v0.1.11 DMG test, "Summarize the top
+comments on that story" (after a Hacker News result) and "Tell me more about the second one" (after
+headlines) named no tool and fell to P6. `_priority3_earlier_result` runs after P3c and before
+P3-hacker-news, and returns a plan only when `result_refs.resolve_reference` picks one earlier result:
+- an ordinal ("the second one", "the 2nd story", "number 3", "#3", "the last one"; a noun is required, so
+  "the first time" isn't one). It is counted in the answer's own top-level list, from the newest answer that
+  listed two or more results, because answers often group results by theme. The bullet must clearly match one
+  result: at least 40% of the title's words, and better than every other result. Otherwise nothing is
+  picked and the model answers from history (Phase A);
+- "tell me more about X" (also "know/learn/hear more about", "more on", "expand on"), where X's names all
+  appear in one result's title, the latest turn's first;
+- "that/the … story/article", or a question about the comments: a named item by title; with no name, the
+  latest turn's result when it had exactly one.
+The tool follows the item: a Hacker News story → `hacker_news_search`; a GitHub repo → `github_search` +
+`github_read`; anything else → `url_fetch`. The plan carries the item as `RoutingPlan.earlier_ref`,
+`tool_signal_source="earlier_result"`. Apart from ordinals, the route stands down for any
+HN/news/GitHub/release/Wikipedia/web-search keyword (those routes resolve earlier results themselves,
+§14.29), and for a URL, file operation or fetch keyword. `ControllerAgent._route` reads the conversation's
+results (`_route_result_refs`: `route_last_results`/`route_last_answer`, `route_list_results`/
+`route_list_answer`, `route_earlier_results`) only when `result_refs.looks_like_reference` says the
+request might point back, and removes them after routing. "Tell me more about rust" with nothing matching
+is unchanged.
 
 ### 4.7 Gemma 4B Behavioral Constraints
 

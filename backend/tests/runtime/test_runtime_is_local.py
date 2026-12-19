@@ -25,6 +25,8 @@ double rather than importing a constant.
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock, patch
+
 from localist.omlx_runtime_client import OMLXRuntimeClient
 from localist.ollama_runtime_client import OllamaRuntimeClient
 from localist.context_profile import (
@@ -169,3 +171,103 @@ class TestOmlxMaxModelLenIntegration:
         profile = profile_for(client)
         assert profile.working_memory_tokens == _LOCAL_WORKING_MEMORY_FLOOR_TOKENS
         assert profile.working_memory_limit is None
+
+
+class TestLocalOllamaHistoryCeiling:
+    """§16.38 (PLAN_followups_and_history.md Phase A, 2026-12-19): local
+    Ollama reported no context size, so history fell to the 300-token floor
+    and "Tell me more about the second one" was sent with no history. A
+    local Ollama client now carries a history ceiling
+    (LOCALIST_LOCAL_HISTORY_TOKENS, default 4,000) and reads the model's real
+    context length from /api/show at health check."""
+
+    def test_fresh_local_client_uses_default_ceiling(self):
+        client = OllamaRuntimeClient(chat_model="gemma4:12b-mlx")
+        assert client.local_history_tokens == 4_000
+        assert profile_for(client).working_memory_tokens == 4_000
+
+    def test_configured_ceiling(self):
+        client = OllamaRuntimeClient(chat_model="gemma4:12b-mlx", local_history_tokens=2_000)
+        assert profile_for(client).working_memory_tokens == 2_000
+
+    def test_bad_ceiling_falls_back_to_default(self):
+        for bad in (0, -5, "lots", True):
+            client = OllamaRuntimeClient(chat_model="gemma4:12b-mlx", local_history_tokens=bad)
+            assert client.local_history_tokens == 4_000
+
+    def test_cloud_model_has_no_ceiling_and_cloud_profile(self):
+        client = OllamaRuntimeClient(chat_model="gemma4:31b-cloud", local_history_tokens=2_000)
+        assert client.local_history_tokens is None
+        assert profile_for(client) is CLOUD_PROFILE
+
+    def test_large_reported_context_keeps_ceiling(self):
+        client = OllamaRuntimeClient(chat_model="gemma4:12b-mlx")
+        client.max_model_len = 262_144          # gemma4:12b-mlx, /api/show 2026-12-19
+        assert profile_for(client).working_memory_tokens == 4_000
+
+    def test_small_reported_context_lowers_ceiling(self):
+        client = OllamaRuntimeClient(chat_model="small-model")
+        client.max_model_len = 32_768
+        expected = 32_768 - _LOCAL_RESERVED_HEADROOM_TOKENS
+        assert profile_for(client).working_memory_tokens == min(4_000, expected)
+
+    def test_omlx_unchanged(self):
+        assert getattr(OMLXRuntimeClient(), "local_history_tokens", None) is None
+
+
+class TestOllamaContextLengthFromShow:
+    """health_check() reads the chat model's context length from POST
+    /api/show (model_info "<family>.context_length"); never raises."""
+
+    @staticmethod
+    def _tags(models):
+        resp = MagicMock()
+        resp.json.return_value = {"models": [{"model": m} for m in models]}
+        return resp
+
+    def test_reads_context_length(self):
+        client = OllamaRuntimeClient(chat_model="gemma4:12b-mlx")
+        show = MagicMock()
+        show.json.return_value = {"model_info": {"gemma4_unified.context_length": 262_144}}
+        with patch("localist.ollama_runtime_client.requests.get", return_value=self._tags(["gemma4:12b-mlx"])), \
+             patch("localist.ollama_runtime_client.requests.post", return_value=show) as post:
+            result = client.health_check()
+        assert client.max_model_len == 262_144
+        assert result["max_model_len"] == 262_144
+        assert post.call_args.kwargs["json"] == {"model": "gemma4:12b-mlx"}
+
+    def test_show_failure_leaves_none(self):
+        client = OllamaRuntimeClient(chat_model="gemma4:12b-mlx")
+        with patch("localist.ollama_runtime_client.requests.get", return_value=self._tags(["gemma4:12b-mlx"])), \
+             patch("localist.ollama_runtime_client.requests.post", side_effect=OSError("down")):
+            result = client.health_check()
+        assert result["reachable"] is True
+        assert client.max_model_len is None
+        assert profile_for(client).working_memory_tokens == 4_000
+
+    def test_cloud_or_missing_model_does_not_call_show(self):
+        for chat_model, listed in (("gemma4:31b-cloud", ["gemma4:31b-cloud"]),
+                                   ("gemma4:12b-mlx", ["other:latest"])):
+            client = OllamaRuntimeClient(chat_model=chat_model)
+            with patch("localist.ollama_runtime_client.requests.get", return_value=self._tags(listed)), \
+                 patch("localist.ollama_runtime_client.requests.post") as post:
+                client.health_check()
+            post.assert_not_called()
+
+
+class TestPreviousAnswerReachesLocalHistory:
+    """The 2026-12-19 failure end to end at the memory layer: a 1,600-char
+    previous answer (a headlines list) is dropped at the old 300-token
+    budget and kept at the new local ceiling."""
+
+    def test_previous_answer_kept(self, mm):
+        answer = "Today's top business headlines: " + "x" * 1_570
+        mm.add("user", "What are today's top business headlines?", task_id="c1")
+        mm.add("agent", answer, task_id="c1")
+        mm.add("user", "Tell me more about the second one.", task_id="c1")
+
+        old = mm.get_context_window(task_id="c1", limit=None, max_tokens=300)
+        new_budget = profile_for(OllamaRuntimeClient(chat_model="gemma4:12b-mlx")).working_memory_tokens
+        new = mm.get_context_window(task_id="c1", limit=None, max_tokens=new_budget)
+        assert answer not in [e["content"] for e in old]
+        assert answer in [e["content"] for e in new]

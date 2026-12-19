@@ -61,7 +61,7 @@ class TestGithubSearch:
         with patch.object(MCPToolDispatcher, "_call_mcp_tool", side_effect=fake_call):
             results = dispatcher.dispatch(
                 tools_to_call = ["github_search"],
-                instruction   = "search github",
+                instruction   = "search github for pdf parsers",
                 context       = {"github_search_kind": "code"},
             )
         assert results[0].success is True
@@ -842,7 +842,9 @@ class TestGithubQueryDerivation:
         ("Is there a markdown linter on GitHub?", "markdown linter"),
         ("what's the most popular rust web framework on github?", "most popular rust web framework"),
         ("search github for topic:mcp language:python stars:>100", "topic:mcp language:python stars:>100"),
-        ("search github", "search github"),
+        # Nothing left: "" (Phase D of PLAN_followups_and_history.md); the
+        # caller asks instead of searching the sentence.
+        ("search github", ""),
         # Phase J (2026-12-19): repo-stats wording isn't the search text.
         ("How many stars does fastapi have?", "fastapi"),
         ("Search for star count of allenai/molmoweb", "allenai/molmoweb"),

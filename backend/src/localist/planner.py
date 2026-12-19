@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Callable
 # content-present-vs-generation-required split can never drift from what
 # actually runs at dispatch time.
 from .news_targets import TODAY_WORD, find_outlet
+from .result_refs import github_repo_from_url, is_hacker_news_ref, ordinal_index, resolve_reference
 from .mcp_tool_dispatcher import (
     github_stats_points_back,
     github_typed_repo_fact,
@@ -111,7 +112,8 @@ class RoutingPlan:
         "classifier_fallback" when the feature-flagged P6-fallthrough
         tool-need classifier populated it (active mode only),
         "slash_command" when a leading "/chart"/"/research"/"/wikipedia"
-        token (Priority 0) forced it, or None when tools_to_call is empty or was set by a
+        token (Priority 0) forced it, "earlier_result" when Priority
+        3-earlier resolved a follow-up to an earlier result, or None when tools_to_call is empty or was set by a
         code path that predates this attribution (e.g. P3c never sets
         tools_to_call, so it stays None there too).
     file_op_deferred :
@@ -195,6 +197,10 @@ class RoutingPlan:
     # silent on most turns that really did use memory (memory_check_
     # assessment_2026-10-20.md).
     episodic_recalled: int = 0
+    # Phase C of PLAN_followups_and_history.md (2026-12-19): the earlier
+    # result a follow-up points at ({"title", "url", "source", "tool"}), set
+    # by Priority 3-earlier. ControllerAgent pins the dispatch to it.
+    earlier_ref: dict[str, str] | None = None
 # ---------------------------------------------------------------------------
 # Keyword sets  (§4.2)
 # ---------------------------------------------------------------------------
@@ -2087,6 +2093,15 @@ class Planner:
         if plan is not None:
             return plan
 
+        # Priority 3-earlier — a follow-up that points at an earlier result
+        # ("Tell me more about the second one", "Summarize the top comments
+        # on that story"; Phase C of PLAN_followups_and_history.md). Before
+        # the keyword routes so "the second repo" isn't searched as
+        # "second"; it defers to them unless the request is an ordinal.
+        plan = self._priority3_earlier_result(instruction, lowered, context)
+        if plan is not None:
+            return plan
+
         # Priority 3-hacker-news — Hacker News query. Runs before P3-news
         # (not just before generic P3) because "hacker news" itself
         # contains the bare word "news" — every _HACKER_NEWS_KEYWORDS match
@@ -3116,6 +3131,83 @@ class Planner:
             compound           = True,
             priority           = 3,
             tool_signal_source = "keyword",
+        )
+
+    def _priority3_earlier_result(
+        self,
+        instruction: str,
+        lowered:     str,
+        context:     dict[str, Any] | None,
+    ) -> RoutingPlan | None:
+        """
+        Priority 3-earlier (Phase C of PLAN_followups_and_history.md,
+        2026-12-19). In the 2026-12-19 DMG test "Summarize the top comments
+        on that story" (after a Hacker News result) and "Tell me more about
+        the second one" (after headlines) named no tool, fell to P6, and
+        were answered without the item. ControllerAgent passes this
+        conversation's earlier results as context["route_last_results"]
+        (the latest turn's, in result order) with context["route_last_answer"],
+        context["route_list_results"]/["route_list_answer"] (the newest turn
+        that listed several; an ordinal counts its answer's list) and
+        context["route_earlier_results"] (the last few turns', newest first),
+        only when the request looks like a reference.
+
+        result_refs.resolve_reference picks the item; the tool follows it:
+        a Hacker News story → hacker_news_search pinned to it (its top
+        comments come with it); a GitHub repo → github_search for it plus
+        github_read; anything else → url_fetch of the article.
+
+        None when there are no earlier results, nothing resolves, the
+        request carries a URL or a file operation, or (unless it's an
+        ordinal) it has a news/HN/GitHub/Wikipedia/web-search keyword: those
+        routes have their own earlier-result handling.
+        """
+        ctx = context or {}
+        last = [r for r in (ctx.get("route_last_results") or []) if isinstance(r, dict)]
+        earlier = [r for r in (ctx.get("route_earlier_results") or []) if isinstance(r, dict)]
+        if not last and not earlier:
+            return None
+        if (
+            re.search(r"https?://", lowered)
+            or self._any_whole_word(_FILE_OP_KEYWORDS, lowered)
+            or any(p.search(instruction) for p in _FILE_OP_PATH_PATTERNS)
+            or self._any_whole_word(_FETCH_KEYWORDS, lowered)
+        ):
+            return None
+        if ordinal_index(instruction) is None and any(
+            self._any_whole_word(keywords, lowered)
+            for keywords in (
+                _HACKER_NEWS_KEYWORDS, _NEWS_KEYWORDS, _GITHUB_KEYWORDS,
+                _GITHUB_RELEASE_KEYWORDS, _WIKIPEDIA_KEYWORDS, _WEB_SEARCH_KEYWORDS,
+            )
+        ):
+            return None
+        text_or_none = lambda value: value if isinstance(value, str) else None
+        ref = resolve_reference(
+            instruction, last, earlier, text_or_none(ctx.get("route_last_answer")),
+            list_refs   = [r for r in (ctx.get("route_list_results") or []) if isinstance(r, dict)],
+            list_answer = text_or_none(ctx.get("route_list_answer")),
+        )
+        if ref is None or not ref.get("url"):
+            return None
+        if is_hacker_news_ref(ref):
+            tools = ["hacker_news_search"]
+        elif str(ref.get("tool", "")).startswith("github") or github_repo_from_url(ref["url"]):
+            tools = ["github_search", "github_read"]
+        else:
+            tools = ["url_fetch"]
+        logger.debug(
+            "Planner: Priority 3-earlier — %r → %s (%s).", instruction[:60], tools, ref["url"],
+        )
+        return RoutingPlan(
+            agent              = "conversational_agent",
+            fetch_episodic     = False,
+            fetch_rag          = False,
+            tools_to_call      = tools,
+            compound           = True,
+            priority           = 3,
+            tool_signal_source = "earlier_result",
+            earlier_ref        = {k: str(v) for k, v in ref.items() if k in ("title", "url", "source", "tool")},
         )
 
     def _priority3_github(
