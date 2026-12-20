@@ -15,7 +15,12 @@ updated: 2026-12-11
 - **news_search:** NewsAPI (key in API Keys), falling back to web search. Localist searches for
   the subject of your request, not the whole sentence, and a quoted headline is searched as
   written. "Top headlines" (optionally "tech", "business", "sports"…) gets the current top US
-  stories. Naming an outlet ("What is CNBC reporting about Nvidia?", "What does CNBC have on Nvidia?",
+  stories. "Daily news brief" is the key phrase for the day's news: about 16 stories from Brave
+  News, NewsAPI and Hacker News, in sections for your country, the world, your state and your
+  topics (Settings → Advanced → Daily News Brief). It's kept for 30 minutes; "refresh my daily news
+  brief" gets a new one. Each story shows its age, since NewsAPI's free plan runs about a day behind.
+  Follow up with "tell me more about the first Hacker News story". Add
+  a topic ("daily news brief on Nvidia") to search for that instead. Naming an outlet ("What is CNBC reporting about Nvidia?", "What does CNBC have on Nvidia?",
   "What's TechCrunch running?")
   searches that outlet's own stories. NewsAPI's top-headlines list covers the US only; for another
   country, name it as a topic ("news about the UK").

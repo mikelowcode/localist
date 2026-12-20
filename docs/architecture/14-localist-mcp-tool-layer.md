@@ -3161,3 +3161,73 @@ The 11-turn v0.1.11 replay (§14.36) as a regression check:
 11/11 on both, the same tool calls as §14.36. Turn 7 (MolmoWeb2) is still the honest miss: the search finds
 one unrelated benchmark repo, no README is invented, and the reply says how to ask.
 
+### 14.41 "Daily News Brief" Is the Key Phrase for the Day's News (2026-12-20)
+
+`PLAN_news_brief_and_followups.md`, Phase A. On 2026-12-20 "What's happening in the news today?" missed the
+top-headlines wording (§14.30) and was searched word for word. Rather than chase every way to ask for the
+news, one fixed phrase asks for the day's brief: **"daily news brief"**. Before this it searched NewsAPI for
+"daily brief".
+
+- `news_targets.is_daily_brief_request()` is true when the request is the phrase plus ordinary request words
+  ("Can you get my daily news brief, please?"). Any other word makes it false, so "daily news brief on
+  Nvidia" searches for "Nvidia" (new `_NEWS_FRAMING_RES` entry).
+- `NewsShape.brief` is set for it, which runs the pooled brief (§14.42).
+- `_run_news_search` doesn't look for an earlier story on a brief request.
+- The planner is unchanged: "news" already routes the phrase to `news_search`.
+- Other general phrasings behave as before.
+
+Tests: `tests/tools/test_news_targets.py`.
+
+### 14.42 The Pooled Daily News Brief: `news_digest` (2026-12-20)
+
+`PLAN_news_brief_and_followups.md`, Phase B. A news request used to be one NewsAPI call of 5 stories plus one
+full article, so replies covered 2 or 3 stories, about a day old (NewsAPI's free plan).
+
+**Tool.** `news_digest(country, local_query, topics, refresh)` on localist-mcp (`mcp_server/news_digest.py`)
+calls its sources in parallel and returns about 16 stories in fixed sections:
+
+| Section | Stories | Source | If that fails |
+|---|---|---|---|
+| US, or the saved home country | 3 | Brave News and NewsAPI top headlines, alternating | the other one |
+| World | 3 | Brave News | NewsAPI: BBC, Reuters, AP, Al Jazeera |
+| State (saved state) | 3 | Brave News, then NewsAPI to fill gaps; the title must name the state | the other one |
+| Each saved topic | 2 | NewsAPI category; Brave News for video games, politics, crypto | NewsAPI keyword search for those three |
+| Hacker News | 2 | Front page by points (Algolia) | none |
+
+- **Settings** are the Live Feed brief's own (`news_preferences`), passed by the controller in
+  `context["news_preferences"]`. With no saved topics: Business and Technology.
+- **Choosing** (`mcp_server/news_pick.py`, no inference): drops section pages, junk titles and stories over 48
+  hours old; merges repeats by link or title words; allows 2 stories per outlet across the
+  brief; uses lists, shopping, opinion and live blogs only when a section has nothing else; puts general news
+  outlets first in US and World.
+- **Size:** summaries are shortened until the text is at most 5,500 characters, so Slot 5 (1,500 tokens) never
+  cuts off the last section.
+- **Honesty:** each story carries its age. Failed sources and empty sections are named in the result.
+- **Cache:** 30 minutes in memory, per settings, only when every source answered. "Refresh" or "latest" in the
+  request skips it.
+- **Dispatcher:** `_run_daily_brief`, result name `news_search:daily_brief`. If the brief has no stories at all,
+  the request continues as US top headlines, with the failure kept for Slot 5a.
+- **Links:** the model is told not to write links. The stories are added to the reply's `sources` as `web`
+  entries. `MAX_REFS_PER_TURN` is now 20, so every story can be followed up.
+
+**Top headlines** (§14.30) now ask NewsAPI for 20 stories, return up to 8 picked the same way with their age, and
+no longer fetch a full article.
+
+**"The first Hacker News story"** (`result_refs.section_ordinal`): an ordinal with one of the brief's section names
+counts in that section of the answer. With no such section, "Hacker News" counts a plain Hacker News list; any
+other name resolves to nothing. Ordinals without a section still count the whole answer (§14.38).
+
+**Live check** (2026-12-20, scratch copy of the app database): fetching and choosing took about 0.6 s. The whole
+reply took 3.6 s on gemma4:31b-cloud and 21.4 s on gemma4:12b-mlx (3,015 prompt tokens), both with 16 stories in
+all 7 sections.
+
+**US local news is statewide** (the user's call, same day). "Oceanside" had mixed in New York, South Carolina and an
+"oceanside club" in Florida. The Settings field is now a picker filled from `news_brief.US_STATES` (via
+`us_states` in `GET /news/preferences`), and the Live Feed brief follows the same rule, searching titles only. A
+town saved earlier is not searched; both briefs ask for a state instead. With another home country, the field
+stays free text (2 stories, up to 72 hours old). The live check above ran before this change.
+
+Known limits: statewide stories whose title doesn't name the state are missed. Some outlets can't be read for "Tell
+me more" (washingtonpost.com timed out); the reply says so.
+
+Tests: `tests/tools/test_news_digest.py`, `tests/tools/test_news_brief.py`.

@@ -24,6 +24,7 @@ inherit backend/main.py's own load_dotenv() call.
 
 from __future__ import annotations
 
+import datetime as dt
 import html
 import logging
 import os
@@ -32,7 +33,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 import httpx
 from typing import Any
 
-from . import search_format
+from . import news_pick, search_format
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,11 @@ _NEWSAPI_CATEGORIES: frozenset[str] = frozenset({
     "business", "entertainment", "general", "health", "science", "sports", "technology",
 })
 _NEWSAPI_PAGE_SIZE: int = 5
+# Top headlines are picked from a bigger page (2026-12-20: a page of 5 gave 4,
+# one of them a wallpaper download).
+_TOP_PAGE_SIZE: int = 20
+_TOP_COUNT: int = 8
+_TOP_SUMMARY_CHARS: int = 300
 _NEWSAPI_SUMMARY_CHARS: int = 600
 _NEWSAPI_CONTENT_CHARS: int = 500
 
@@ -84,6 +90,43 @@ def _normalize_article_url(url: str) -> str:
         if not k.lower().startswith("utm_")
     ])
     return f"{host}{path}?{query}" if query else f"{host}{path}"
+
+
+def _top_headlines_result(query: str, articles: list[dict], *, general: bool) -> dict | None:
+    """Up to _TOP_COUNT top headlines, each with its age (NewsAPI's free plan
+    is about a day behind). None when nothing usable is left."""
+    now = dt.datetime.now(dt.timezone.utc)
+    stories = [
+        news_pick.make_story(
+            a.get("title"), a.get("url"), a.get("description"), a.get("publishedAt"),
+            (a.get("source") or {}).get("name") or "", suffix_is_outlet=True,
+        )
+        for a in articles
+    ]
+    picked = news_pick.pick(
+        [s for s in stories if s is not None], _TOP_COUNT,
+        now=now, max_age_hours=None, prefer_general_news=general,
+    )
+    if not picked:
+        return None
+    result_text = search_format.format_results(
+        [
+            search_format.SearchResult(
+                title=s.title, summary=s.summary, url=s.url, source=s.source,
+                published_at=news_pick.age_text(s.published, now),
+            )
+            for s in picked
+        ],
+        per_result_budget=_TOP_SUMMARY_CHARS,
+    )
+    logger.info(
+        "news_search: NewsAPI top headlines — %d of %d picked, result_chars=%d.",
+        len(picked), len(articles), len(result_text),
+    )
+    return {
+        "query": query, "result_text": result_text, "result_count": len(picked),
+        "is_miss": False, "pinned": False,
+    }
 
 
 async def news_search(
@@ -157,7 +200,7 @@ async def news_search(
     params: dict[str, Any]
     if top_headlines:
         endpoint = _NEWSAPI_TOP_ENDPOINT
-        params = {"country": (country or "us").lower(), "pageSize": _NEWSAPI_PAGE_SIZE}
+        params = {"country": (country or "us").lower(), "pageSize": _TOP_PAGE_SIZE}
         if category and category.lower() in _NEWSAPI_CATEGORIES:
             params["category"] = category.lower()
         if query.strip():
@@ -190,6 +233,10 @@ async def news_search(
         return {"query": query, "result_text": "", "result_count": 0, "is_miss": True}
 
     articles = data.get("articles", [])
+    if top_headlines:
+        result = _top_headlines_result(query, articles, general=not category)
+        if result is not None:
+            return result
 
     # Pin to the one already-known article when a caller (e.g. the Live Feed
     # panel's "Ask about this") supplies its URL — otherwise a query built

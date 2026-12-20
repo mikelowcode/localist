@@ -1717,6 +1717,7 @@ class NewsPreferencesResponse(BaseModel):
     local_query:  str | None = None
     topics:       list[str]      = Field(default_factory=list)
     topic_pool:   dict[str, str] = Field(default_factory=dict)  # key -> display label
+    us_states:    list[str]      = Field(default_factory=list)  # the state picker's choices
 
 
 class NewsPreferencesRequest(BaseModel):
@@ -4690,6 +4691,7 @@ async def get_news_preferences() -> NewsPreferencesResponse:
         local_query  = prefs["local_query"],
         topics       = prefs["topics"],
         topic_pool   = news_brief.NEWS_TOPIC_LABELS,
+        us_states    = list(news_brief.US_STATES),
     )
 
 
@@ -4727,6 +4729,7 @@ async def put_news_preferences(request: NewsPreferencesRequest) -> NewsPreferenc
         local_query  = prefs["local_query"],
         topics       = prefs["topics"],
         topic_pool   = news_brief.NEWS_TOPIC_LABELS,
+        us_states    = list(news_brief.US_STATES),
     )
 
 

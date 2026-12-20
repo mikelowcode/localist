@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Callable
 # content-present-vs-generation-required split can never drift from what
 # actually runs at dispatch time.
 from .news_targets import TODAY_WORD, find_outlet
-from .result_refs import github_repo_from_url, is_hacker_news_ref, ordinal_index, resolve_reference
+from .result_refs import github_repo_from_url, is_hacker_news_ref, ordinal_index, resolve_reference, section_ordinal
 from .mcp_tool_dispatcher import (
     github_stats_points_back,
     github_typed_repo_fact,
@@ -3174,7 +3174,7 @@ class Planner:
             or self._any_whole_word(_FETCH_KEYWORDS, lowered)
         ):
             return None
-        if ordinal_index(instruction) is None and any(
+        if ordinal_index(instruction) is None and section_ordinal(instruction) is None and any(
             self._any_whole_word(keywords, lowered)
             for keywords in (
                 _HACKER_NEWS_KEYWORDS, _NEWS_KEYWORDS, _GITHUB_KEYWORDS,

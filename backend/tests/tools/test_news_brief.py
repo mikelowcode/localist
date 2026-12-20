@@ -157,10 +157,31 @@ class TestBuildBrief:
         monkeypatch.setenv("NEWSAPI_API_KEY", "test-key")
         ok = {"status": "ok", "totalResults": 1, "articles": [_article()]}
         with _patched_client([ok, ok]):
-            sections = asyncio.run(news_brief.build_brief("us", "Seattle", []))
+            sections = asyncio.run(news_brief.build_brief("us", "california", []))
 
-        keys = [s["key"] for s in sections]
-        assert keys == ["top_stories", "local"]
+        assert [s["key"] for s in sections] == ["top_stories", "local"]
+        # US local news is statewide, and the state must be in the title.
+        assert sections[1]["label"] == "California"
+        assert _FakeAsyncClient.calls[1][1]["qInTitle"] == "California"
+
+    def test_a_town_in_the_us_asks_for_a_state(self, monkeypatch):
+        monkeypatch.setenv("NEWSAPI_API_KEY", "test-key")
+        ok = {"status": "ok", "totalResults": 1, "articles": [_article()]}
+        with _patched_client([ok]):
+            sections = asyncio.run(news_brief.build_brief("us", "Seattle", []))
+        assert len(_FakeAsyncClient.calls) == 1
+        assert '"Seattle" isn\'t a state' in sections[1]["error"]
+
+    def test_other_countries_keep_a_free_text_area(self, monkeypatch):
+        monkeypatch.setenv("NEWSAPI_API_KEY", "test-key")
+        ok = {"status": "ok", "totalResults": 1, "articles": [_article()]}
+        with _patched_client([ok, ok]):
+            sections = asyncio.run(news_brief.build_brief("ca", "Toronto", []))
+        assert sections[1]["label"] == "Local"
+        assert _FakeAsyncClient.calls[1][1]["q"] == "Toronto"
+
+    def test_there_are_fifty_states(self):
+        assert len(set(news_brief.US_STATES)) == 50
 
     def test_one_topic_failing_does_not_fail_the_others(self, monkeypatch):
         """Per-section failure containment (docs/daily-news-brief-plan.md §6):

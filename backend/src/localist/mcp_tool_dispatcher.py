@@ -177,7 +177,7 @@ from mcp.client.sse import sse_client
 from .chart_tool_schema import KNOWN_TOOL_NAMES, SYSTEM_PROMPT_FEWSHOT, validate_chart_arguments
 from .json_envelope_repair import repair_envelope
 from . import wikipedia_match
-from .news_targets import TODAY_WORD, NewsShape, find_outlet, news_request_shape, normalize_apostrophes
+from .news_targets import TODAY_WORD, NewsShape, find_outlet, is_daily_brief_request, news_request_shape, normalize_apostrophes, wants_fresh_brief
 from .result_refs import find_repo_ref, find_story_ref, github_repo_from_url, hn_story_id, refers_back
 from .query_text import (
     key_terms,
@@ -1055,6 +1055,8 @@ _NEWS_FRAMING_RES: tuple[re.Pattern[str], ...] = (
         r"(?:running|reporting|covering|saying|publishing|posting|got|have|has|leading with|featuring)\b.*$",
         re.IGNORECASE,
     ),
+    # "daily news brief on X" -> "X" (the phrase alone is news_targets' brief)
+    re.compile(r"\b(?:my\s+|the\s+)?daily\s+news\s+brief(?:\s+(?:about|on|for|regarding))?\b", re.IGNORECASE),
     # "what's happening with/in X", "what's going on with X"
     re.compile(r"^\s*what(?:'s|\s+is)\s+(?:happening|going on|new)\s+(?:with|in|at|on)\s+", re.IGNORECASE),
     # "(the) (latest|top|breaking|live) (news|headlines…) (about|on|from|for|regarding)"
@@ -2772,7 +2774,7 @@ class MCPToolDispatcher:
         # listed. Pin it like a Live Feed click (§14.19): its title is the
         # query and its own page is fetched.
         earlier = (
-            None if context.get("news_article_url")
+            None if context.get("news_article_url") or is_daily_brief_request(instruction)
             else self._earlier_story_ref(instruction, context)
         )
         if earlier is not None:
@@ -2795,6 +2797,17 @@ class MCPToolDispatcher:
             else news_request_shape(instruction, query)
         )
         query = shape.query or (shape.outlet.name if shape.outlet else "top headlines")
+
+        # The pooled daily news brief (PLAN_news_brief_and_followups.md,
+        # Phase B). Only when it comes back with nothing at all does the
+        # request go on as plain top headlines, with the failure kept.
+        brief_failure: list[ToolResult] = []
+        if shape.brief:
+            brief = await self._run_daily_brief(session, connect_error, instruction, context)
+            if brief.success:
+                context["daily_brief"] = True
+                return [brief]
+            brief_failure = [brief]
         news_result = await self._execute_news_search_query(
             session, connect_error, shape.query, article_url, shape=shape,
         )
@@ -2811,7 +2824,7 @@ class MCPToolDispatcher:
                 )
                 news_result = replace(news_result, result="", success=False)
         tried_urls: set[str] = set()
-        results: list[ToolResult] = [news_result]
+        results: list[ToolResult] = [*brief_failure, news_result]
 
         # §14.19 (2026-11-11): a caller-supplied article URL (Live Feed
         # "Tell me more") is fetched directly, regardless of whether NewsAPI
@@ -2824,6 +2837,12 @@ class MCPToolDispatcher:
             await self._fetch_pinned_article(session, connect_error, article_url, tried_urls)
             if article_url else None
         )
+
+        # Top headlines answer "what's happening", so no single article is
+        # fetched: on 2026-12-20 the one that was took over the reply, and on
+        # another turn two timeouts cost 20 s.
+        if news_result.success and shape.top_headlines:
+            return results
 
         if news_result.success:
             enrichment = pinned_fetch or await self._enrich_top_result(
@@ -2886,6 +2905,52 @@ class MCPToolDispatcher:
             results = [replace(r, workflow_id=workflow_id) for r in results]
 
         return results
+
+    async def _run_daily_brief(
+        self,
+        session:       ClientSession | None,
+        connect_error: Exception | None,
+        instruction:   str,
+        context:       dict[str, Any],
+    ) -> ToolResult:
+        """
+        The pooled daily news brief (localist-mcp's news_digest), built from
+        the Live Feed's saved news settings (context["news_preferences"],
+        set by the controller): home country, local area and topics. The
+        "news_search:" name keeps Step 3b's failed-search check working.
+        """
+        prefs = context.get("news_preferences") or {}
+        args: dict[str, Any] = {
+            "country":     prefs.get("home_country") or "us",
+            "local_query": prefs.get("local_query") or "",
+            "topics":      list(prefs.get("topics") or []),
+        }
+        if wants_fresh_brief(instruction):
+            args["refresh"] = True
+        params_str = ", ".join(f"{k}={v!r}" for k, v in args.items())
+
+        def failed(reason: str) -> ToolResult:
+            logger.warning("MCPToolDispatcher: daily news brief failed — %s", reason)
+            return ToolResult(
+                tool_name="news_search:daily_brief", parameters=params_str, result=reason, success=False,
+            )
+
+        if session is None:
+            return failed(f"ERROR: localist-mcp unreachable — {connect_error}")
+        try:
+            text, is_error = await self._call_mcp_tool(session, "news_digest", args)
+            if is_error:
+                return failed(_normalize_mcp_error_text(text))
+            data = json.loads(text)
+        except Exception as exc:
+            return failed(f"ERROR: the daily news brief failed — {exc}")
+        if data.get("is_miss") or not data.get("result_text"):
+            reasons = "; ".join(data.get("failed") or []) or "no stories found"
+            return failed(f"ERROR: the daily news brief is empty — {reasons}")
+        return ToolResult(
+            tool_name="news_search:daily_brief", parameters=params_str,
+            result=data["result_text"], success=True,
+        )
 
     async def _execute_news_search_query(
         self,

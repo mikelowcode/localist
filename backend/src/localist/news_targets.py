@@ -17,6 +17,7 @@ search text _derive_news_query already produced:
     its front page is the fallback when NewsAPI has nothing;
   - top-headlines wording with no topic left but a US/country word or a
     category ("top tech headlines") → top-headlines, country "us";
+  - the key phrase "daily news brief" → the pooled brief (brief=True);
   - anything else → a plain search, unchanged.
 
 Pure, no I/O.
@@ -158,6 +159,45 @@ _LEFTOVER_FILLER_RE = re.compile(
 )
 
 
+# The one phrase that asks for the day's brief (Phase A of
+# PLAN_news_brief_and_followups.md, 2026-12-20). One fixed phrase on purpose,
+# the user's call: it is easy to teach and to offer as a button, where a list
+# of every way to ask for "the news" never ends. Before this, NewsAPI was
+# searched for "daily brief".
+_DAILY_BRIEF_RE = re.compile(r"\bdaily\s+news\s+brief\b", re.IGNORECASE)
+# What may stand around the phrase and still ask for the brief itself.
+_BRIEF_REQUEST_FILLER_RE = re.compile(
+    rf"\b(?:can|could|would|will|you|i'd|i|like|want|need|to|see|read|have|please|hi|hey|hello|"
+    rf"ok|okay|thanks|my|me|a|the|your|for|of|is|in|what's|what|{TODAY_WORD}|this|morning|now|"
+    r"get|fetch|give|show|run|open|pull|up|start|do|bring|"
+    r"refresh|reload|update|updated|latest|newest|fresh|new|again)\b",
+    re.IGNORECASE,
+)
+_BRIEF_REFRESH_RE = re.compile(
+    r"\b(?:refresh|reload|update|updated|latest|newest|fresh|new|again)\b", re.IGNORECASE,
+)
+
+
+def is_daily_brief_request(instruction: str) -> bool:
+    """
+    True when `instruction` asks for the daily news brief and nothing else.
+
+      "Daily news brief", "Can you get my daily news brief?" -> True
+      "daily news brief on Nvidia"                           -> False (a topic)
+      "How do I change my daily news brief topics?"          -> False (about the feature)
+    """
+    text = normalize_apostrophes(instruction)
+    if not _DAILY_BRIEF_RE.search(text):
+        return False
+    rest = _BRIEF_REQUEST_FILLER_RE.sub(" ", _DAILY_BRIEF_RE.sub(" ", text))
+    return not re.search(r"\w", rest)
+
+
+def wants_fresh_brief(instruction: str) -> bool:
+    """"Refresh my daily news brief": skip the 30-minute cache."""
+    return bool(_BRIEF_REFRESH_RE.search(instruction))
+
+
 @dataclass(frozen=True)
 class NewsShape:
     query:          str               # NewsAPI q ("" = none)
@@ -166,6 +206,7 @@ class NewsShape:
     top_headlines:  bool = False
     country:        str | None = None
     category:       str | None = None
+    brief:          bool = False      # "daily news brief" (is_daily_brief_request)
 
     @property
     def fallback_query(self) -> str:
@@ -197,10 +238,15 @@ def news_request_shape(instruction: str, query: str) -> NewsShape:
       "What is CNBC reporting about Nvidia?"              -> domains cnbc.com, q "Nvidia"
       "I want you to get live top headlines in the US"    -> top-headlines us
       "top tech headlines"                                -> top-headlines us, technology
+      "daily news brief"                                  -> top-headlines us, brief
       "latest news on the Fed rate decision"              -> plain "Fed rate decision"
     """
     instruction = normalize_apostrophes(instruction)
     query = normalize_apostrophes(query)
+    if is_daily_brief_request(instruction):
+        # The dispatcher runs the pooled brief (news_digest). The rest of
+        # this shape, top US headlines, is what it falls back to.
+        return NewsShape(query="", top_headlines=True, country="us", brief=True)
     found = find_outlet(instruction)
     if found is not None:
         outlet, pattern = found

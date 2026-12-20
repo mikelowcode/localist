@@ -39,7 +39,8 @@ from typing import Any, Iterable
 from .mcp_server.search_format import strip_tracking_params
 from .query_text import key_terms, mentions_subject, result_blocks, strip_request_framing, subject_terms
 
-MAX_REFS_PER_TURN: int = 12
+# The daily news brief lists up to 16 stories.
+MAX_REFS_PER_TURN: int = 20
 MAX_TITLE_CHARS: int = 200
 
 _URL_LINE_RE = re.compile(r"^\s*\[(https?://[^\]\s]+)\]\s*$", re.MULTILINE)
@@ -212,6 +213,27 @@ _ORDINAL_RE = re.compile(
     r"\b(?P<ord>" + "|".join(_ORDINAL_WORDS) + r")\s+" + _ITEM_NOUN + r"\b(?!s)",
     re.IGNORECASE,
 )
+# "the first Hacker News story", "the second business headline": an ordinal
+# within one section of the daily news brief (2026-12-20). Fixed section
+# names only, so "the first Chipotle story" isn't one. The pattern is what
+# the section's heading in the answer is matched with.
+_SECTIONS: tuple[tuple[str, str], ...] = (
+    (r"hacker\s*news|hn", r"hacker\s*news"),
+    (r"us|u\.s\.|national", r"\bus\b|u\.s\.|top stories"),
+    (r"world|international", r"world|international"),
+    (r"local|state", r"local|\bstate\b"),
+    (r"business|finance|financial", r"business|finance"),
+    (r"tech|technology", r"tech"),
+    (r"science", r"science"), (r"health", r"health"), (r"sports?", r"sport"),
+    (r"entertainment", r"entertainment"), (r"politics|political", r"politic"),
+    (r"video\s+games?|gaming|games?", r"gam(?:es?|ing)"), (r"crypto", r"crypto"),
+)
+_SECTION_ORDINAL_RE = re.compile(
+    r"\b(?P<ord>" + "|".join(_ORDINAL_WORDS) + r")\s+(?P<section>"
+    + "|".join(words for words, _ in _SECTIONS) + r")(?:\s+news)?\s+" + _ITEM_NOUN + r"\b(?!s)",
+    re.IGNORECASE,
+)
+_HEADING_RE = re.compile(r"^\s*(?:#{1,6}\s+(?P<h>.+?)|\*\*(?P<b>[^*]+)\*\*:?)\s*$")
 # "number 3", "no. 3", "#3", "item 2", "story 4".
 _NUMBERED_RE = re.compile(
     r"(?:(?<!\w)#\s*|\bnumber\s+|\bno\.\s*|\b(?:item|story|result|headline|article|link)\s+)"
@@ -252,6 +274,34 @@ def ordinal_index(instruction: str) -> int | None:
     return int(match.group("n")) if match else None
 
 
+def section_ordinal(instruction: str) -> tuple[int, str] | None:
+    """"the first Hacker News story" → (1, heading pattern); None when the
+    request doesn't pick from a named section."""
+    match = _SECTION_ORDINAL_RE.search(instruction or "")
+    if not match:
+        return None
+    heading = next(
+        heading for words, heading in _SECTIONS
+        if re.fullmatch(words, match.group("section"), re.IGNORECASE)
+    )
+    return _ORDINAL_WORDS[match.group("ord").lower()], heading
+
+
+def _section_answer(answer: str, heading: str) -> str | None:
+    """The part of an answer under the first heading that matches."""
+    part: list[str] | None = None
+    for line in (answer or "").splitlines():
+        found = _HEADING_RE.match(line)
+        if found:
+            if part is not None:
+                break
+            if re.search(heading, found.group("h") or found.group("b"), re.IGNORECASE):
+                part = []
+        elif part is not None:
+            part.append(line)
+    return None if part is None else "\n".join(part)
+
+
 def looks_like_reference(instruction: str) -> bool:
     """Whether a request might point at an earlier result: an ordinal, a
     definite "that/the … story/article/repo", "tell me more about X" or a
@@ -260,6 +310,7 @@ def looks_like_reference(instruction: str) -> bool:
     text = instruction or ""
     return bool(
         ordinal_index(text) is not None
+        or section_ordinal(text) is not None
         or refers_back(text)
         or _MORE_ABOUT_RE.search(text)
         or _COMMENTS_RE.search(text)
@@ -278,7 +329,7 @@ def points_back(instruction: str) -> bool:
     know more about Google's Gemini Helium" names a new subject, so it
     doesn't count. Decides the prompt's [FOLLOW-UP] note (§3.7f)."""
     text = instruction or ""
-    if ordinal_index(text) is not None or refers_back(text):
+    if ordinal_index(text) is not None or section_ordinal(text) is not None or refers_back(text):
         return True
     match = _MORE_ABOUT_RE.search(text)
     if not match:
@@ -390,7 +441,8 @@ def resolve_reference(
         (`list_refs`/`list_answer`; the latest ones when not given), counted
         in the answer's list as shown and matched to a result (see
         _ordinal_ref), or in result order when the answer text isn't given:
-        "the second one", "number 3", "the last one";
+        "the second one", "number 3", "the last one"; with a section named
+        ("the first Hacker News story"), in that section of the answer;
       - "tell me more about X" picks the result whose title matches X, the
         latest turn's first;
       - "that story", "the comments": a named item ("that Chipotle story")
@@ -398,6 +450,17 @@ def resolve_reference(
         exactly one.
     """
     text = instruction or ""
+    in_section = section_ordinal(text)
+    if in_section is not None:
+        refs, answer = (list_refs, list_answer) if list_refs else (last_refs, last_answer)
+        part = _section_answer(answer or "", in_section[1])
+        if refs and part is not None:
+            return _ordinal_ref(in_section[0], refs, part)
+        # No such section: "the first Hacker News story" after a plain list
+        # of Hacker News stories counts that list.
+        if refs and in_section[1] == _SECTIONS[0][1] and all(is_hacker_news_ref(r) for r in refs):
+            return _ordinal_ref(in_section[0], refs, answer)
+        return None
     index = ordinal_index(text)
     if index is not None:
         refs, answer = (list_refs, list_answer) if list_refs else (last_refs, last_answer)

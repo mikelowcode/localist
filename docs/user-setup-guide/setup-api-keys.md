@@ -20,7 +20,7 @@ your Mac and never written to the logs.
 | Field | What it's for |
 |---|---|
 | LANGSEARCH_API_KEY | Web search. The only key web search needs. |
-| BRAVE_API_KEY | Web search through Brave instead of LangSearch (see below). |
+| BRAVE_API_KEY | Web search through Brave instead of LangSearch (see below), and fresher stories in the chat's daily news brief. |
 | NEWSAPI_API_KEY | The Daily News Brief and news questions. |
 | GITHUB_TOKEN | The GitHub Watch Feed, higher GitHub rate limits, and knowing which repos are yours when you say "my repo" in chat. Use a **classic** token with **no scopes** selected: Localist only reads public data. |
 | OPENROUTER_API_KEY | Choosing OpenRouter as the Runtime Backend. Checked with OpenRouter before it's saved. |
@@ -29,7 +29,7 @@ Hacker News and Wikipedia need no key.
 
 ## Using Brave instead of LangSearch
 
-Web search uses one provider, LangSearch by default. A Brave key on its own isn't used. To use
+Web search uses one provider, LangSearch by default. A Brave key on its own isn't used for web search. To use
 Brave, quit Localist, add the line `SEARCH_PROVIDER=brave` to
 `~/Library/Application Support/Localist/.env`, and open Localist again.
 

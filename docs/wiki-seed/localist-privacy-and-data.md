@@ -20,8 +20,8 @@ A tool goes online only when a route calls for it, and sends only what that call
 
 - **Web search** (Brave or LangSearch) and **page fetching:** the search query or the link. If
   you've saved an Ollama API key, Ollama's web search and fetch are used as a fallback.
-- **News** (NewsAPI) and the **Daily News Brief:** the search terms, your country, local area and
-  topics.
+- **News** (NewsAPI) and the **Daily News Brief:** the search terms, your country, state (or region) and
+  topics. In chat, the brief also sends these to Brave News if you've saved a Brave key.
 - **GitHub, Hacker News and Wikipedia:** read-only public data, requested by the query or title.
   With a GitHub token saved, Localist also asks GitHub once for your username, to know which
   repos are yours when you say "my repo".

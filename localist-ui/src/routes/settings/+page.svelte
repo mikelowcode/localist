@@ -929,6 +929,14 @@
   let homeCountryInput = 'us';
   let localQueryInput  = '';
   let selectedTopics: string[] = [];
+  // US local news is statewide (2026-12-20): a state picker, not free text.
+  // A town saved before that shows a prompt to choose a state.
+  $: newsHomeIsUS = homeCountryInput.trim().toLowerCase() === 'us';
+  $: oldLocalArea =
+    newsHomeIsUS &&
+    localQueryInput !== '' &&
+    ($newsPreferences.us_states ?? []).length > 0 &&
+    !$newsPreferences.us_states.includes(localQueryInput);
   let newsSaveResult: string | null = null;
 
   function toggleTopic(key: string) {
@@ -960,10 +968,8 @@
       selectedTopics
     );
     if (ok) {
-      const city = $newsPreferences.local_query;
-      newsSaveResult = city
-        ? `Saved — Local area set to "${city}".`
-        : 'Saved — Local area cleared.';
+      const place = $newsPreferences.local_query;
+      newsSaveResult = place ? `Saved. Local news covers ${place}.` : 'Saved. No local news.';
     }
   }
 
@@ -1955,8 +1961,8 @@
       <section class="settings-card">
         <div class="card-title">Daily News Brief</div>
         <p class="card-desc">
-          Top Stories follow your home country. Local shows news that mentions the place you set.
-          Pick exactly 3 topics.
+          Used by the Live Feed and by "Daily news brief" in chat. Top stories follow your home
+          country, and local news covers your whole state. Pick exactly 3 topics.
         </p>
 
         <label class="news-field-label" for="news-home-country">Home country (2-letter code)</label>
@@ -1969,15 +1975,33 @@
           placeholder="us"
         />
 
-        <label class="news-field-label" for="news-local-query">Local area (e.g. a city name)</label>
-        <input
-          id="news-local-query"
-          class="news-text-input"
-          type="text"
-          autocomplete="off"
-          bind:value={localQueryInput}
-          placeholder="e.g. Seattle"
-        />
+        {#if newsHomeIsUS}
+          <label class="news-field-label" for="news-local-query">State</label>
+          <select id="news-local-query" class="news-text-input" bind:value={localQueryInput}>
+            <option value="">No state news</option>
+            {#if oldLocalArea}
+              <option value={localQueryInput} disabled>Choose a state</option>
+            {/if}
+            {#each $newsPreferences.us_states ?? [] as state}
+              <option value={state}>{state}</option>
+            {/each}
+          </select>
+          {#if oldLocalArea}
+            <p class="card-hint">
+              Local news is now statewide. Choose your state to replace "{localQueryInput}".
+            </p>
+          {/if}
+        {:else}
+          <label class="news-field-label" for="news-local-query">Region or city</label>
+          <input
+            id="news-local-query"
+            class="news-text-input"
+            type="text"
+            autocomplete="off"
+            bind:value={localQueryInput}
+            placeholder="e.g. Ontario"
+          />
+        {/if}
 
         <div class="news-field-label">
           Special-interest topics ({selectedTopics.length}/3 selected)
@@ -1995,7 +2019,7 @@
         </div>
         {#if topicsIncomplete}
           <p class="card-hint" style="color:var(--text-tertiary)">
-            Pick exactly 3 topics to enable Save. Save also stores your Local area and Home country.
+            Pick exactly 3 topics to enable Save. Save also stores your state and home country.
           </p>
         {/if}
 

@@ -71,6 +71,35 @@ NEWS_TOPIC_LABELS: dict[str, str] = {
 }
 
 
+# Local news in the US is statewide (2026-12-20, the user's call). A town
+# name is shared by several places and an ordinary word besides: "Oceanside"
+# returned New York, South Carolina and an oceanside club in Florida. The
+# Settings picker is filled from this list (GET /news/preferences).
+US_STATES: tuple[str, ...] = (
+    "Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Connecticut", "Delaware",
+    "Florida", "Georgia", "Hawaii", "Idaho", "Illinois", "Indiana", "Iowa", "Kansas", "Kentucky",
+    "Louisiana", "Maine", "Maryland", "Massachusetts", "Michigan", "Minnesota", "Mississippi",
+    "Missouri", "Montana", "Nebraska", "Nevada", "New Hampshire", "New Jersey", "New Mexico",
+    "New York", "North Carolina", "North Dakota", "Ohio", "Oklahoma", "Oregon", "Pennsylvania",
+    "Rhode Island", "South Carolina", "South Dakota", "Tennessee", "Texas", "Utah", "Vermont",
+    "Virginia", "Washington", "West Virginia", "Wisconsin", "Wyoming",
+)
+
+
+def us_state(name: str | None) -> str | None:
+    """The US state `name` names ("california" → "California"), else None."""
+    wanted = " ".join((name or "").split()).lower()
+    return next((s for s in US_STATES if s.lower() == wanted), None)
+
+
+def not_a_state_message(local_query: str) -> str:
+    """For a town saved before the Settings field became a state picker."""
+    return (
+        f'local news is now statewide, and "{local_query}" isn\'t a state; '
+        "choose one in Settings → Advanced → Daily News Brief"
+    )
+
+
 async def _fetch_top_headlines(params: dict[str, Any], api_key: str) -> dict:
     request_params = {**params, "pageSize": _SECTION_PAGE_SIZE}
     headers = {"X-Api-Key": api_key}
@@ -152,7 +181,8 @@ async def build_brief(
 ) -> list[dict[str, Any]]:
     """
     Fetch every section for one brief: Top Stories, Local (only when
-    local_query is set — no point calling NewsAPI with an empty/meaningless
+    local_query is set; a US home country means statewide news, see
+    US_STATES — no point calling NewsAPI with an empty/meaningless
     query), then the 3 selected topics in the order given.
 
     Top Stories used to be two separate calls, "World" (`category=general`,
@@ -175,8 +205,20 @@ async def build_brief(
     sections.append({**top_stories, "label": "Top Stories"})
 
     if local_query:
-        local = await fetch_section("local", {"q": local_query}, use_everything=True)
-        sections.append({**local, "label": "Local"})
+        state = us_state(local_query) if home_country == "us" else None
+        if state:
+            # Title only: NewsAPI also matches article bodies, where
+            # "California" turns up in almost anything.
+            local = await fetch_section("local", {"qInTitle": state}, use_everything=True)
+            sections.append({**local, "label": state})
+        elif home_country == "us":
+            sections.append({
+                "key": "local", "label": "State", "articles": [],
+                "error": not_a_state_message(local_query),
+            })
+        else:
+            local = await fetch_section("local", {"q": local_query}, use_everything=True)
+            sections.append({**local, "label": "Local"})
 
     for topic_key in topics:
         topic = NEWS_TOPIC_POOL.get(topic_key)

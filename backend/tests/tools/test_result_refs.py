@@ -89,7 +89,7 @@ class TestExtractRefs:
 
     def test_capped(self):
         many = "\n\n".join(f"• T{i} — S\n  x\n  [https://e.com/{i}]" for i in range(30))
-        assert len(extract_refs([_tr("news_search", many)])) == 12
+        assert len(extract_refs([_tr("news_search", many)])) == 20
 
 
 class TestRefersBack:

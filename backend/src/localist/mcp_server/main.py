@@ -9,7 +9,9 @@ microservice's /extract path in-process), web_search (Phase 3: ports the
 LangSearch integration in-process, no runtime.infer() hallucination
 fallback), news_search (NewsAPI.org /v2/everything — first-tier provider
 for news-shaped queries; MCPToolDispatcher falls back to web_search on a
-miss, see news-query-routing plan §4), generate_chart (renders a
+miss, see news-query-routing plan §4), news_digest (the pooled daily news
+brief: Brave News, NewsAPI and Hacker News; see mcp_server/news_digest.py),
+generate_chart (renders a
 bar/line/pie chart from structured data server-side via matplotlib), and
 github_search/github_read/github_release (public-repo GitHub REST reads —
 search, file/README/directory content, and release notes, read-only, no
@@ -168,6 +170,7 @@ from . import (
     folder_list as _folder_list,
     github as _github,
     hacker_news as _hacker_news,
+    news_digest as _news_digest,
     news_search as _news_search,
     ocr as _ocr,
     ocr_ollama as _ocr_ollama,
@@ -255,6 +258,17 @@ async def news_search(
 ) -> dict:
     """Run one news search via NewsAPI.org. Default: /v2/everything, newest first. Pass url to pin the result to one already-known article; domains (e.g. "techcrunch.com") to limit it to one outlet; top_headlines=True (with country, default "us", and optional category) for the current top stories."""
     return await _news_search.news_search(query, url, domains, top_headlines, country, category)
+
+
+@mcp.tool()
+async def news_digest(
+    country: str = "us",
+    local_query: str = "",
+    topics: list[str] | None = None,
+    refresh: bool = False,
+) -> dict:
+    """Build the daily news brief: about 15 stories pooled from Brave News, NewsAPI and Hacker News in fixed sections (home country, World, the local area, up to 3 topics, Hacker News). Cached for 30 minutes; refresh=True skips the cache."""
+    return await _news_digest.news_digest(country, local_query, topics, refresh)
 
 
 @mcp.tool()

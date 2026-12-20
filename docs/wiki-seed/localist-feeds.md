@@ -9,7 +9,7 @@ updated: 2026-12-11
 
 ## The three blocks
 
-- **Daily News Brief:** headlines for your home country, your local area and 3 topics you pick
+- **Daily News Brief:** headlines for your home country, your state and 3 topics you pick
   (Settings → Advanced → Daily News Brief). It needs a NewsAPI key in Settings → Advanced → API
   Keys.
 - **Hacker News:** today's top stories. No key needed.
@@ -28,7 +28,8 @@ article, or the Hacker News story with its top comments, and talks it through wi
 ## The same sources in chat
 
 "What's the latest news about …", "what's on Hacker News" and "latest release of owner/repo" use
-the same sources (routes P3). News questions in chat fall back to web search when NewsAPI has
+the same sources (routes P3). "Daily news brief" in chat uses the settings above and adds world
+news and Hacker News; it also uses Brave News if you've saved a Brave key. News questions in chat fall back to web search when NewsAPI has
 nothing.
 
 Related: [[localist-tools]], [[localist-user-interface]].

@@ -88,6 +88,7 @@ class TestGetPreferences:
         assert body["local_query"] is None
         assert body["topics"] == []
         assert "finance" in body["topic_pool"]
+        assert "California" in body["us_states"]
 
     def test_returns_stored_preferences(self, client):
         test_client, mm = client

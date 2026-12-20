@@ -18,6 +18,7 @@ export interface NewsPreferencesState {
   local_query:  string | null;
   topics:       string[];
   topic_pool:   Record<string, string>; // topic key -> display label
+  us_states:    string[];               // choices for the state picker
 }
 
 const DEFAULT_STATE: NewsPreferencesState = {
@@ -25,6 +26,7 @@ const DEFAULT_STATE: NewsPreferencesState = {
   local_query:  null,
   topics:       [],
   topic_pool:   {},
+  us_states:    [],
 };
 
 export const newsPreferences: Writable<NewsPreferencesState> = writable(DEFAULT_STATE);

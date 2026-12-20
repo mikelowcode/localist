@@ -60,6 +60,7 @@ from .builtin_docs import (
 )
 from .setup_help import HelpAnswer, answer_command, answer_without_model, docs_query
 from .paths import get_backend_root
+from .news_targets import is_daily_brief_request
 from .result_refs import extract_refs, github_repo_from_url, hn_story_id, looks_like_reference
 from .prompt_builder import PromptBuilder, Turn, EpisodeBullet, RagSource, UserProfileFact, GraphQueryResult, GraphNeighborhood, GraphLinkEntry, WorkingMemoryState
 from .context_profile import profile_for
@@ -1249,6 +1250,19 @@ class ControllerAgent:
     # Private helpers
     # -----------------------------------------------------------------------
 
+    def _news_preferences(self) -> dict[str, Any]:
+        """The Live Feed's saved news settings (home country, local area,
+        topics) for the chat's daily news brief; {} when none are saved or
+        on any read failure."""
+        if self._memory_manager is None:
+            return {}
+        try:
+            prefs = self._memory_manager.get_news_preferences()
+        except Exception as exc:
+            logger.debug("_news_preferences: read failed (%s).", exc)
+            return {}
+        return prefs if isinstance(prefs, dict) else {}
+
     def _known_github_repos(self) -> list[str]:
         """The user's watched repos (the Watch feed's cached list) plus
         Settings → Pinned repos, as "owner/repo", deduplicated ignoring
@@ -2075,6 +2089,12 @@ class ControllerAgent:
                     task.context["earlier_results"] = _conversation_result_refs(
                         memory, _memory_key(task),
                     )
+                # The daily news brief uses the Live Feed's saved settings;
+                # daily_brief is set by the dispatcher when one was built.
+                for key in ("news_preferences", "daily_brief"):
+                    task.context.pop(key, None)
+                if "news_search" in plan.tools_to_call and is_daily_brief_request(task.instruction):
+                    task.context["news_preferences"] = self._news_preferences()
                 # Phase C of PLAN_followups_and_history.md: a follow-up that
                 # Priority 3-earlier resolved to one earlier result.
                 pinned_keys = (
@@ -3071,11 +3091,20 @@ class ControllerAgent:
                 )
                 answer = deattributed
 
+        sources = [_source_entry(s) for s in r.output.get("sources", [])]
+        if "news_search" in plan.tools_to_call and task.context.get("daily_brief"):
+            # The brief's stories as links under the reply: the model is told
+            # not to write 15 links itself.
+            sources += [
+                {"path": ref["url"], "type": "web", "name": ref["title"]}
+                for ref in task.context.get("result_refs") or []
+            ]
+
         return ControllerResult(
             task_id  = task.task_id,
             status   = TaskStatus.COMPLETE,
             answer   = answer,
-            sources  = [_source_entry(s) for s in r.output.get("sources", [])],
+            sources  = sources,
             metadata = metadata,
         )
 

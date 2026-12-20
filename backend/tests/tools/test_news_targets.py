@@ -14,7 +14,7 @@ import pytest
 
 from localist.mcp_server import news_search as news_mod
 from localist.mcp_tool_dispatcher import MCPToolDispatcher
-from localist.news_targets import find_outlet, news_request_shape
+from localist.news_targets import find_outlet, is_daily_brief_request, news_request_shape
 
 _FAKE_SESSION = object()
 
@@ -83,6 +83,35 @@ class TestShape:
         shape = _shape(instruction)
         assert (shape.top_headlines, shape.domains, shape.query) == (False, None, query)
 
+    # PLAN_news_brief_and_followups.md, Phase A: one key phrase asks for the brief.
+    @pytest.mark.parametrize("instruction", [
+        "daily news brief",
+        "Daily News Brief",
+        "Daily news brief.",
+        "Give me my daily news brief, please",
+        "Can you fetch my daily news brief?",
+        "I'd like the daily news brief",
+        "What’s in today’s daily news brief?",
+    ])
+    def test_daily_news_brief(self, instruction):
+        shape = _shape(instruction)
+        assert shape.brief is True
+        assert (shape.top_headlines, shape.country, shape.query) == (True, "us", "")
+
+    @pytest.mark.parametrize("instruction", [
+        "daily news brief on Nvidia",                    # a topic
+        "How do I change my daily news brief topics?",   # about the feature
+        "What are today's top headlines?",
+        "daily news",
+        "brief me on the news",
+    ])
+    def test_not_the_daily_news_brief(self, instruction):
+        assert is_daily_brief_request(instruction) is False
+        assert _shape(instruction).brief is False
+
+    def test_daily_news_brief_with_a_topic_searches_the_topic(self):
+        assert _shape("daily news brief on Nvidia").query == "Nvidia"
+
     def test_fallback_queries(self):
         assert _shape("What top stories is TechCrunch running right now?").fallback_query == "TechCrunch"
         assert _shape("What is CNBC reporting about Nvidia?").fallback_query == "CNBC Nvidia"
@@ -128,6 +157,15 @@ class TestDispatcher:
         _, calls = _run(dispatcher, "I want you to get live top headlines in the US right now.",
                         lambda n, a: _miss(a) if n == "news_search" else _miss(a))
         assert calls[0] == ("news_search", {"query": "", "top_headlines": True, "country": "us"})
+
+    def test_daily_news_brief_ignores_earlier_stories(self, dispatcher, monkeypatch):
+        monkeypatch.setattr(
+            dispatcher, "_earlier_story_ref",
+            lambda *a: {"title": "Old story", "url": "https://example.com/old"},
+        )
+        _, calls = _run(dispatcher, "Daily news brief", lambda n, a: _miss(a))
+        assert calls[0][0] == "news_digest"
+        assert all("Old story" not in str(args) for _, args in calls)
 
     def test_top_headlines_results_not_relevance_checked(self, dispatcher):
         def handler(name, args):
@@ -234,7 +272,7 @@ class TestNewsApiParams:
     def test_top_headlines(self, monkeypatch):
         seen = self._call(monkeypatch, query="", top_headlines=True, country="us", category="technology")
         assert seen["url"] == "https://newsapi.org/v2/top-headlines"
-        assert seen["params"] == {"country": "us", "pageSize": 5, "category": "technology"}
+        assert seen["params"] == {"country": "us", "pageSize": 20, "category": "technology"}
 
     def test_domains_without_query(self, monkeypatch):
         seen = self._call(monkeypatch, query="", domains="techcrunch.com")
@@ -266,6 +304,8 @@ class TestPlannerRouting:
         "What are today’s top stories?",
         "todays biggest stories",
         "What does CNBC have on Nvidia?",                       # 2026-12-19, went to P6
+        "Daily news brief",
+        "Can you fetch my daily news brief?",
         "Does Reuters have anything new about the Fed?",
         "Has Bloomberg got anything on Tesla?",
     ])
