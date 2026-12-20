@@ -562,13 +562,23 @@ def _agent(runtime):
     agent.can_handle.return_value = True
 
     def run(subtask):
+        turns = subtask.context.get("_prebuilt_working_memory_turns")
         calls.append({
             "tier":   runtime.active_tier,
             "prompt": subtask.context["_prebuilt_prompt"],
+            # History goes as chat messages (PLAN_history_cache_reuse.md,
+            # Phase B): what the model reads is the prompt plus the turns.
+            "chars":  len(subtask.context["_prebuilt_prompt"])
+                      + sum(len(t.content) for t in turns or ()),
+            "turns":  turns,
         })
+        kwargs = {}
+        if turns is not None:
+            kwargs["working_memory_turns"] = turns
         answer = "".join(runtime.infer_stream(
             prompt = subtask.context["_prebuilt_prompt"],
             system = subtask.context["_prebuilt_system"],
+            **kwargs,
         ))
         return AgentResult(
             subtask_id = subtask.subtask_id,
@@ -717,8 +727,11 @@ def test_cloud_tier_gets_full_history(mm, wired_hybrid):
     agent = _agent(wired_hybrid)
     ctrl = ControllerAgent(runtime=wired_hybrid, agents=[agent], memory_manager=mm)
     _turn(ctrl, "c1")
-    # Cloud budget (60K) keeps all ~4.5K tokens of history in the prompt.
-    assert len(agent.calls[0]["prompt"]) // 4 > 4_000
+    # Cloud budget (60K) keeps all ~4.5K tokens of history, sent as
+    # chat messages rather than [WORKING MEMORY] text.
+    assert agent.calls[0]["chars"] // 4 > 4_000
+    assert agent.calls[0]["turns"]
+    assert "[WORKING MEMORY]" not in agent.calls[0]["prompt"]
 
 
 @pytest.mark.usefixtures("_clear_session_files")
@@ -736,8 +749,10 @@ def test_cloud_failure_rebuilds_with_local_history_and_retries_cloud_next_turn(m
     assert [c["tier"] for c in agent.calls] == [TIER_CLOUD, TIER_LOCAL]
     # Rebuilt with the local history budget: the token cap since §16.38
     # (was the 300-token floor), so shorter than cloud's but not halved.
-    assert len(agent.calls[1]["prompt"]) < len(agent.calls[0]["prompt"])
-    assert len(agent.calls[1]["prompt"]) // 4 < wired_hybrid.tracker.cap + 1_500
+    # The cloud attempt's turns are replaced, not inherited.
+    assert agent.calls[1]["chars"] < agent.calls[0]["chars"]
+    assert agent.calls[1]["chars"] // 4 < wired_hybrid.tracker.cap + 1_500
+    assert len(agent.calls[1]["turns"]) < len(agent.calls[0]["turns"])
     h = result["metadata"]["hybrid"]
     assert (h["tier"], h["model"], h["fell_back"]) == (TIER_LOCAL, LOCAL, True)
     assert any("Cloud model unavailable" in s for s in statuses)
@@ -746,6 +761,42 @@ def test_cloud_failure_rebuilds_with_local_history_and_retries_cloud_next_turn(m
     again = _turn(ctrl, "c1")
     assert again["answer"] == "cloud answer"
     assert (again["metadata"]["hybrid"]["tier"], again["metadata"]["hybrid"]["fell_back"]) == (TIER_CLOUD, False)
+
+
+def test_hybrid_passes_history_turns_to_the_serving_tier():
+    """PLAN_history_cache_reuse.md, Phase B."""
+    from localist.prompt_builder import Turn
+    h = HybridOllamaRuntimeClient.build(LOCAL, CLOUD, token_cap=4_000)
+    seen: dict[str, dict] = {}
+
+    def recorder(name):
+        def infer_stream(**kwargs):
+            seen[name] = kwargs
+            yield f"{name} answer"
+        return infer_stream
+
+    h._local.infer_stream = recorder("local")
+    turns = [Turn("user", "q1"), Turn("agent", "a1")]
+    assert h.infer("now?", system="sys", working_memory_turns=turns) == "local answer"
+    assert seen["local"]["working_memory_turns"] is turns
+
+    h.infer("side call", system="sys")
+    assert "working_memory_turns" not in seen["local"]
+
+
+def test_cloud_failure_size_counts_history_turns():
+    """A cloud failure on a prompt whose history turns push it past the cap
+    must ask for a rebuild, not retry the cloud-budget request locally."""
+    from localist.ollama_hybrid import CloudTierUnavailableError, TIER_CLOUD as _CLOUD
+    from localist.prompt_builder import Turn
+    h = HybridOllamaRuntimeClient.build(LOCAL, CLOUD, token_cap=4_000)
+    h._cloud.infer_stream = _stream("cloud", {"cloud_down": True})
+    h._local.infer_stream = _stream("local", {})
+    big = [Turn("user", "q" * 20_000), Turn("agent", "a" * 20_000)]   # ~10K tokens
+    with h.use_tier(_CLOUD):
+        with pytest.raises(CloudTierUnavailableError):
+            h.infer("now?", system="sys", working_memory_turns=big)
+        assert h.infer("now?", system="sys") == "local answer"
 
 
 # W-4 -----------------------------------------------------------------------

@@ -129,6 +129,40 @@ class TestOpenAICompat:
             {"role": "user", "content": "now?"},
         ]
 
+    # PLAN_history_cache_reuse.md, Phase B: history keeps user/assistant
+    # alternation, which some chat templates (Gemma's, under Jinja) require.
+    @staticmethod
+    def _t(role, content):
+        class T:
+            pass
+        t = T(); t.role, t.content = role, content
+        return t
+
+    def test_build_messages_drops_answer_whose_question_was_trimmed(self):
+        msgs = build_messages("now?", "sys", [self._t("agent", "a0"), self._t("user", "q1"),
+                                               self._t("agent", "a1")])
+        assert [m["role"] for m in msgs] == ["system", "user", "assistant", "user"]
+        assert "a0" not in [m["content"] for m in msgs]
+
+    def test_build_messages_joins_back_to_back_turns_of_one_role(self):
+        msgs = build_messages("now?", "", [self._t("user", "q1"), self._t("user", "q2"),
+                                            self._t("agent", "a2")])
+        assert msgs == [
+            {"role": "user", "content": "q1\n\nq2"},
+            {"role": "assistant", "content": "a2"},
+            {"role": "user", "content": "now?"},
+        ]
+
+    def test_build_messages_folds_unanswered_last_question_into_prompt(self):
+        msgs = build_messages("now?", "sys", [self._t("user", "q1"), self._t("agent", "a1"),
+                                               self._t("user", "q2")])
+        assert [m["role"] for m in msgs] == ["system", "user", "assistant", "user"]
+        assert msgs[-1]["content"] == "q2\n\nnow?"
+
+    def test_build_messages_same_history_same_messages(self):
+        turns = [self._t("user", "q1"), self._t("agent", "a1")]
+        assert build_messages("x", "s", turns)[:3] == build_messages("y", "s", turns)[:3]
+
 
 # ---------------------------------------------------------------------------
 # Contract

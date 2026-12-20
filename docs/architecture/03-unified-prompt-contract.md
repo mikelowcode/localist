@@ -596,15 +596,21 @@ eviction before assembly) and again by `PromptBuilder`'s shared
 2026-07-19 so the flattened-text path below and the structured-turns path,
 §3.7d, trim identically). Both must be
 raised together — raising one alone leaves the other silently
-re-truncating back down to its old value.
+re-truncating back down to its old value. **Updated 2026-12-19 (§3.7f):**
+the main answer's history is no longer trimmed in `get_context_window()`;
+the controller fetches the whole conversation and `_trim_working_memory()`
+is the only trim, cutting at fixed points in steps rather than one oldest
+turn at a time.
 
-**Format:**
+**Format** (updated 2026-12-19, §3.7f: fixed role labels, no `Turn -N`
+position numbers; a logged `agent` turn shows as `assistant`, with its
+answer text rather than the stored output dict):
 ```
 [WORKING MEMORY]
-Turn -2 [user]: {prior user message}
-Turn -2 [assistant]: {prior assistant response}
-Turn -1 [user]: {most recent prior user message}
-Turn -1 [assistant]: {most recent prior assistant response}
+[user]: {prior user message}
+[assistant]: {prior assistant response}
+[user]: {most recent prior user message}
+[assistant]: {most recent prior assistant response}
 ```
 
 **Rules:**
@@ -628,6 +634,11 @@ Turn -1 [assistant]: {most recent prior assistant response}
   doesn't, the cloud profile still delivers the reasoning-quality half of
   the goal (the model can see full history) but not a latency/cost win
   from cache reuse.
+- **Updated 2026-12-19 — see §3.7f.** Every real runtime client (oMLX,
+  Ollama, the Ollama hybrid, OpenRouter) now takes this slot as separate
+  chat messages, not text; the flattened block above is only for a runtime
+  without `accepts_working_memory_turns`. The two bullets around this one
+  describe the state before that change.
 - **oMLX exception, added 2026-07-19 — see §3.7d.** oMLX no longer
   receives this slot as flattened text. `PromptBuilder.build()`'s opt-in
   `emit_structured_working_memory=True` (used only on the oMLX call path)
@@ -681,6 +692,7 @@ Turn -1 [assistant]: {most recent prior assistant response}
 | 5b — Graph result | `[GRAPH RESULT]` | 300 | Conditional | User |
 | 6A — Working state | `[WORKING STATE]` | 100 | Conditional | User |
 | 6 — Working memory | `[WORKING MEMORY]` | 300 | Conditional | User |
+| FU — Follow-up note | `[FOLLOW-UP]` | ~60 (fixed text) | Only when the request points back, there is history and no tool ran (since 2026-12-19, §3.7f) | User |
 | 7 — Instruction | `[INSTRUCTION]` | Uncapped | Always | User |
 | **Worst-case total** | | **~3,930** | | |
 
@@ -1629,10 +1641,112 @@ Live check through the real backend, 4 chat turns on copies of the user's data (
 
 **Not changed, by decision.** The 2026-11-12 benchmark also measured why so little else is reusable:
 - `[CURRENT DATETIME]` is the first thing in the user message (§3.2) and changes every call, so nothing after it is ever a cache hit on either engine. Only the system message (plus, on the oMLX path, the structured working-memory turns of §3.7d) precedes it.
-- §3.7d's structured turns add little: the 300-token working-memory window drops its oldest turn as the conversation grows, so that part of the prefix rarely repeats.
+- §3.7d's structured turns add little: the 300-token working-memory window drops its oldest turn as the conversation grows, so that part of the prefix rarely repeats. **Superseded 2026-12-19 (§3.7f):** local history is now 4,000 tokens (§16.39), so history is most of the prompt; it now goes to Ollama as chat messages too and is trimmed in steps, and the timestamp-first order no longer costs the history.
 - Moving `[SESSION FILES]` ahead of the timestamp cut the first-token wait on file-attached turns from ~8.5 s to ~2.5–3.5 s on both engines. Michael declined it: the slot is empty on ordinary chats and Live Feed turns, and it would mean reordering the prompt contract and its tests. Slot order is unchanged.
 
 **Keep in mind.** A future model with a larger sliding window gets a larger block, and the persona would again fall short. The warm-up WARNING and the Settings line exist so that shows up immediately instead of silently.
+
+### 3.7f History the Prompt Cache Can Reuse: Chat Messages, Stable Text, Stepped Trim (2026-12-19)
+
+**Problem.** On the local 12B (`gemma4:12b-mlx`, Ollama's MLX runner), every answer re-read most of
+its prompt. Ollama reuses a cached prompt only up to the first token that differs from an earlier
+request, and three things made the history differ every turn:
+
+1. History sat near the end of the user message (`[WORKING MEMORY]`), after `[CURRENT DATETIME]`,
+   which changes every call. Only the system message came before the timestamp.
+2. History lines carried relative labels (`Turn -3 [user]:`) that renumbered every turn.
+3. Once over budget, history dropped one oldest turn per turn, moving its start every time.
+
+§3.7e (2026-11-12) left the order alone because history was then 300 tokens. v0.1.12's §16.39 made
+it 4,000 on the local tier, so history became most of the prompt.
+
+**Measured first** (read-only probes and replays against local Ollama; Ollama's `prompt_eval_count`
+reports the whole prompt even on a cache hit, so reuse is read from `prompt_eval_duration`). The 15
+main-answer prompts of a real 15-question conversation were recorded through a pass-through proxy,
+then replayed with 40 s between turns and 5 minutes between layouts (the cold read rate, ~670
+tokens/s, gives the no-reuse time):
+
+| Layout | Prompt re-read per turn, turns 1→15 | Prompt-read time |
+|---|---|---|
+| As sent then | 100 100 68 61 100 74 69 73 79 79 82 83 81 82 81 % | 78.1 s of 96.9 s |
+| Stable labels only | 100 99 69 60 100 76 73 74 76 80 83 84 82 83 82 % | 76.9 s of 94.7 s |
+| History first, stable labels (flat text) | 100 100 69 50 60 53 34 29 24 34 39 40 29 22 18 % | 39.1 s of 94.1 s |
+| History as chat messages | 100 100 69 48 59 53 34 29 23 34 39 39 28 22 19 % | 39.1 s of 94.5 s |
+| Chat messages + answer text | 100 100 67 49 59 54 34 29 23 34 39 41 28 22 19 % | 37.9 s of 90.9 s |
+
+Labels alone change nothing while the timestamp comes first; history before the per-turn slots
+halves the prompt-read time, and the saving grows with the conversation. Ollama's resident memory
+was ~7.55 GB in every layout. The MLX runner keeps several cache entries (side calls don't evict
+the main prompt's) but does not always resume at a new divergence point on the first request; it
+did in every layout that put history first.
+
+**What changed** (PLAN_history_cache_reuse.md, Phases A–D):
+
+- **History as chat messages on every real runtime.** `OllamaRuntimeClient`,
+  `HybridOllamaRuntimeClient` and `OpenRouterRuntimeClient` take `working_memory_turns` as oMLX
+  already did (§3.7d), sent through `openai_compat.build_messages()`: system → one message per past
+  turn → the current user message (all per-turn slots and `[INSTRUCTION]`). Each client class
+  carries `accepts_working_memory_turns = True`; the controller reads it from the class
+  (`_accepts_history_turns()`), so a `MagicMock` runtime keeps the flat text. The current question,
+  already logged before the prompt is built, is dropped from the end of the turns
+  (`_build_main_prompt()`); it used to appear twice. Side calls (gate, `working_state`, extraction)
+  keep `[system, user]`.
+- **Alternation.** `build_messages()` keeps user/assistant alternating, which some chat templates
+  require (Gemma's, rendered with Jinja by a host): an answer whose question was trimmed is
+  dropped, back-to-back turns of one role are joined, and an unanswered last question is folded
+  into the current message. All deterministic, so the same history gives the same messages.
+- **Answer text, not the stored dict.** `_history_turns()` shows an `agent` entry's answer
+  (`_logged_answer_text()`), not `str()` of the output dict. Storage is unchanged; `result_refs`
+  and the repo memory read the dict. −6% prompt at turn 15 of the replay.
+- **Stable labels** for the flat block (`PromptBuilder._format_turn()`): `[user]:`,
+  `[assistant]:`, `[tool:<label>]:`.
+- **Stepped trim.** `_trim_working_memory()` starts history only at fixed cut points: before a
+  user turn, about every 25% of the budget (`_TRIM_STEP_SHARE`), counted from the first turn. The
+  earliest cut that fits wins, so 75–100% of the budget is kept and the start moves a step at a
+  time instead of every turn. A stateless "trim to 75%" would move the start every turn again.
+  Because the cut points count from the first turn, the controller now fetches the whole
+  conversation (`get_context_window()` without `max_tokens`) for the main turn and the hybrid's
+  local rebuild.
+- **Hybrid.** The cloud-failure size check counts the turns; the local rebuild replaces the cloud
+  attempt's turns with local-budget ones. The hybrid cap measures the stored conversation
+  (`_conversation_size()`), so the switch to cloud happens at the same point.
+- **Fixed on the way:** the claimed-search retry (§3.8, §4.6.2) rebuilt the prompt without
+  `working_memory_ceiling`, so it fell back to 300 tokens of history.
+
+**Live check.** The same 15 questions through the real backend (scratch DB, 40 s between turns,
+2 min between runs). Gemma 4 12B, hybrid on: prompt reading over the conversation fell from
+83.0 s to 37.9 s; turns 6–15 re-read 21–42% of the prompt (was 73–88%). The conversation stayed
+under the hybrid cap, so the stepped trim was not reached. Ollama memory was unchanged (~7.75 GB,
+max 8.1 GB). 14 of 15 answers matched the earlier run; the miss is described next. 31b-cloud:
+15 of 15.
+
+**Follow-up note and memory heading (Phase F).** With history in earlier messages, the bulleted
+`[EPISODIC MEMORY]` list became the nearest list to the question. In the live run the 12B
+answered "Tell me more about the second one." with the second memory bullet ("The user prefers
+dark mode"): the planner had found no single result for bullet 2 in a themed answer, so no tool
+ran. Two fixed-text additions, both in the per-turn part of the message, so the cache is
+unaffected:
+- `[EPISODIC MEMORY]` now opens with `PromptBuilder.EPISODIC_NOTE`, a line saying these are
+  background notes about the user from past sessions, not part of this conversation. It sits
+  outside the 150-token budget.
+- `[FOLLOW-UP]` (`FOLLOW_UP_NOTE`, `_slot_follow_up()`) goes just before `[INSTRUCTION]` when
+  `result_refs.points_back()` matches the request, there is history, and no tool ran or
+  failed. It says words like "the second one", "that story" or "it" mean items in the most recent
+  answer, not the background notes. A reference the planner did resolve is fetched, so that turn
+  has tool results and no note.
+
+Check: the recorded turn-6 request, 4 tries each at temperature 0.2, 40 s apart: as recorded,
+0 of 4 answered about a story (all four named the dark-mode note); with both notes, 4 of 4 did.
+A second 15-question 12B run kept the same prompt-read time and answers. In that run the planner
+matched "the second one" and fetched it, so the note wasn't needed. It also showed
+`looks_like_reference()` was too broad for the note: "I want to know more about Google's Gemini
+Helium" got it. The note now uses `result_refs.points_back()`: an ordinal, a definite "that
+story", or "more about it/that/those". A request that names its subject doesn't count.
+
+**Keep in mind.** `[CURRENT DATETIME]` still opens the current user message; everything per-turn
+sits after the history, so only the newest exchange and the current message are read again. A
+future runtime that can't take chat messages gets the flat block, with stable labels but after the
+timestamp, so it gains nothing from the cache.
 
 ### 3.8 Slot 5c — "The Tools Already Ran" (2026-12-18)
 

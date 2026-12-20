@@ -491,6 +491,41 @@ class TestThinkDisabled:
         assert sent_payload["think"] is False
 
 
+class TestHistoryMessages:
+    """PLAN_history_cache_reuse.md, Phase B: history goes to Ollama as one
+    chat message per past turn, so the prompt cache reuses it."""
+
+    @staticmethod
+    def _turns():
+        from localist.prompt_builder import Turn
+        return [Turn("user", "q1"), Turn("agent", "a1")]
+
+    def _sent(self, call_fn):
+        client = OllamaRuntimeClient(chat_model="gemma4:12b-mlx")
+        response = _fake_response([json.dumps({"message": {"content": "hi"}, "done": True})])
+        with patch.object(_ollama_mod.requests, "post", return_value=response) as mock_post:
+            call_fn(client)
+        return json.loads(mock_post.call_args.kwargs["data"])["messages"]
+
+    def test_turns_become_messages_between_system_and_prompt(self):
+        sent = self._sent(lambda c: list(c.infer_stream("now?", system="sys",
+                                                        working_memory_turns=self._turns())))
+        assert sent == [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "a1"},
+            {"role": "user", "content": "now?"},
+        ]
+
+    def test_infer_forwards_turns(self):
+        sent = self._sent(lambda c: c.infer("now?", system="sys", working_memory_turns=self._turns()))
+        assert len(sent) == 4
+
+    def test_without_turns_sends_system_and_user_only(self):
+        sent = self._sent(lambda c: list(c.infer_stream("now?", system="sys")))
+        assert sent == [{"role": "system", "content": "sys"}, {"role": "user", "content": "now?"}]
+
+
 # ===========================================================================
 # From test_ollama_runtime_client_construction.py
 # ===========================================================================

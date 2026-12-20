@@ -394,6 +394,7 @@ class PromptBuilder:
 
         Format:
             [EPISODIC MEMORY]
+            {EPISODIC_NOTE}
             - {content} ({episode_type}, {confidence:.1f})
 
             [USER PROFILE]
@@ -414,6 +415,11 @@ class PromptBuilder:
                     break
                 lines.append(line)
             if len(lines) > 1:
+                # Header note outside the 150-token budget (§3.7f): with
+                # history sent as earlier chat messages, this bulleted list
+                # is the nearest list to the question, and the 12B once read
+                # "the second one" as its second bullet.
+                lines.insert(1, self.EPISODIC_NOTE)
                 parts.append("\n".join(lines))
 
         # -- User profile sub-block (100-token ceiling) -----------------------
@@ -624,6 +630,42 @@ class PromptBuilder:
         "(for example \"search for <topic>\")."
     )
 
+    # Slot 3 header note (PLAN_history_cache_reuse.md, Phase F, 2026-12-19).
+    EPISODIC_NOTE: str = (
+        "(Background notes about the user from past sessions, not part of this "
+        "conversation.)"
+    )
+
+    # Follow-up note (PLAN_history_cache_reuse.md, Phase F, 2026-12-19). With
+    # history as earlier chat messages (§3.7f), the 12B answered "Tell me more
+    # about the second one." with the second [EPISODIC MEMORY] bullet. Shown
+    # only when the request points back without naming its subject
+    # (result_refs.points_back),
+    # there is history and no tool ran (an ordinal the planner matched to a
+    # result is fetched, so its turn has tool results). Sits in the per-turn
+    # part of the message, after history, so the cached prefix is unchanged.
+    FOLLOW_UP_NOTE: str = (
+        "[FOLLOW-UP]\n"
+        "This message refers back to this conversation. Words like \"the second "
+        "one\", \"that story\" or \"it\" mean items in your most recent answer above "
+        "(the numbered or bulleted list you gave), not the background notes about the "
+        "user."
+    )
+
+    def _slot_follow_up(
+        self,
+        instruction: str,
+        working_memory: list[Turn] | None,
+        tool_results: list[ToolResult] | None,
+        tool_failures: list[ToolResult] | None,
+    ) -> str:
+        """Return FOLLOW_UP_NOTE when the request points back at an earlier
+        answer and nothing was fetched for it, else ""."""
+        if tool_results or tool_failures or not working_memory:
+            return ""
+        from .result_refs import points_back
+        return self.FOLLOW_UP_NOTE if points_back(instruction) else ""
+
     def _slot5c_tools_ran(
         self,
         tool_results: list[ToolResult] | None,
@@ -769,6 +811,10 @@ class PromptBuilder:
 
         return "\n".join(lines)
 
+    # History is trimmed at cut points about this share of the budget
+    # apart (see _trim_working_memory).
+    _TRIM_STEP_SHARE = 0.25
+
     def _trim_working_memory(
         self,
         turns:   list[Turn] | None,
@@ -776,15 +822,16 @@ class PromptBuilder:
     ) -> list[Turn]:
         """
         Return the chronologically-ordered (oldest surviving first) subset
-        of `turns` that fits within Slot 6's token ceiling — the exact same
-        drop-oldest-first algorithm _slot6_working_memory() uses to build
-        its flattened text, factored out so build()'s structured-turns
-        return path (see `emit_structured_working_memory`) trims identically
-        without ever rendering to text.
+        of `turns` that fits within Slot 6's token ceiling — the same trim
+        _slot6_working_memory() uses to build its flattened text, factored
+        out so build()'s structured-turns return path (see
+        `emit_structured_working_memory`) trims identically without ever
+        rendering to text. Oldest turns go first, in steps at fixed cut
+        points rather than one per turn (Phase D, see the body).
 
-        Each turn is formatted the same way (`Turn {offset} [{role}]:
-        {content}`) purely to measure size for the ceiling check; the
-        returned list is the original Turn objects, not formatted strings.
+        Each turn is formatted the same way (`_format_turn()`) purely to
+        measure size for the ceiling check; the returned list is the
+        original Turn objects, not formatted strings.
 
         ceiling : None (default) uses the class's `_CEIL_WORKING` constant
             (300). Same parameter contract as _slot6_working_memory()'s
@@ -795,26 +842,62 @@ class PromptBuilder:
         if not turns:
             return []
 
-        formatted: list[str] = []
-        for i, turn in enumerate(turns):
-            offset = -(len(turns) - i)   # -N … -1
-            if turn.role == "tool" and turn.label:
-                role_str = f"tool:{turn.label}"
-            else:
-                role_str = turn.role
-            formatted.append(f"Turn {offset} [{role_str}]: {turn.content}")
-
-        surviving = list(turns)
+        sizes = [len(self._format_turn(turn)) for turn in turns]
         effective_ceiling = ceiling if ceiling is not None else self._CEIL_WORKING
         max_chars = effective_ceiling * 4
-        while formatted:
-            total = sum(len(f) for f in formatted)
+        total = sum(sizes)
+        if total <= max_chars:
+            return list(turns)
+
+        # Trim in steps (PLAN_history_cache_reuse.md, Phase D). Dropping
+        # one oldest turn per turn moves the start of history every time,
+        # so the engine's prompt cache never matches past it. Instead the
+        # history may start only at fixed cut points: before a user turn,
+        # about every _TRIM_STEP_SHARE of the budget, counted from the
+        # first turn given. Those points depend only on old turns, so they
+        # don't move as the conversation grows; the start advances one
+        # step at a time and stays put in between. The earliest cut that
+        # fits wins, so ~75–100% of the budget is kept. Callers must pass
+        # the whole conversation (not one already trimmed oldest-first),
+        # or the first turn, and every cut point, shifts each turn.
+        step = max(1, int(max_chars * self._TRIM_STEP_SHARE))
+        cuts: list[int] = []
+        run = 0
+        for i, size in enumerate(sizes):
+            if i and run >= step and turns[i].role == "user":
+                cuts.append(i)
+                run = 0
+            run += size
+
+        start = 0
+        for cut in cuts:
+            total -= sum(sizes[start:cut])
+            start = cut
             if total <= max_chars:
                 break
-            formatted.pop(0)
-            surviving.pop(0)
+        # A single turn bigger than a step can still leave it over budget:
+        # drop oldest one at a time from there, as before.
+        while start < len(turns) and total > max_chars:
+            total -= sizes[start]
+            start += 1
 
-        return surviving
+        return list(turns[start:])
+
+    @staticmethod
+    def _format_turn(turn: Turn) -> str:
+        """One history line: `[user]: …`, `[assistant]: …` (a logged "agent"
+        turn), or `[tool:<label>]: …`. No position numbers: the old
+        relative labels (`Turn -3 [user]:`) renumbered every line on every
+        turn, so the history text never repeated and no engine could reuse
+        it from its prompt cache (PLAN_history_cache_reuse.md, Phase C).
+        Order already shows recency, newest last."""
+        if turn.role == "tool" and turn.label:
+            role_str = f"tool:{turn.label}"
+        elif turn.role == "agent":
+            role_str = "assistant"
+        else:
+            role_str = turn.role
+        return f"[{role_str}]: {turn.content}"
 
     def _slot6_working_memory(
         self,
@@ -826,9 +909,9 @@ class PromptBuilder:
 
         Format:
             [WORKING MEMORY]
-            Turn -N [role]: content
+            [user]: content
+            [assistant]: content
             ...
-            Turn -1 [role]: content
 
         Turns are listed chronologically (oldest surviving first, newest last).
         The token ceiling is enforced by dropping oldest turns first (see
@@ -853,16 +936,7 @@ class PromptBuilder:
         if not surviving:
             return ""
 
-        lines: list[str] = []
-        for i, turn in enumerate(surviving):
-            offset = -(len(surviving) - i)   # -N … -1
-            if turn.role == "tool" and turn.label:
-                role_str = f"tool:{turn.label}"
-            else:
-                role_str = turn.role
-            lines.append(f"Turn {offset} [{role_str}]: {turn.content}")
-
-        body = "\n".join(lines)
+        body = "\n".join(self._format_turn(turn) for turn in surviving)
         return f"[WORKING MEMORY]\n{body}"
 
     def _slot7_instruction(self, instruction: str) -> str:
@@ -1030,6 +1104,7 @@ class PromptBuilder:
             self._slot_graph(graph_result),
             self._slot6a_working_state(working_state),
             working_memory_slot,
+            self._slot_follow_up(instruction, working_memory, tool_results, tool_failures),
             self._slot7_instruction(instruction),
         ]
 

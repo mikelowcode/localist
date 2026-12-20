@@ -170,6 +170,12 @@ class OpenRouterRuntimeClient:
         As for the other clients.
     """
 
+    # Takes conversation history as separate chat messages
+    # (`working_memory_turns`), so the prompt cache can reuse it from turn
+    # to turn (PLAN_history_cache_reuse.md, Phase B). Checked on the class
+    # by ControllerAgent, so a MagicMock runtime never qualifies.
+    accepts_working_memory_turns = True
+
     def __init__(
         self,
         chat_model:      str   = DEFAULT_CHAT_MODEL,
@@ -223,10 +229,12 @@ class OpenRouterRuntimeClient:
         temperature: float = 0.2,
         label:       str   = "",
         timeout:     float | None = None,
+        working_memory_turns: list | None = None,
     ) -> str:
         """Blocking completion: infer_stream() joined, one code path for both."""
         return "".join(self.infer_stream(
             prompt, system, max_tokens, temperature, label=label, timeout=timeout,
+            working_memory_turns=working_memory_turns,
         ))
 
     @property
@@ -248,6 +256,7 @@ class OpenRouterRuntimeClient:
         temperature: float = 0.2,
         label:       str   = "",
         timeout:     float | None = None,
+        working_memory_turns: list | None = None,
     ) -> Generator[str, None, None]:
         self._completions.clear()
         if not self._api_key:
@@ -257,7 +266,7 @@ class OpenRouterRuntimeClient:
 
         payload = {
             "model":       self._chat_model,
-            "messages":    build_messages(prompt, system),
+            "messages":    build_messages(prompt, system, working_memory_turns),
             "stream":      True,
             "max_tokens":  max_tokens,
             "temperature": temperature,

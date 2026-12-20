@@ -267,6 +267,7 @@ class TestPromptTooLongRetry:
             Turn("user",  "oldest turn"),
             Turn("agent", "middle turn"),
             Turn("user",  "newest turn"),
+            Turn("agent", "newest answer"),
         ]
 
     def _sent_messages(self, call) -> list[dict]:
@@ -287,8 +288,8 @@ class TestPromptTooLongRetry:
         assert result == "hi"
         assert mock_post.call_count == 1
         sent = self._sent_messages(mock_post.call_args)
-        # system + 3 turns + current query = 5, all present on the one call.
-        assert len(sent) == 5
+        # system + 4 turns + current query = 6, all present on the one call.
+        assert len(sent) == 6
 
     def test_prompt_too_long_drops_oldest_turn_and_retries_once(self):
         client = OMLXRuntimeClient()
@@ -312,8 +313,8 @@ class TestPromptTooLongRetry:
         first_messages  = self._sent_messages(mock_post.call_args_list[0])
         second_messages = self._sent_messages(mock_post.call_args_list[1])
 
-        assert len(first_messages)  == 5   # system + 3 turns + query
-        assert len(second_messages) == 4   # exactly one turn dropped
+        assert len(first_messages)  == 6   # system + 4 turns + query
+        assert len(second_messages) == 5   # exactly one turn dropped
 
         first_contents  = [m["content"] for m in first_messages]
         second_contents = [m["content"] for m in second_messages]

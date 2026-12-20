@@ -692,6 +692,50 @@ def _logged_answer_text(content: Any) -> str:
     return text
 
 
+def _history_turns(entries: list[dict[str, Any]]) -> list[Turn]:
+    """Conversation-log entries as prompt history turns. An agent entry
+    shows its answer text, not the stored str() of the output dict
+    (PLAN_history_cache_reuse.md, Phase A): the dict's escaped newlines,
+    quotes and sources/grounded fields cost tokens and read as code. The
+    stored entry is unchanged; result_refs and the repo memory read it."""
+    return [
+        Turn(
+            role    = e["role"],
+            content = _logged_answer_text(e["content"]) if e["role"] == "agent" else e["content"],
+        )
+        for e in entries
+    ]
+
+
+def _accepts_history_turns(runtime: Any) -> bool:
+    """True when the runtime takes history as separate chat messages
+    (`working_memory_turns`): oMLX, Ollama, the Ollama hybrid, OpenRouter
+    (PLAN_history_cache_reuse.md, Phase B). Read from the class, and only
+    a literal True counts, so a MagicMock runtime keeps the flat
+    [WORKING MEMORY] text."""
+    return getattr(type(runtime), "accepts_working_memory_turns", False) is True
+
+
+def _build_main_prompt(
+    build_kwargs: dict[str, Any],
+    structured:   bool,
+) -> tuple[str, str, list[Turn] | None]:
+    """PromptBuilder.build() for a main answer. With `structured`, history
+    comes back as turns for the runtime to send as chat messages, minus the
+    trailing user turn that is this turn's own question: it is logged before
+    the prompt is built and [INSTRUCTION] already carries it."""
+    if not structured:
+        system_prompt, user_prompt = _PROMPT_BUILDER.build(**build_kwargs)
+        return system_prompt, user_prompt, None
+    system_prompt, user_prompt, turns = _PROMPT_BUILDER.build(
+        **build_kwargs, emit_structured_working_memory=True,
+    )
+    turns = list(turns or [])
+    if turns and turns[-1].role == "user" and turns[-1].content == build_kwargs.get("instruction"):
+        turns.pop()
+    return system_prompt, user_prompt, turns
+
+
 def _route_result_refs(memory: _AnyMemory, mem_key: str) -> dict[str, Any]:
     """For Priority 3-earlier (Phase C of PLAN_followups_and_history.md),
     from the last _EARLIER_RESULT_TURNS answers:
@@ -1608,29 +1652,36 @@ class ControllerAgent:
         """
         profile = profile_for(self._runtime)
         try:
+            # The whole conversation: PromptBuilder trims it at fixed cut
+            # points (PLAN_history_cache_reuse.md, Phase D).
             entries = memory.get_context_window(
                 task_id    = mem_key,
                 limit      = profile.working_memory_limit,
-                max_tokens = profile.working_memory_tokens,
             )
-            turns = [Turn(role=e["role"], content=e["content"]) for e in entries]
+            turns = _history_turns(entries)
         except Exception as exc:
             logger.debug("Hybrid: local working memory fetch failed (%s).", exc)
             turns = []
-        system_prompt, user_prompt = _PROMPT_BUILDER.build(**{
+        system_prompt, user_prompt, history_turns = _build_main_prompt({
             **build_kwargs,
             "working_memory":         turns or None,
             "working_memory_ceiling": profile.working_memory_tokens,
-        })
+        }, _accepts_history_turns(self._runtime))
+        context = {
+            **subtask.context,
+            "_prebuilt_prompt": user_prompt,
+            "_prebuilt_system": system_prompt,
+        }
+        # Replace the cloud attempt's history (cloud budget) with the
+        # local-budget turns, or drop it for a flat-text runtime.
+        context.pop("_prebuilt_working_memory_turns", None)
+        if history_turns is not None:
+            context["_prebuilt_working_memory_turns"] = history_turns
         return SubTask(
             subtask_id  = subtask.subtask_id,
             agent_name  = subtask.agent_name,
             instruction = subtask.instruction,
-            context     = {
-                **subtask.context,
-                "_prebuilt_prompt": user_prompt,
-                "_prebuilt_system": system_prompt,
-            },
+            context     = context,
         ), turns
 
     def handle_task(self, task_dict: dict[str, Any]) -> dict[str, Any]:
@@ -2579,25 +2630,24 @@ class ControllerAgent:
 
         working_turns: list[Turn] = []
         try:
+            # The whole conversation, not one trimmed here oldest-first:
+            # PromptBuilder trims it at cut points counted from the first
+            # turn, which only stay fixed if the first turn does
+            # (PLAN_history_cache_reuse.md, Phase D).
             entries = memory.get_context_window(
                 task_id    = mem_key,
                 limit      = context_profile.working_memory_limit,
-                max_tokens = context_profile.working_memory_tokens,
             )
-            working_turns = [
-                Turn(role=e["role"], content=e["content"])
-                for e in entries
-            ]
+            working_turns = _history_turns(entries)
         except Exception as exc:
             logger.debug("_execute_plan: working memory fetch failed (%s).", exc)
 
-        # emit_structured_working_memory is opt-in and, today, oMLX-only:
-        # every other runtime client (Ollama) keeps consuming the
-        # flattened [WORKING MEMORY] text inside user_prompt exactly as
-        # before. The oMLX request-building side that will actually consume
-        # working_memory_turns as discrete messages is a later step — this
-        # just makes the structured turns available on the subtask context.
-        _use_structured_working_memory = isinstance(self._runtime, OMLXRuntimeClient)
+        # History goes to the runtime as separate chat messages when it
+        # accepts them (oMLX, Ollama, hybrid, OpenRouter): past messages
+        # don't change between turns, so the engine's prompt cache reuses
+        # them (PLAN_history_cache_reuse.md, Phase B). Otherwise it stays
+        # flattened [WORKING MEMORY] text inside user_prompt.
+        _use_structured_working_memory = _accepts_history_turns(self._runtime)
 
         _build_kwargs = dict(
             instruction      = task.instruction,
@@ -2624,13 +2674,9 @@ class ControllerAgent:
             working_memory_ceiling = context_profile.working_memory_tokens,
             session_files    = _session_files.get_files() or None,
         )
-        if _use_structured_working_memory:
-            system_prompt, user_prompt, working_memory_turns = _PROMPT_BUILDER.build(
-                **_build_kwargs, emit_structured_working_memory=True,
-            )
-        else:
-            system_prompt, user_prompt = _PROMPT_BUILDER.build(**_build_kwargs)
-            working_memory_turns = None
+        system_prompt, user_prompt, working_memory_turns = _build_main_prompt(
+            _build_kwargs, _use_structured_working_memory,
+        )
 
         logger.debug(
             "_execute_plan: prompt assembled — "
@@ -2694,10 +2740,8 @@ class ControllerAgent:
         if on_token is not None:
             subtask_context["_on_token"] = on_token
         if working_memory_turns is not None:
-            # Only set on the oMLX path (emit_structured_working_memory=True
-            # above) — the discrete-message request-building side that
-            # consumes this is a later step; every other runtime never sets
-            # this key and is unaffected.
+            # Set when the runtime takes history as chat messages (above);
+            # ConversationalAgent passes it on as `working_memory_turns`.
             subtask_context["_prebuilt_working_memory_turns"] = working_memory_turns
         if plan.diff_target is not None:
             # Priority 1b (diff-only wiki update) — resolved target page
@@ -3231,8 +3275,8 @@ class ControllerAgent:
         agent = self._agents[subtask.agent_name]
         # Recomputed here (not shared from _execute_plan) — this method has
         # its own scope; see the identical flag/comment at the primary
-        # build() call site in _execute_plan for why oMLX-only.
-        _use_structured_working_memory = isinstance(self._runtime, OMLXRuntimeClient)
+        # build() call site in _execute_plan.
+        _use_structured_working_memory = _accepts_history_turns(self._runtime)
 
         def _run(st: SubTask) -> AgentResult:
             logger.info("Dispatching subtask %s to '%s'.", st.subtask_id, agent.name)
@@ -3360,15 +3404,14 @@ class ControllerAgent:
                             graph_neighborhood = graph_neighborhood,
                             working_state    = working_state,
                             working_memory   = working_turns  or None,
+                            # Same history budget as the first attempt; without
+                            # it the retry fell back to the 300-token default.
+                            working_memory_ceiling = profile_for(self._runtime).working_memory_tokens,
                             session_files    = _session_files.get_files() or None,
                         )
-                        if _use_structured_working_memory:
-                            retry_system, retry_prompt, retry_working_memory_turns = _PROMPT_BUILDER.build(
-                                **_retry_build_kwargs, emit_structured_working_memory=True,
-                            )
-                        else:
-                            retry_system, retry_prompt = _PROMPT_BUILDER.build(**_retry_build_kwargs)
-                            retry_working_memory_turns = None
+                        retry_system, retry_prompt, retry_working_memory_turns = _build_main_prompt(
+                            _retry_build_kwargs, _use_structured_working_memory,
+                        )
 
                         retry_sources = [s.path for s in rag_sources] + [
                             f"session://{sf.filename}" for sf in _session_files.get_files()

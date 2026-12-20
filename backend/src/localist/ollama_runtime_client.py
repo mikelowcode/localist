@@ -55,6 +55,7 @@ from typing import Generator, Iterator
 
 import requests
 
+from .openai_compat import build_messages
 from .base_runtime_client import RuntimeUnavailableError
 from .completion_record import CompletionRecorder, make_record
 
@@ -328,6 +329,12 @@ class OllamaRuntimeClient:
 
     """
 
+    # Takes conversation history as separate chat messages
+    # (`working_memory_turns`), so the prompt cache can reuse it from turn
+    # to turn (PLAN_history_cache_reuse.md, Phase B). Checked on the class
+    # by ControllerAgent, so a MagicMock runtime never qualifies.
+    accepts_working_memory_turns = True
+
     def __init__(
         self,
         chat_model:      str   = DEFAULT_CHAT_MODEL,
@@ -399,6 +406,7 @@ class OllamaRuntimeClient:
         temperature: float = 0.2,
         label:       str   = "",
         timeout:     float | None = None,
+        working_memory_turns: list | None = None,
     ) -> str:
         """
         Request a blocking chat completion from Ollama via NDJSON accumulation.
@@ -437,6 +445,7 @@ class OllamaRuntimeClient:
             temperature = temperature,
             label       = label,
             timeout     = timeout,
+            working_memory_turns = working_memory_turns,
         ))
         result = "".join(chunks)
         logger.debug("infer() ← %d chars received.", len(result))
@@ -527,6 +536,7 @@ class OllamaRuntimeClient:
         temperature: float = 0.2,
         label:       str   = "",
         timeout:     float | None = None,
+        working_memory_turns: list | None = None,
     ) -> Generator[str, None, None]:
         """
         Request a streaming chat completion from Ollama.
@@ -548,6 +558,13 @@ class OllamaRuntimeClient:
             checks) that should fail fast rather than share the full
             main-dispatch budget — see mcp_tool_dispatcher.py's
             _RESEARCH_CLASSIFIER_TIMEOUT for the motivating incident.
+        working_memory_turns:
+            Optional conversation history, oldest first, sent as one chat
+            message per turn between the system message and `prompt`
+            (openai_compat.build_messages). Past messages don't change from
+            turn to turn, so Ollama reuses their cached prompt; only the
+            newest exchange and `prompt` are read again. None (every side
+            call) sends [system, user] exactly as before.
 
         Yields
         ------
@@ -570,10 +587,7 @@ class OllamaRuntimeClient:
             )
 
         self._completions.clear()
-        messages = []
-        if system:
-            messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": prompt})
+        messages = build_messages(prompt, system, working_memory_turns)
 
         payload = {
             "model":    self._chat_model,

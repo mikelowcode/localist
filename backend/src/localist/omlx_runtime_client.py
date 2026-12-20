@@ -201,6 +201,12 @@ class OMLXRuntimeClient:
         Seconds before the first byte of a streaming response must arrive.
     """
 
+    # Takes conversation history as separate chat messages
+    # (`working_memory_turns`), so the prompt cache can reuse it from turn
+    # to turn (PLAN_history_cache_reuse.md, Phase B). Checked on the class
+    # by ControllerAgent, so a MagicMock runtime never qualifies.
+    accepts_working_memory_turns = True
+
     def __init__(
         self,
         chat_model:      str   = DEFAULT_CHAT_MODEL,

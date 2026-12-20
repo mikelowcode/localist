@@ -2716,3 +2716,22 @@ search…?", which is Phase B's job.
 `tests/runtime/test_ollama_hybrid.py`: three tests for the hybrid ceiling. One existing assertion was
 updated: the cloud-failure rebuild no longer halves the prompt. 12 of the new tests fail on the code
 before the change. Full suite: 3255 passed.
+
+**Update 2026-12-19: history as chat messages (§3.7f).** "No cached-prefix discount" above was too
+strong. Ollama's MLX runner does reuse a cached prompt, but only up to the first changed token, and
+history sat after `[CURRENT DATETIME]` with renumbering labels, so only the system message was
+reused. Now:
+- `OllamaRuntimeClient.infer()`/`infer_stream()` and `HybridOllamaRuntimeClient` (both tiers, and
+  the cloud-failure retry) take `working_memory_turns`, sent through
+  `openai_compat.build_messages()` like oMLX (§16.12). `OpenRouterRuntimeClient` takes them too.
+  Each of the four classes carries `accepts_working_memory_turns = True`, which the controller
+  reads from the class.
+- `build_messages()` now keeps user/assistant alternation (drops an answer whose question was
+  trimmed, joins same-role neighbours, folds an unanswered last question into the current
+  message). This also changes oMLX's message list in those cases; its "Prompt too long" retry
+  still drops the oldest message.
+- The hybrid's cloud-failure size check counts the turns, and its local rebuild replaces the cloud
+  attempt's turns.
+- The 4,000-token history is now trimmed at fixed cut points (§3.7f), from the whole conversation.
+
+Replayed on the 12B, the same 15 recorded prompts took 37.9 s of prompt reading instead of 78.1 s.

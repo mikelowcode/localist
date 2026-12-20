@@ -202,6 +202,12 @@ class HybridOllamaRuntimeClient:
     Every call goes to the tier set by use_tier() in the current context.
     """
 
+    # Takes conversation history as separate chat messages
+    # (`working_memory_turns`), so the prompt cache can reuse it from turn
+    # to turn (PLAN_history_cache_reuse.md, Phase B). Checked on the class
+    # by ControllerAgent, so a MagicMock runtime never qualifies.
+    accepts_working_memory_turns = True
+
     def __init__(
         self,
         local:     OllamaRuntimeClient,
@@ -380,10 +386,12 @@ class HybridOllamaRuntimeClient:
         temperature: float = 0.2,
         label:       str   = "",
         timeout:     float | None = None,
+        working_memory_turns: list | None = None,
     ) -> str:
         return "".join(self.infer_stream(
             prompt=prompt, system=system, max_tokens=max_tokens,
             temperature=temperature, label=label, timeout=timeout,
+            working_memory_turns=working_memory_turns,
         ))
 
     def infer_stream(
@@ -394,11 +402,14 @@ class HybridOllamaRuntimeClient:
         temperature: float = 0.2,
         label:       str   = "",
         timeout:     float | None = None,
+        working_memory_turns: list | None = None,
     ) -> Generator[str, None, None]:
         kwargs = dict(
             prompt=prompt, system=system, max_tokens=max_tokens,
             temperature=temperature, label=label, timeout=timeout,
         )
+        if working_memory_turns is not None:
+            kwargs["working_memory_turns"] = working_memory_turns
         client = self._client()
         self._served.client            = client
         self._served.fell_back         = False
@@ -412,7 +423,9 @@ class HybridOllamaRuntimeClient:
         except RuntimeError as exc:
             if client is not self._cloud:
                 raise
-            size = _estimate_tokens(system) + _estimate_tokens(prompt)
+            size = _estimate_tokens(system) + _estimate_tokens(prompt) + sum(
+                _estimate_tokens(t.content) for t in working_memory_turns or ()
+            )
             if size > self.tracker.cap:
                 self._served.cloud_unavailable = True
                 raise CloudTierUnavailableError(

@@ -289,6 +289,27 @@ class TestEmptyCompletionGuard:
         md = result["metadata"]
         assert (md["non_answer_reason"], md["non_answer_recovered"]) == ("claimed_search", True)
 
+    def test_retry_keeps_the_history_budget(self, mm):
+        """The retry used to rebuild without working_memory_ceiling and fell
+        back to 300 tokens of history (PLAN_history_cache_reuse.md, Phase B)."""
+        key = "retry-history"
+        old = "Oldest exchange marker. " + "x" * 2_000   # ~500 tokens, over 300
+        mm.add(role="user",  content="First question?", task_id=key)
+        mm.add(role="agent", content=old, task_id=key)
+        rt   = make_runtime(infer_return="no")
+        rt.local_history_tokens = 4_000          # as a real local Ollama client
+        conv = make_conv_agent_with_answers([self._CLAIM, "Gemini Helium is a model."])
+        ctrl = ControllerAgent(runtime=rt, agents=[conv], memory_manager=mm)
+        mock_dispatcher = MagicMock()
+        mock_dispatcher.dispatch.return_value = [self._tool_result("Gemini Helium news.")]
+        with patch.object(ctrl._planner, "route", return_value=self._plan(tools_to_call=[])), \
+             patch("localist.controller_agent.MCPToolDispatcher", return_value=mock_dispatcher):
+            ctrl.handle_task({"task_id": key, "instruction": "Tell me about Gemini Helium."})
+
+        assert len(conv._received) == 2
+        assert "Oldest exchange marker." in conv._received[0].context["_prebuilt_prompt"]
+        assert "Oldest exchange marker." in conv._received[1].context["_prebuilt_prompt"]
+
     def test_first_prompt_carries_no_tools_note(self, mm):
         _, conv, _ = self._run_claim(mm, ["Gemini Helium is a lightweight model."])
         assert "[NO TOOLS]" in conv._received[0].context["_prebuilt_prompt"]
@@ -1421,6 +1442,95 @@ class TestWorkingMemoryPath:
         prompt = conv._received[0].context["_prebuilt_prompt"]
         assert "[WORKING MEMORY]" in prompt
         assert "LORA is a local research assistant." in prompt
+
+
+# ---------------------------------------------------------------------------
+# History as chat messages (PLAN_history_cache_reuse.md, Phase B)
+# ---------------------------------------------------------------------------
+
+class _MessagesRuntime(MagicMock):
+    """A test runtime that takes history as chat messages, like the real
+    Ollama/oMLX/OpenRouter clients (the marker is read from the class)."""
+    accepts_working_memory_turns = True
+
+
+def _messages_runtime() -> MagicMock:
+    rt = _MessagesRuntime()
+    rt.infer.return_value = "no"
+    rt.embed.return_value = [0.0] * 768
+    return rt
+
+
+class TestHistoryAsMessages:
+
+    def _seed(self, mm, key):
+        mm.add(role="user",  content="What is LORA?", task_id=key)
+        mm.add(role="agent", content="{'answer': 'LORA is a local research assistant.', 'sources': []}",
+               task_id=key)
+
+    def test_real_clients_accept_turns_and_plain_mocks_do_not(self):
+        from localist.controller_agent import _accepts_history_turns
+        from localist.ollama_runtime_client import OllamaRuntimeClient
+        from localist.ollama_hybrid import HybridOllamaRuntimeClient
+        from localist.omlx_runtime_client import OMLXRuntimeClient
+        from localist.openrouter_runtime_client import OpenRouterRuntimeClient
+        for cls in (OllamaRuntimeClient, HybridOllamaRuntimeClient,
+                    OMLXRuntimeClient, OpenRouterRuntimeClient):
+            assert cls.accepts_working_memory_turns is True
+        assert _accepts_history_turns(MagicMock()) is False
+        assert _accepts_history_turns(_messages_runtime()) is True
+
+    def test_history_goes_as_turns_not_prompt_text(self, mm):
+        rt   = _messages_runtime()
+        conv = make_conv_agent("Answer 2.")
+        ctrl = ControllerAgent(runtime=rt, agents=[conv], memory_manager=mm)
+        self._seed(mm, "hm-1")
+
+        ctrl.handle_task({"task_id": "hm-1", "instruction": "Tell me more about it."})
+
+        ctx    = conv._received[0].context
+        prompt = ctx["_prebuilt_prompt"]
+        turns  = ctx["_prebuilt_working_memory_turns"]
+        assert "[WORKING MEMORY]" not in prompt
+        assert "LORA is a local research assistant." not in prompt
+        assert [(t.role, t.content) for t in turns] == [
+            ("user",  "What is LORA?"),
+            ("agent", "LORA is a local research assistant."),   # clean text (Phase A)
+        ]
+        # The current question is the instruction, not a history turn too.
+        assert "Tell me more about it." in prompt
+
+    def test_first_turn_sends_no_history_turns(self, mm):
+        rt   = _messages_runtime()
+        conv = make_conv_agent("Hi.")
+        ctrl = ControllerAgent(runtime=rt, agents=[conv], memory_manager=mm)
+
+        ctrl.handle_task({"task_id": "hm-2", "instruction": "Hello there."})
+
+        assert conv._received[0].context["_prebuilt_working_memory_turns"] == []
+
+    def test_whole_conversation_fetched_untrimmed(self, mm):
+        """PromptBuilder's cut points are counted from the first turn, so the
+        fetch must not trim oldest-first (PLAN_history_cache_reuse.md, Phase D)."""
+        conv = make_conv_agent("Answer.")
+        ctrl = ControllerAgent(runtime=_messages_runtime(), agents=[conv], memory_manager=mm)
+        self._seed(mm, "hm-4")
+        with patch.object(mm, "get_context_window", wraps=mm.get_context_window) as spy:
+            ctrl.handle_task({"task_id": "hm-4", "instruction": "More?"})
+        history_reads = [c for c in spy.call_args_list if c.kwargs.get("task_id") == "hm-4"]
+        assert history_reads
+        assert all(c.kwargs.get("max_tokens") is None for c in history_reads)
+
+    def test_flat_runtime_keeps_working_memory_text(self, mm):
+        conv = make_conv_agent("Answer 2.")
+        ctrl = ControllerAgent(runtime=make_runtime(infer_return="no"), agents=[conv], memory_manager=mm)
+        self._seed(mm, "hm-3")
+
+        ctrl.handle_task({"task_id": "hm-3", "instruction": "Tell me more about it."})
+
+        ctx = conv._received[0].context
+        assert "_prebuilt_working_memory_turns" not in ctx
+        assert "[WORKING MEMORY]" in ctx["_prebuilt_prompt"]
 
 
 # ---------------------------------------------------------------------------

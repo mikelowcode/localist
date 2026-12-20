@@ -451,11 +451,10 @@ class ConversationalAgent:
         on_token         = context.get("_on_token")
         prebuilt_prompt  = context.get("_prebuilt_prompt")
         prebuilt_system  = context.get("_prebuilt_system")
-        # Only ever set by controller_agent.py when the active runtime is
-        # OMLXRuntimeClient (see its emit_structured_working_memory wiring,
-        # prompt_builder.py). Every other runtime path leaves this key
-        # absent, so the kwarg below is simply never passed for them —
-        # their infer()/infer_stream() signatures are untouched.
+        # Set by controller_agent.py when the active runtime takes history
+        # as chat messages (`accepts_working_memory_turns`: oMLX, Ollama,
+        # the hybrid, OpenRouter; PLAN_history_cache_reuse.md, Phase B).
+        # Absent for any other runtime, so the kwarg below is never passed.
         prebuilt_working_memory_turns = context.get("_prebuilt_working_memory_turns")
 
         if prebuilt_prompt is not None:

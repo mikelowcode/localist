@@ -36,6 +36,7 @@ from localist.result_refs import (
     github_repo_from_url,
     looks_like_reference,
     ordinal_index,
+    points_back,
     refers_back,
     resolve_reference,
 )
@@ -617,3 +618,27 @@ class TestControllerPinsEarlierRef:
         assert seen[1] == (["url_fetch"], "https://e.com/2")
         assert "fetch_url" not in ctx2
 
+
+
+class TestPointsBack:
+    """points_back() decides the prompt's [FOLLOW-UP] note (PLAN_history_cache_reuse.md,
+    Phase F): only requests that point back without naming a new subject."""
+
+    @pytest.mark.parametrize("text", [
+        "Tell me more about the second one.",
+        "Tell me more about that story",
+        "tell me more about it",
+        "Tell me more about those two",
+        "number 3",
+    ])
+    def test_points_back(self, text):
+        assert points_back(text)
+
+    @pytest.mark.parametrize("text", [
+        "I want to know more about Google's Gemini Helium.",
+        "Tell me more about Nvidia",
+        "What's the weather?",
+        "",
+    ])
+    def test_names_a_subject(self, text):
+        assert not points_back(text)

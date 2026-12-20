@@ -3,7 +3,9 @@ Localist — OpenAI-compatible wire helpers
 =========================================
 Shared by the runtime clients that speak the OpenAI /chat/completions
 format: OMLXRuntimeClient (local) and OpenRouterRuntimeClient (hosted).
-Ollama speaks its own NDJSON format and doesn't use this module.
+Ollama speaks its own NDJSON format for responses but takes the same
+`messages` list, so OllamaRuntimeClient uses build_messages() too
+(PLAN_history_cache_reuse.md, Phase B).
 
 No backend-specific logic lives here: SSE parsing and message building
 only. Each client keeps its own transport, headers and error handling.
@@ -46,13 +48,30 @@ def build_messages(
     """
     system (if any) → one message per working-memory turn (oldest first) →
     the current prompt as the final user message.
+
+    History keeps user/assistant alternation, which some chat templates
+    require (Gemma's raises on anything else when a host renders it with
+    Jinja): an answer whose question was trimmed away is dropped, and
+    back-to-back turns of one role (a question whose answer failed) are
+    joined with a blank line. Both are deterministic, so the same history
+    gives the same messages every turn and the prompt cache still matches.
     """
     messages: list[dict[str, str]] = []
     if system:
         messages.append({"role": "system", "content": system})
+    history: list[dict[str, str]] = []
     for turn in turns or []:
         role = TURN_ROLE_TO_MESSAGE_ROLE.get(turn.role, turn.role)
-        messages.append({"role": role, "content": turn.content})
+        if not history and role == "assistant":
+            continue
+        if history and history[-1]["role"] == role:
+            history[-1]["content"] += "\n\n" + turn.content
+        else:
+            history.append({"role": role, "content": turn.content})
+    if history and history[-1]["role"] == "user":
+        # The current prompt is a user message too: keep alternation.
+        prompt = history.pop()["content"] + "\n\n" + prompt
+    messages.extend(history)
     messages.append({"role": "user", "content": prompt})
     return messages
 

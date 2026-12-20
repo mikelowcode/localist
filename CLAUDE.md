@@ -49,7 +49,7 @@ python -m pytest tests/routing/test_planner.py -v    # one file
 python -m pytest tests/routing/test_planner.py -k test_whats_up_with_question_mark_filtered -v   # one test
 ```
 All tests mock inference and SQLite — no live oMLX/Ollama server or API keys required to run them.
-Verified clean as of 2026-12-19: 3361 passed, 0 failed.
+Verified clean as of 2026-12-19: 3403 passed, 0 failed.
 
 Tests are grouped by area under `backend/tests/` (`api/`, `routing/`, `agents/`, `prompt/`, `memory/`,
 `tools/`, `runtime/`, `wiki/`, `files/`; table in `CONTRIBUTING.md`). Add a test to the existing file
@@ -111,7 +111,8 @@ where individual lines score above a similarity threshold — never wholesale.
 `PromptBuilder` assembles a fixed multi-slot prompt (identity → persona → session files →
 episodic memory + user profile → RAG → tool results → working state → instruction) designed
 around KV-cache reuse: the leading slots are static across turns so the runtime can reuse cached
-prefix compute. Full slot-by-slot detail lives in the architecture spec, not here.
+prefix compute. Conversation history goes between the system message and that user message as
+separate, unchanging chat messages (every real runtime; §3.7f), so it is reused too. Full slot-by-slot detail lives in the architecture spec, not here.
 
 The **Graph Retrieval Layer** (`build_graph.py`, `wiki_doc.py`) maintains an offline concept
 relationship graph over wiki pages (SQLite node/edge tables) that supplements RAG for

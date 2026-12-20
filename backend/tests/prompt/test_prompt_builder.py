@@ -821,6 +821,100 @@ class TestEmitStructuredWorkingMemory:
         assert len(working_memory_turns) == surviving_count
 
 
+class TestWorkingMemoryStableLabels:
+    """PLAN_history_cache_reuse.md, Phase C: history lines carry no position
+    numbers, so a turn's line reads the same on every later turn."""
+
+    @staticmethod
+    def _block(turns):
+        _, user_prompt = PromptBuilder().build(
+            instruction      = "x",
+            current_datetime = _FIXED_DT,
+            working_memory   = turns,
+            working_memory_ceiling = 4_000,
+        )
+        start = user_prompt.index("[WORKING MEMORY]")
+        return user_prompt[start:user_prompt.index("\n\n[INSTRUCTION]")]
+
+    def test_role_labels_without_turn_numbers(self):
+        block = self._block([
+            Turn("user", "What is LORA?"),
+            Turn("agent", "A research assistant."),
+            Turn("tool", "result text", label="web_search"),
+        ])
+        assert block == (
+            "[WORKING MEMORY]\n"
+            "[user]: What is LORA?\n"
+            "[assistant]: A research assistant.\n"
+            "[tool:web_search]: result text"
+        )
+        assert "Turn -" not in block
+
+    def test_history_text_repeats_from_turn_to_turn(self):
+        earlier = [Turn("user", "q1"), Turn("agent", "a1")]
+        later   = earlier + [Turn("user", "q2"), Turn("agent", "a2")]
+        assert self._block(later).startswith(self._block(earlier) + "\n")
+
+
+class TestWorkingMemoryStepTrim:
+    """PLAN_history_cache_reuse.md, Phase D: over budget, history starts only
+    at fixed cut points, so its start moves in steps, not on every turn."""
+
+    CEIL = 1_000          # tokens: 4,000 characters
+
+    @staticmethod
+    def _conversation(n_exchanges):
+        turns = []
+        for i in range(n_exchanges):
+            turns.append(Turn("user", f"question {i} " + "q" * 80))
+            turns.append(Turn("agent", f"answer {i} " + "a" * 300))
+        return turns
+
+    def _kept(self, turns):
+        return PromptBuilder()._trim_working_memory(turns, self.CEIL)
+
+    def test_under_budget_keeps_everything(self):
+        turns = self._conversation(3)
+        assert self._kept(turns) == turns
+
+    def test_over_budget_fits_and_keeps_most_of_it(self):
+        pb = PromptBuilder()
+        kept = self._kept(self._conversation(40))
+        used = sum(len(pb._format_turn(t)) for t in kept)
+        assert used <= self.CEIL * 4
+        assert used >= self.CEIL * 4 * 0.6        # a step (25%) plus an exchange at most
+        assert kept[0].role == "user"             # never starts on an orphaned answer
+
+    def test_start_moves_in_steps_and_history_repeats_between(self):
+        conversation = self._conversation(60)
+        starts, moves, prev = [], 0, None
+        for n in range(2, len(conversation) + 1, 2):   # after each exchange
+            turns = conversation[:n]
+            kept = self._kept(turns)
+            start = n - len(kept)
+            if prev is not None:
+                prev_start, prev_kept = prev
+                if start == prev_start:
+                    # Same start: last turn's history is a prefix of this one.
+                    assert kept[:len(prev_kept)] == prev_kept
+                else:
+                    moves += 1
+                    assert start > prev_start
+            prev = (start, kept)
+            starts.append(start)
+        trimmed_turns = sum(1 for s in starts if s > 0)
+        assert trimmed_turns > 30
+        # Dropping one exchange per turn would move the start on every one of
+        # those turns; steps of a quarter budget (~2 exchanges here) move it
+        # on at most about half of them.
+        assert moves <= trimmed_turns // 2 + 1
+
+    def test_single_oversized_turn_still_trimmed_to_fit(self):
+        turns = [Turn("user", "q" * 100), Turn("agent", "a" * 5_000), Turn("user", "now?")]
+        kept = self._kept(turns)
+        assert kept == [Turn("user", "now?")]
+
+
 class TestSlotSessionFilesSource:
     """SessionFile.source distinguishes an uploaded file from a pinned wiki
     page — a wiki_pin's opening label gets "(from the vault)" appended so
@@ -906,3 +1000,62 @@ def test_no_tools_note_leaves_system_prompt_unchanged():
         instruction="hi", current_datetime=datetime(2026, 12, 18), tool_results=[_OK],
     )
     assert with_note == with_tools
+
+
+# ---------------------------------------------------------------------------
+# Follow-up note and memory heading (PLAN_history_cache_reuse.md, Phase F)
+# ---------------------------------------------------------------------------
+
+_HISTORY = [Turn("user", "What's the business news?"), Turn("agent", "1. Story A\n2. Story B")]
+_MEMORY = [EpisodeBullet("The user prefers dark mode", "preference", 0.9)]
+
+
+def _structured(instruction: str, **kw) -> str:
+    _, user, _ = PromptBuilder().build(
+        instruction=instruction, current_datetime=datetime(2026, 12, 19),
+        emit_structured_working_memory=True, working_memory_ceiling=4_000, **kw,
+    )
+    return user
+
+
+class TestFollowUpNote:
+    def test_reference_with_history_and_no_tool_gets_the_note(self):
+        user = _structured("Tell me more about the second one.", working_memory=_HISTORY,
+                           episodic_summary=_MEMORY)
+        assert "[FOLLOW-UP]" in user
+        assert user.index("[FOLLOW-UP]") < user.index("[INSTRUCTION]")
+        assert user.index("[EPISODIC MEMORY]") < user.index("[FOLLOW-UP]")
+
+    def test_no_note_without_a_reference(self):
+        assert "[FOLLOW-UP]" not in _structured("What's the weather?", working_memory=_HISTORY)
+
+    def test_no_note_without_history(self):
+        assert "[FOLLOW-UP]" not in _structured("Tell me more about the second one.")
+
+    def test_no_note_when_a_tool_ran(self):
+        user = _structured("Tell me more about the second one.", working_memory=_HISTORY,
+                           tool_results=[_OK])
+        assert "[FOLLOW-UP]" not in user
+
+    def test_flat_layout_gets_it_too(self):
+        _, user = PromptBuilder().build(
+            instruction="Tell me more about that story", current_datetime=datetime(2026, 12, 19),
+            working_memory=_HISTORY, working_memory_ceiling=4_000,
+        )
+        assert user.index("[WORKING MEMORY]") < user.index("[FOLLOW-UP]") < user.index("[INSTRUCTION]")
+
+
+class TestEpisodicMemoryHeading:
+    def test_memory_block_is_labelled_as_background(self):
+        user = _structured("hi", episodic_summary=_MEMORY)
+        block = user[user.index("[EPISODIC MEMORY]"):]
+        assert block.startswith("[EPISODIC MEMORY]\n" + PromptBuilder.EPISODIC_NOTE + "\n- The user prefers")
+
+    def test_no_heading_without_bullets(self):
+        assert PromptBuilder.EPISODIC_NOTE not in _structured("hi")
+
+
+def test_no_follow_up_note_for_a_named_subject():
+    """Phase E/F live run: "know more about Google's Gemini Helium" is a new subject."""
+    user = _structured("I want to know more about Google's Gemini Helium.", working_memory=_HISTORY)
+    assert "[FOLLOW-UP]" not in user

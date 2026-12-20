@@ -266,6 +266,27 @@ def looks_like_reference(instruction: str) -> bool:
     )
 
 
+_POINTER_WORDS: frozenset[str] = frozenset({
+    "it", "that", "this", "them", "those", "these", "they", "the", "both", "two", "three",
+})
+
+
+def points_back(instruction: str) -> bool:
+    """Whether a request points back without naming its subject: an
+    ordinal ("the second one"), a definite "that story" or "tell me more
+    about it/that/those". Narrower than looks_like_reference(): "I want to
+    know more about Google's Gemini Helium" names a new subject, so it
+    doesn't count. Decides the prompt's [FOLLOW-UP] note (§3.7f)."""
+    text = instruction or ""
+    if ordinal_index(text) is not None or refers_back(text):
+        return True
+    match = _MORE_ABOUT_RE.search(text)
+    if not match:
+        return False
+    words = re.findall(r"[\w'’]+", match.group("x").lower())
+    return bool(words) and all(w in _POINTER_WORDS or w in _REFERENCE_FILLER for w in words)
+
+
 def _naming_terms(text: str) -> list[str]:
     """The words of `text` that could name an item: key terms (names)
     when there are any, else subject terms; request wording and reference

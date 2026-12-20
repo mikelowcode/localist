@@ -7,6 +7,8 @@ Covers:
   7.3  — Working memory 300-token ceiling drops oldest turns
   7.4  — Persona document injected into system prompt via _load_persona()
   7.6  — system_prompt and user_prompt logged at DEBUG after assembly
+  HC-A — history shows a past answer's text, not the stored output dict
+         (PLAN_history_cache_reuse.md, Phase A)
 
 Tests that require corpus queries use a real SQLite MemoryManager via
 tmp_path (matching the Phase 4 convention). Tests that need precise
@@ -25,6 +27,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from localist.controller_agent import (
+    _history_turns,
     ControllerAgent,
     TaskStatus,
     AgentResult,
@@ -133,13 +136,13 @@ class TestFullPipeline:
         assert routing["fetch_episodic"] is False
 
     def test_7_3_working_memory_ceiling(self):
-        """300-token ceiling drops oldest turns; Turn -8 must not survive."""
-        # 8 turns × ~176 chars formatted each = ~1408 chars > 1200-char ceiling.
-        # PromptBuilder drops Turn -8 then Turn -7 before the total fits.
+        """300-token ceiling drops oldest turns; the oldest must not survive."""
+        # 8 turns × ~180 chars formatted each = ~1440 chars > 1200-char ceiling.
+        # PromptBuilder drops the two oldest before the total fits.
         turns = [
             Turn(
                 role    = "user" if i % 2 == 0 else "assistant",
-                content = "word " * 32,   # 160 chars per turn
+                content = f"turn{i} " + "word " * 32,   # ~166 chars per turn
             )
             for i in range(8)
         ]
@@ -153,7 +156,8 @@ class TestFullPipeline:
             working_memory   = turns,
         )
 
-        assert "Turn -8" not in user_prompt
+        assert "turn0 " not in user_prompt
+        assert "turn7 " in user_prompt
         assert 0 < len(user_prompt.encode()) < 5000
 
     def test_7_4_persona_injected_into_system_prompt(self):
@@ -246,3 +250,51 @@ class TestFullPipeline:
         messages = [r.getMessage() for r in caplog.records]
         assert any("_execute_plan: assembled system_prompt:" in m for m in messages)
         assert any("_execute_plan: assembled user_prompt:" in m for m in messages)
+
+
+# ---------------------------------------------------------------------------
+# HC-A — clean answer text in history (PLAN_history_cache_reuse.md, Phase A)
+# ---------------------------------------------------------------------------
+
+class TestHistoryAnswerText:
+
+    def test_agent_dict_entry_becomes_answer_text(self):
+        turns = _history_turns([
+            {"role": "user",  "content": "Top headlines?"},
+            {"role": "agent", "content": "{'answer': 'Line one.\\n* item', 'sources': [], 'grounded': False}"},
+        ])
+        assert [(t.role, t.content) for t in turns] == [
+            ("user",  "Top headlines?"),
+            ("agent", "Line one.\n* item"),
+        ]
+
+    def test_plain_text_entries_unchanged(self):
+        turns = _history_turns([
+            {"role": "agent", "content": "Already plain."},
+            {"role": "user",  "content": "{'answer': 'a user typed this'}"},
+        ])
+        assert [t.content for t in turns] == ["Already plain.", "{'answer': 'a user typed this'}"]
+
+    def test_malformed_dict_falls_back_to_raw_text(self):
+        raw = "{'answer': 'unterminated"
+        assert _history_turns([{"role": "agent", "content": raw}])[0].content == raw
+
+    def test_prompt_history_has_answer_text_not_dict(self, mm):
+        """End to end: the second turn's prompt shows the first answer as text.
+        The stored entry keeps the dict (result_refs and repo memory read it)."""
+        rt   = make_runtime(infer_return="no")
+        conv = make_conv_agent(answer="Paris is the capital.\nIt is in France.")
+        ctrl = ControllerAgent(runtime=rt, agents=[conv], memory_manager=mm)
+        ctx  = {"conversation_id": "hc-a"}
+
+        ctrl.handle_task({"instruction": "What is the capital of France?", "context": ctx})
+        ctrl.handle_task({"instruction": "And its population?", "context": ctx})
+
+        user_prompt = conv._received[-1].context["_prebuilt_prompt"]
+        assert "Paris is the capital.\nIt is in France." in user_prompt
+        assert "{'answer'" not in user_prompt
+        assert "'grounded'" not in user_prompt
+
+        stored = [e["content"] for e in mm.get_context_window(task_id="hc-a", limit=None)
+                  if e["role"] == "agent"]
+        assert stored and stored[0].startswith("{'answer'")

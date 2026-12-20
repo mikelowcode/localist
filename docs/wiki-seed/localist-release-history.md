@@ -12,7 +12,9 @@ updated: 2026-12-19
   about X" open the item Localist just showed. Replies no longer claim a search that didn't run.
   "Summarize the README" and "its repo" use the repo mentioned most recently, including one a story
   linked to. Hacker News results show the discussion link, and a request for the discussion finds
-  the submission people commented on. Links lose tracking tags like `?utm=hn`.
+  the submission people commented on. Links lose tracking tags like `?utm=hn`. Follow-ups on the
+  local model are faster: earlier messages go to the model as separate, unchanging chat messages, so
+  the model server reuses its work on them instead of re-reading the whole chat every turn.
 - **v0.1.11:** top headlines and news from an outlet you name ("What is CNBC reporting about
   Nvidia?"). Searches send the subject, not the whole sentence. "That article" or "the skillworld
   repo" uses what an earlier reply found. Unrelated results are dropped rather than passed off as
