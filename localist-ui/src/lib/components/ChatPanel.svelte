@@ -2,7 +2,8 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import { get } from 'svelte/store';
   import { apiUrl } from '$lib/api';
-  import { tasksStore, submitTask, markDiffApplied } from '$lib/stores/tasks';
+  import { tasksStore, submitTask, markDiffApplied, type Suggestion } from '$lib/stores/tasks';
+  import { STARTERS } from '$lib/data/starters';
   import { chatHistoryStore, type Turn } from '$lib/stores/chatHistory';
   import { currentConversationId, isFirstTurnOfConversation } from '$lib/stores/conversation';
   import { loadWikiFiles, wikiFiles, wikiLoading, wikiError } from '$lib/stores/files';
@@ -398,10 +399,52 @@
     inputEl?.focus();
   }
 
-  function handleKeydown(e: KeyboardEvent) {
+  // A clicked follow-up or starter button. The button goes away once sent,
+  // so focus returns to the input box.
+  async function sendSuggestion(s: Suggestion) {
+    await runCommand(s.instruction);
+    inputEl?.focus();
+  }
+
+  // The latest reply's follow-ups, or the starters in an empty chat (§7.40).
+  // Older replies show none: their "second one" is no longer the latest.
+  $: lastTurn = $chatHistoryStore[$chatHistoryStore.length - 1];
+  $: suggestions = !lastTurn
+    ? STARTERS
+    : lastTurn.role === 'assistant' && lastTurn.status === 'complete'
+      ? (lastTurn.metadata?.suggestions ?? [])
+      : [];
+
+  // A reply's buttons render after its text: scroll once more so they
+  // aren't left below the fold. Once per reply, so applying a diff or
+  // opening the provenance details doesn't jump the view.
+  let scrolledForTask: string | undefined;
+  $: if (lastTurn?.status === 'complete' && suggestions.length > 0 && lastTurn.task_id !== scrolledForTask) {
+    scrolledForTask = lastTurn.task_id;
+    scrollToBottom();
+  }
+
+  // Tab fills the first suggestion into an empty box without sending it.
+  // Escape turns that off until the suggestion changes, so Tab can still
+  // move focus for keyboard users.
+  let tabDismissedFor: string | null = null;
+  $: firstSuggestion = suggestions[0] ?? null;
+  $: tabSuggestion =
+    firstSuggestion && instruction === '' && firstSuggestion.instruction !== tabDismissedFor
+      ? firstSuggestion
+      : null;
+
+  async function handleKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSubmit();
+    } else if (tabSuggestion && e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      instruction = tabSuggestion.instruction;
+      await tick();
+      autoResizeTextarea();
+    } else if (tabSuggestion && e.key === 'Escape') {
+      tabDismissedFor = tabSuggestion.instruction;
     }
   }
 
@@ -543,6 +586,16 @@
         </div>
         <p class="empty-title">Start a conversation</p>
         <p class="empty-sub">Ask {$assistantName.assistant_name} a question or give an instruction to get started.</p>
+        <div class="suggestions suggestions-starters" role="group" aria-label="Suggested questions">
+          {#each STARTERS as s (s.instruction)}
+            <button
+              type="button"
+              class="suggestion-btn"
+              disabled={submitting || $tasksStore.finalizing || reading}
+              on:click={() => sendSuggestion(s)}
+            >{s.label}</button>
+          {/each}
+        </div>
       </div>
     {:else}
       {#each $chatHistoryStore as turn (turn.timestamp)}
@@ -698,6 +751,19 @@
               {turn.content}
             {/if}
           </div>
+          {#if turn === lastTurn && suggestions.length > 0}
+            <div class="suggestions" role="group" aria-label="Suggested follow-ups">
+              {#each suggestions as s (s.instruction)}
+                <button
+                  type="button"
+                  class="suggestion-btn"
+                  title={s.instruction}
+                  disabled={submitting || $tasksStore.finalizing || reading}
+                  on:click={() => sendSuggestion(s)}
+                >{s.label}</button>
+              {/each}
+            </div>
+          {/if}
         </div>
       {/each}
     {/if}
@@ -779,7 +845,9 @@
         bind:value={instruction}
         on:keydown={handleKeydown}
         on:input={autoResizeTextarea}
-        placeholder="Ask {$assistantName.assistant_name} a question or give an instruction…"
+        placeholder={tabSuggestion
+          ? tabSuggestion.label
+          : `Ask ${$assistantName.assistant_name} a question or give an instruction…`}
         rows="1"
         class="chat-input"
         aria-label="Message input"
@@ -887,7 +955,11 @@
       </p>
     {:else}
       <p class="input-hint">
-        <kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for new line
+        {#if tabSuggestion}
+          <kbd>Tab</kbd> to use the suggestion · <kbd>Esc</kbd> to skip it
+        {:else}
+          <kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for new line
+        {/if}
       </p>
     {/if}
     <input
@@ -950,6 +1022,34 @@
     line-height: 1.6;
     color: var(--text-tertiary);
   }
+
+  /* Follow-up buttons under the latest reply, and a new chat's starters */
+  .suggestions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    margin-top: var(--sp-1);
+  }
+  .suggestions-starters {
+    justify-content: center;
+    margin-top: var(--sp-3);
+  }
+  .suggestion-btn {
+    max-width: 100%;
+    padding: 5px 12px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  }
+  .suggestion-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+  .suggestion-btn:disabled { opacity: 0.5; cursor: default; }
 
   /* Turn */
   .turn {
@@ -1139,6 +1239,8 @@
 
   .chat-input:disabled { opacity: 0.5; }
   .chat-input::placeholder { color: var(--text-tertiary); }
+  /* A long suggestion stays on the box's one line. */
+  .chat-input:placeholder-shown { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   .send-btn {
     display: flex;

@@ -1008,7 +1008,7 @@ _LEADING_SLASH_COMMAND_RE = re.compile(r"^\s*/(?:research|wikipedia|chart)\b\s*"
 # instruction — ported verbatim from ToolDispatcher._run_web_search.
 _WEB_SEARCH_FILLER_PREFIXES: tuple[str, ...] = (
     "what are the ", "what is the ", "what is ", "find the ",
-    "search for ", "look up ", "tell me about ",
+    "do a web search for ", "search for ", "look up ", "tell me about ",
 )
 
 # wikipedia_search query derivation (§14.21) — strip the "Wikipedia"

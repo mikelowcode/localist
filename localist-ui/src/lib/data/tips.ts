@@ -236,6 +236,13 @@ export const tips: Tip[] = [
 		description: 'Uploads a text/code file or image/PDF into the conversation as a pill; pills with a file path also offer "Ingest into wiki".'
 	},
 	{
+		id: 'follow-up-buttons',
+		category: 'ui-action',
+		trigger: 'Follow-up buttons (Tab to fill)',
+		example: 'Click "Daily news brief" in a new chat, or press Tab in the empty chat box',
+		description: 'Buttons under the latest reply send a follow-up at once. With the chat box empty, Tab fills the first one without sending; Esc skips it.'
+	},
+	{
 		id: 'pin-wiki-page',
 		category: 'ui-action',
 		trigger: 'Pin a wiki page (pin button)',

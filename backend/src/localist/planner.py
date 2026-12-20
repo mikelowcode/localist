@@ -26,7 +26,14 @@ from typing import TYPE_CHECKING, Any, Callable
 # content-present-vs-generation-required split can never drift from what
 # actually runs at dispatch time.
 from .news_targets import TODAY_WORD, find_outlet
-from .result_refs import github_repo_from_url, is_hacker_news_ref, ordinal_index, resolve_reference, section_ordinal
+from .result_refs import (
+    exact_title_ref,
+    github_repo_from_url,
+    is_hacker_news_ref,
+    ordinal_index,
+    resolve_reference,
+    section_ordinal,
+)
 from .mcp_tool_dispatcher import (
     github_stats_points_back,
     github_typed_repo_fact,
@@ -2024,14 +2031,37 @@ class Planner:
         self.record_tools_fired(plan.tools_to_call)
         return plan
 
-    def _route_impl(
+    def preview_route(self, instruction: str, context: dict[str, Any]) -> RoutingPlan | None:
+        """
+        The plan `instruction` would get from the keyword routes, for
+        checking a follow-up button before it is shown (suggestions.py).
+        None when it would need a semantic or model check to route. Unlike
+        route(), records nothing, so it can't affect the next turn.
+        """
+        lowered = instruction.lower()
+        plan = self._route_deterministic(instruction, lowered, context)
+        if plan is not None:
+            return plan
+        if (
+            self._any_whole_word(_WEB_SEARCH_KEYWORDS, lowered)
+            and not self._any_whole_word(_CHART_KEYWORDS, lowered)
+            and not self._any_whole_word(_FILE_OP_KEYWORDS, lowered)
+            and not self._any_whole_word(_FETCH_KEYWORDS, lowered)
+        ):
+            return RoutingPlan(
+                agent="conversational_agent", fetch_episodic=False, fetch_rag=False,
+                tools_to_call=["web_search"], priority=3, tool_signal_source="keyword",
+            )
+        return None
+
+    def _route_deterministic(
         self,
         instruction: str,
+        lowered:     str,
         context:     dict[str, Any],
-    ) -> RoutingPlan:
-        """Priority evaluation body for route() — see route() for the public contract."""
-        lowered = instruction.lower()
-
+    ) -> RoutingPlan | None:
+        """Priorities 0 to 3-wikipedia: the routes decided by wording and
+        earlier results alone. Shared by route() and preview_route()."""
         # Priority 0 — explicit slash-command tool bypass. Must run before
         # compound detection and every other priority so a leading
         # "/chart"/"/research" always wins, regardless of what P3 (or the
@@ -2145,7 +2175,17 @@ class Planner:
         # through one of those sources ("news about wikipedia", "github
         # repo for a wikipedia client") keeps going there; before generic
         # P3 so it wins over a plain web_search.
-        plan = self._priority3_wikipedia(instruction, lowered)
+        return self._priority3_wikipedia(instruction, lowered)
+
+    def _route_impl(
+        self,
+        instruction: str,
+        context:     dict[str, Any],
+    ) -> RoutingPlan:
+        """Priority evaluation body for route() — see route() for the public contract."""
+        lowered = instruction.lower()
+
+        plan = self._route_deterministic(instruction, lowered, context)
         if plan is not None:
             return plan
 
@@ -3160,21 +3200,25 @@ class Planner:
         None when there are no earlier results, nothing resolves, the
         request carries a URL or a file operation, or (unless it's an
         ordinal) it has a news/HN/GitHub/Wikipedia/web-search keyword: those
-        routes have their own earlier-result handling.
+        routes have their own earlier-result handling. "Tell me more about"
+        plus an earlier item's whole title skips those checks.
         """
         ctx = context or {}
         last = [r for r in (ctx.get("route_last_results") or []) if isinstance(r, dict)]
         earlier = [r for r in (ctx.get("route_earlier_results") or []) if isinstance(r, dict)]
         if not last and not earlier:
             return None
-        if (
+        # A whole earlier title can only mean that item, whatever words it
+        # holds (follow-up buttons, 2026-12-20): skip the keyword guards.
+        exact = exact_title_ref(last + earlier, instruction)
+        if exact is None and (
             re.search(r"https?://", lowered)
             or self._any_whole_word(_FILE_OP_KEYWORDS, lowered)
             or any(p.search(instruction) for p in _FILE_OP_PATH_PATTERNS)
             or self._any_whole_word(_FETCH_KEYWORDS, lowered)
         ):
             return None
-        if ordinal_index(instruction) is None and section_ordinal(instruction) is None and any(
+        if exact is None and ordinal_index(instruction) is None and section_ordinal(instruction) is None and any(
             self._any_whole_word(keywords, lowered)
             for keywords in (
                 _HACKER_NEWS_KEYWORDS, _NEWS_KEYWORDS, _GITHUB_KEYWORDS,
@@ -3183,7 +3227,7 @@ class Planner:
         ):
             return None
         text_or_none = lambda value: value if isinstance(value, str) else None
-        ref = resolve_reference(
+        ref = exact or resolve_reference(
             instruction, last, earlier, text_or_none(ctx.get("route_last_answer")),
             list_refs   = [r for r in (ctx.get("route_list_results") or []) if isinstance(r, dict)],
             list_answer = text_or_none(ctx.get("route_list_answer")),

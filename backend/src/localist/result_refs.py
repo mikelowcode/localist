@@ -74,6 +74,11 @@ def _header_title_source(block: str) -> tuple[str, str]:
     return title, source
 
 
+# "453 points, 116 comments" in a Hacker News result (a follow-up button
+# offers the comments only when there are some).
+_COMMENT_COUNT_RE = re.compile(r"\b(\d+) comments?\b")
+
+
 def extract_refs(tool_results: Iterable[Any]) -> list[dict[str, str]]:
     """
     References from one turn's tool results (ToolResult-like objects with
@@ -84,7 +89,7 @@ def extract_refs(tool_results: Iterable[Any]) -> list[dict[str, str]]:
     refs: list[dict[str, str]] = []
     seen: set[str] = set()
 
-    def add(title: str, url: str, source: str, tool: str) -> None:
+    def add(title: str, url: str, source: str, tool: str, comments: str = "") -> None:
         url = strip_tracking_params(url)
         if not url or url in seen or len(refs) >= MAX_REFS_PER_TURN:
             return
@@ -94,6 +99,7 @@ def extract_refs(tool_results: Iterable[Any]) -> list[dict[str, str]]:
             "url":    url,
             "source": source[:60],
             "tool":   tool,
+            **({"comments": comments} if comments else {}),
         })
 
     for r in tool_results:
@@ -105,7 +111,11 @@ def extract_refs(tool_results: Iterable[Any]) -> list[dict[str, str]]:
             url_match = _URL_LINE_RE.search(block)
             if url_match:
                 title, source = _header_title_source(block)
-                add(title, url_match.group(1), source, tool)
+                count = (
+                    _COMMENT_COUNT_RE.search(block)
+                    if tool.startswith("hacker_news") or source == "Hacker News" else None
+                )
+                add(title, url_match.group(1), source, tool, count.group(1) if count else "")
         fetched_title = _FETCH_TITLE_RE.search(text)
         fetched_url = _FETCH_SOURCE_RE.search(text)
         if fetched_title and fetched_url:
@@ -315,6 +325,25 @@ def looks_like_reference(instruction: str) -> bool:
         or _MORE_ABOUT_RE.search(text)
         or _COMMENTS_RE.search(text)
     )
+
+
+_EXACT_FOLLOW_UP_RE = re.compile(
+    r"^\s*(?:tell me more about|summarize the comments on)\s+(.+?)\s*$", re.IGNORECASE | re.DOTALL,
+)
+
+
+def exact_title_ref(refs: list[dict[str, str]], instruction: str) -> dict[str, str] | None:
+    """The earlier result whose whole title follows "Tell me more about" or
+    "Summarize the comments on": what a follow-up button sends
+    (suggestions.py). The title may hold any routing word ("Tell HN: …",
+    "… California Highway Patrol …"), so this is checked before keywords."""
+    match = _EXACT_FOLLOW_UP_RE.match(instruction or "")
+    if match is None:
+        return None
+    named = " ".join(match.group(1).split()).lower()
+    if len(named.split()) < 3:
+        return None
+    return next((r for r in refs if " ".join(r.get("title", "").split()).lower() == named), None)
 
 
 _POINTER_WORDS: frozenset[str] = frozenset({

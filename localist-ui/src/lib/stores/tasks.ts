@@ -24,6 +24,13 @@ export interface PendingDiff {
   status: 'pending' | 'applied';
 }
 
+// A button that sends `instruction` as a normal message: follow-ups under
+// a reply (backend suggestions.py, §7.40) and the starters in a new chat.
+export interface Suggestion {
+  label:       string;
+  instruction: string;
+}
+
 export interface Task {
   task_id: string;
   instruction: string;
@@ -53,6 +60,7 @@ export interface Task {
     route?:            string;
     grounded?:         boolean;
     file_op_deferred?: boolean;
+    suggestions?:      Suggestion[];
     pending_diffs?:    PendingDiff[];
     // Ollama hybrid inference (backend §16.37): which tier answered this
     // reply. swapped = this turn moved the conversation to cloud;

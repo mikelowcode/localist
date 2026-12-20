@@ -61,6 +61,7 @@ from .builtin_docs import (
 from .setup_help import HelpAnswer, answer_command, answer_without_model, docs_query
 from .paths import get_backend_root
 from .news_targets import is_daily_brief_request
+from .suggestions import build_suggestions
 from .result_refs import extract_refs, github_repo_from_url, hn_story_id, looks_like_reference
 from .prompt_builder import PromptBuilder, Turn, EpisodeBullet, RagSource, UserProfileFact, GraphQueryResult, GraphNeighborhood, GraphLinkEntry, WorkingMemoryState
 from .context_profile import profile_for
@@ -3100,6 +3101,10 @@ class ControllerAgent:
                 for ref in task.context.get("result_refs") or []
             ]
 
+        suggestions = self._suggestions(task, plan, answer, workflow_steps, r.diagnostics)
+        if suggestions:
+            metadata["suggestions"] = suggestions
+
         return ControllerResult(
             task_id  = task.task_id,
             status   = TaskStatus.COMPLETE,
@@ -3107,6 +3112,46 @@ class ControllerAgent:
             sources  = sources,
             metadata = metadata,
         )
+
+    def _suggestions(
+        self,
+        task:           Task,
+        plan:           "RoutingPlan",
+        answer:         str,
+        workflow_steps: list[dict[str, Any]] | None,
+        diagnostics:    dict[str, Any],
+    ) -> list[dict[str, str]]:
+        """The reply's follow-up buttons (suggestions.py). Each is previewed
+        against this turn's own results, which is what the next turn will
+        find in the conversation log. [] after a failed answer. Never
+        raises: buttons must not cost the user a reply."""
+        if diagnostics.get("non_answer_reason") and not diagnostics.get("non_answer_recovered"):
+            return []
+        try:
+            refs = list(task.context.get("result_refs") or [])
+            routed = [{k: v for k, v in ref.items() if k != "comments"} for ref in refs]
+            context = {
+                "route_last_results": routed, "route_last_answer": answer,
+                "route_list_results": routed if len(routed) >= 2 else [],
+                "route_list_answer": answer, "route_earlier_results": routed,
+            }
+            return build_suggestions(
+                instruction  = task.instruction,
+                answer       = answer,
+                tools        = plan.tools_to_call,
+                refs         = refs,
+                daily_brief  = bool(task.context.get("daily_brief")),
+                earlier_ref  = plan.earlier_ref or None,
+                fetch_failed = any(
+                    str(s.get("tool_name", "")).startswith("url_fetch")
+                    and (not s.get("success") or s["tool_name"] == "url_fetch:search_fallback")
+                    for s in workflow_steps or []
+                ),
+                preview      = lambda text: self._planner.preview_route(text, dict(context)),
+            )
+        except Exception as exc:
+            logger.warning("_suggestions: skipped (%s).", exc)
+            return []
 
     def _build_wiki_diff_result(
         self,

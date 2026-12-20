@@ -4,7 +4,7 @@ title: A tour of the Localist app and its Settings page
 description: What's where in the Localist app, and what's in the Settings page (General and Advanced tabs). Also Chat with the Live Feed, the Memory, Episodes and Files tabs, and Compose Mode.
 tags: [localist, user-interface, settings, compose-mode, sidebar]
 created: 2026-12-09
-updated: 2026-12-10
+updated: 2026-12-20
 ---
 
 ## Sidebar
@@ -22,6 +22,14 @@ Replies stream in, with math rendering, a route label (such as "P4 · Vault" or 
 and source chips. Edit any reply in place and **Save as** a `.md` or `.txt` file. **Compose Mode**
 gathers pieces of several replies into one document in a side panel and saves it as one file. You
 can attach files to a message. The **Live Feed** panel sits on the right.
+
+**Follow-up buttons.** Under the latest reply, up to 3 buttons suggest what to ask next, such as
+"Tell me more about <story>", "Summarize the comments on <story>", "Summarize the README of
+owner/repo" or "Daily news brief". Click one to send it at once. With the chat box empty, the box
+shows the first suggestion: press **Tab** to put it in the box without sending, or **Esc** to skip
+it. A new chat starts with buttons too, "Daily news brief" first. The buttons are chosen by
+Localist from the results it found, not written by the model, and each is checked to reach the tool
+it names.
 
 ## Settings → General
 

@@ -1888,3 +1888,64 @@ These are the UI side of §26.10. A new user never has to copy and paste a comma
   - turn 1728's `[[localist-planner-routing]]` became a `/docs` link;
   - `/files`, placeholders and an attribute-injection string stayed plain.
 - Clicking in the app is checked by the user in the rebuilt draft DMG.
+
+### 7.40 Follow-up Buttons, Tab to Fill, and New-Chat Starters (2026-12-20)
+
+Phase C of `PLAN_news_brief_and_followups.md` (v0.2.0). Replies already ended with "you can ask me to
+search for "X"", but that wording often runs no tool when typed back. Buttons now offer follow-ups
+that do.
+
+- **Built in code, not by the model** (`backend/src/localist/suggestions.py`, no inference).
+  `ControllerAgent._suggestions` adds up to 3 `{label, instruction}` to `metadata.suggestions`,
+  best first, from:
+  1. an article that couldn't be read → "Do a web search for <title>";
+  2. a quoted search the reply offers ("search for "X"", or a quoted "search Hacker News for X") →
+     "Do a web search for X" (or "Search Hacker News/Wikipedia for X"); other quotes, such as
+     "provide the remaining 3 items", give none;
+  3. with 2 or more results: "Tell me more about <whole title>" (at most 2, from different outlets,
+     skipping outlets Localist can't read: Washington Post, Axios, WSJ, FT, NYT, Bloomberg,
+     Economist, Reuters) and "Summarize the comments on <title>" for a Hacker News story whose
+     result shows comments (`result_refs.extract_refs` now keeps an optional `comments` count).
+     The brief offers one story and one discussion;
+  4. a GitHub repo found but not read → "Summarize the README of owner/repo";
+  5. last, on a news reply that wasn't the brief → "Daily news brief".
+  None after a failed answer (`non_answer_reason` without recovery), and none that repeat the
+  question. `_build_conversational_result` runs twice per turn, so this is deterministic.
+- **Checked before showing.** Each instruction goes through `Planner.preview_route` with this turn's
+  results as the earlier results. That runs the wording-only priorities (P0 to P3-wikipedia, now
+  `_route_deterministic`, shared with `route()`) plus the web-search keywords, and records nothing.
+  A button is kept only if it reaches the tool it names and, for a story, the same `earlier_ref`
+  link.
+- **Whole titles route exactly** (`result_refs.exact_title_ref`). "Tell me more about" or
+  "Summarize the comments on" followed by an earlier item's whole title (3+ words) is that item,
+  checked before the keyword guards of P3-earlier. Without it, 4 of 15 live brief headlines lost
+  their button to words like "Tell HN" or "California Highway Patrol".
+- **Query cleanup.** "do a web search for " joins the web-search filler prefixes, so only X is
+  searched.
+- **UI** (`ChatPanel.svelte`).
+  - Buttons sit under the latest completed reply only, sent through `runCommand` →
+    `submitInstruction` as if typed, then focus returns to the input box. They're disabled
+    during a send, and the list scrolls once more when they appear.
+  - Labels are clipped to 60 characters; the full instruction is the tooltip and what's sent.
+  - **New chat:** the empty state shows starters (`src/lib/data/starters.ts`): Daily news brief,
+    Hacker News front page, List my wiki files, Setup help (`/help`). Each routes by wording alone
+    (`test_new_chat_starters_route`).
+  - **Tab:** with the box empty, the placeholder shows the first suggestion and Tab fills it without
+    sending; the hint line reads "Tab to use the suggestion · Esc to skip it". Escape restores the
+    normal placeholder until the suggestion changes. With text in the box, or after Escape, and
+    with Shift+Tab, focus moves as usual.
+  - Buttons are saved with the reply (chat_turns metadata), so they return when a conversation is
+    reopened. `Task.metadata.suggestions` and a `Suggestion` type are in `tasks.ts`.
+- **Tips.** A `follow-up-buttons` entry.
+
+*Verified (2026-12-20).*
+- Backend suite 3521 passed; `npm run check` clean.
+- Live brief (California, Technology, Science): all 15 stories gave a button that routes to the
+  right story.
+- The real UI in WebKit (Playwright), scratch DB, gemma4:31b-cloud: starters and placeholder, Tab
+  fill, Tab after text and after Escape, Shift+Tab, click sends at once, no buttons while running,
+  buttons after the brief (a story and a Hacker News discussion), each click reaching
+  `hacker_news_search` / `url_fetch` with the right story, the US reply ending with "Daily news
+  brief", buttons only on the latest reply, buttons after reload, and the scroll.
+- Not checked: the packaged app.
+
