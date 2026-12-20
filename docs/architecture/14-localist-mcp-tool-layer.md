@@ -3231,3 +3231,46 @@ Known limits: statewide stories whose title doesn't name the state are missed. S
 me more" (washingtonpost.com timed out); the reply says so.
 
 Tests: `tests/tools/test_news_digest.py`, `tests/tools/test_news_brief.py`.
+
+### 14.43 End-to-End Replay for v0.2.0 (2026-12-20)
+
+`PLAN_news_brief_and_followups.md` Phase D. Scratch copy of the packaged DB and wiki with the state set to
+California (the user's choice; the live setting still held a town), real localist-mcp, NewsAPI, Brave, Algolia
+and GitHub, about 40 s between turns, 2 minutes between runs. Models: `gemma4:31b-cloud` with hybrid off, and
+`gemma4:12b-mlx` with hybrid on (cap 4,000). Each button turn sent the first non-brief suggestion the previous
+reply offered.
+
+**Brief set** (one conversation):
+
+| # | Turn | 31b-cloud | 12B |
+|---|---|---|---|
+| 1 | daily news brief | brief: 7 sections, 17 stories, 8 outlets; 2 buttons | same; 31 s (model load) |
+| 2 | Give me my daily news brief | brief (cached) | brief (cached) |
+| 3 | What's in today's daily news brief? | brief (cached) | brief (cached) |
+| 4 | What's happening in the news today? | `news_search` → Brave fallback (unchanged wording, §14.41) | same |
+| 5 | What are the top US stories today? | top headlines, 3 buttons ending "Daily news brief" | same |
+| 6 | (button) Tell me more about France deploys 70,000 police… | `url_fetch` of that Al Jazeera article | same |
+| 7 | Summarize the comments on the first Hacker News story | **wrong:** searched "Summarize the comments on the first" | same |
+| 8 | (button) Summarize the comments on <story from 7> | `hacker_news_search` pinned; real comments | same |
+
+Every brief stated each story's age and called none current. Cloud replies took 2 to 4 s; the 12B 11 to 19 s
+after loading.
+
+**v0.1.12 set of 15** (§14.40): the same tools as §14.40 on both models, 15/15. Turn 6 ("the second one") on
+the 12B picked the Axios story, which refused the fetch (403); the reply said so and the button offered a web
+search for its title. Turn 7 (Gemini Helium) ran no tool and claimed no search; on cloud, the reply's quoted
+offer became a "Do a web search for Google Gemini Helium" button.
+
+**Fixed after the replay:**
+- **Turn 7 of the brief set.** The top-headlines reply between the brief and the request was the newest list,
+  and it has no Hacker News section. `_route_result_refs(…, instruction)` now takes, for a section ordinal,
+  the newest list whose answer has that section (`result_refs.answer_has_section`).
+- **Homepage buttons.** Turn 4's Brave results included nbcnews.com and cbsnews.com home pages, offered as "Tell
+  me more about NBC News - Breaking Headlines…". Buttons now skip links `news_pick.is_section_page` calls a home
+  or section page, the same test the brief uses.
+- **No README button after "Look up its repo on GitHub".** An exact `repo:` lookup leaves no result refs.
+  `build_suggestions` now also takes the repo the GitHub tool confirmed (`github_confirmed_repo`).
+
+Re-checked live on 31b-cloud (7 turns): "the first Hacker News story" after a top-headlines reply opened the
+brief's first Hacker News thread; turn 4 offered only "Daily news brief"; "Look up its repo on GitHub" offered
+"Summarize the README of sergiotapia/magnetissimo", which read it. Backend suite: 3524 passed.

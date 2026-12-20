@@ -1098,6 +1098,22 @@ results (`_route_result_refs`: `route_last_results`/`route_last_answer`, `route_
 request might point back, and removes them after routing. "Tell me more about rust" with nothing matching
 is unchanged.
 
+**Broad news, whole titles and button checks (2026-12-20, `PLAN_news_brief_and_followups.md`, v0.2.0).**
+- **"Daily news brief"** needs no planner change: "news" already routes it to P3-news, and the dispatcher
+  runs the pooled brief for that phrase (§14.41, §14.42). Other ways of asking for the day's news route as
+  before. A new chat offers the phrase as its first button (§7.40).
+- **Section ordinals** ("the first Hacker News story") count inside the named section of the answer
+  (`result_refs.section_ordinal`, §14.42) and, like plain ordinals, override the keyword stand-down.
+- **Whole titles.** "Tell me more about" or "Summarize the comments on" followed by an earlier result's
+  whole title (3+ words, `result_refs.exact_title_ref`) resolves to that result before the keyword and
+  URL/file guards, so a headline such as "Tell HN: …" or "… California Highway Patrol …" isn't taken for a
+  Hacker News or web-search request. In the live brief, 4 of 15 headlines had been misrouted this way.
+- **`Planner.preview_route(instruction, context)`**: the plan a follow-up button would get, used to check
+  each button before it is shown (§7.40). It runs `_route_deterministic`, which is P0 to P3-wikipedia,
+  shared with `route()`, then the plain web-search keyword check, and returns None for anything that would
+  need the semantic gates or a model call. It records nothing (`tools_fired` stays as it was), so it can't
+  change the next turn's routing.
+
 ### 4.7 Gemma 4B Behavioral Constraints
 
 Live testing revealed several behavioral constraints of `gemma-4-e4b-it-4bit`

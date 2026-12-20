@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Iterable
 
+from .mcp_server.news_pick import is_section_page
 from .result_refs import github_repo_from_url, is_hacker_news_ref
 
 MAX_SUGGESTIONS: int = 3
@@ -93,6 +94,7 @@ def build_suggestions(
     earlier_ref: dict[str, str] | None,
     fetch_failed: bool,
     preview:     Callable[[str], Any],
+    github_repo: str | None = None,
 ) -> list[dict[str, str]]:
     """
     Up to MAX_SUGGESTIONS {"label", "instruction"} for one reply, best first.
@@ -100,6 +102,8 @@ def build_suggestions(
     refs         : this turn's tool results (result_refs.extract_refs).
     earlier_ref  : the earlier story this turn was about, if any.
     fetch_failed : that story's page couldn't be read.
+    github_repo  : the repo a GitHub tool confirmed this turn; an exact
+                   lookup ("repo:owner/name") leaves no refs.
     preview      : instruction -> the plan it would get (tools_to_call,
                    earlier_ref), or None.
     """
@@ -137,6 +141,9 @@ def build_suggestions(
         stories = [
             r for r in refs
             if news and r not in hacker_news and _readable(r["url"]) and not github_repo_from_url(r["url"])
+            # A site's home or section page ("NBC News - Breaking Headlines")
+            # isn't a story to tell more about.
+            and not is_section_page(r["url"])
         ]
         discussed = [r for r in hacker_news if (r.get("comments") or "0") != "0"]
         # The brief spans subjects: one story and one discussion before a
@@ -159,7 +166,7 @@ def build_suggestions(
                     budget -= 1
 
     if tools & {"github_search", "hacker_news_search"} and "github_read" not in tools:
-        repo = next((r for r in map(lambda ref: github_repo_from_url(ref["url"]), refs) if r), None)
+        repo = github_repo or next((r for r in map(lambda ref: github_repo_from_url(ref["url"]), refs) if r), None)
         if repo and len(chosen) < room:
             add(f"Summarize the README of {repo}", "github_read")
 

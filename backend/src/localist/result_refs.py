@@ -312,6 +312,12 @@ def _section_answer(answer: str, heading: str) -> str | None:
     return None if part is None else "\n".join(part)
 
 
+def answer_has_section(answer: str, heading: str) -> bool:
+    """Whether the answer has a heading matching `heading` (a section_ordinal
+    pattern)."""
+    return _section_answer(answer, heading) is not None
+
+
 def looks_like_reference(instruction: str) -> bool:
     """Whether a request might point at an earlier result: an ordinal, a
     definite "that/the … story/article/repo", "tell me more about X" or a

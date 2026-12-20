@@ -520,6 +520,32 @@ class TestControllerEarlierRoute:
         )
         assert ref["url"] == "https://e.com/3"
 
+    def test_section_ordinal_looks_past_a_later_list(self):
+        """2026-12-20 replay: after the brief, a top-headlines reply came
+        between it and "the first Hacker News story"."""
+        brief_refs = [
+            {"title": "Iran blockade strains Navy", "url": "https://e.com/navy", "source": "NBC", "tool": "news_search:daily_brief"},
+            {"title": "Block Anthropic traffic from your websites", "url": "https://news.ycombinator.com/item?id=77",
+             "source": "Hacker News", "tool": "news_search:daily_brief"},
+        ]
+        brief = "## US\n\n• Iran blockade strains Navy\n\n## Hacker News\n\n• Block Anthropic traffic from your websites"
+        memory = MagicMock()
+        memory.get_context_window.return_value = [
+            {"role": "agent", "content": brief, "metadata": {"result_refs": brief_refs}},
+            {"role": "user", "content": "What are the top US stories today?", "metadata": {}},
+            {"role": "agent", "content": _LAST_ANSWER, "metadata": {"result_refs": _LAST}},
+        ]
+        text = "Summarize the comments on the first Hacker News story"
+        found = _route_result_refs(memory, "c1", text)
+        assert found["list_answer"] == brief
+        ref = resolve_reference(
+            text, found["last_results"], found["earlier_results"], found["last_answer"],
+            list_refs=found["list_results"], list_answer=found["list_answer"],
+        )
+        assert ref["url"] == "https://news.ycombinator.com/item?id=77"
+        # Without a section, ordinals still count the newest list.
+        assert _route_result_refs(memory, "c1", "the second one")["list_results"] == _LAST
+
     def test_no_refs_is_empty(self):
         memory = MagicMock()
         memory.get_context_window.return_value = [{"role": "agent", "content": "a", "metadata": {}}]

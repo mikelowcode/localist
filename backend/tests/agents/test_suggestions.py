@@ -22,9 +22,9 @@ def ref(title, url, source, tool="news_search", **extra):
 
 
 NETANYAHU = ref("Thousands protest Netanyahu budget vote in Tel Aviv",
-                "https://apnews.com/article/netanyahu-budget", "AP News")
-STORM = ref("Atmospheric river soaks Northern California", "https://kqed.org/news/storm", "KQED")
-WAPO = ref("Senate leaders reach spending deal", "https://www.washingtonpost.com/senate-deal", "Washington Post")
+                "https://apnews.com/article/netanyahu-budget-vote-protest-4f2a", "AP News")
+STORM = ref("Atmospheric river soaks Northern California", "https://kqed.org/news/2026/12/20/atmospheric-river-soaks-northern-california", "KQED")
+WAPO = ref("Senate leaders reach spending deal", "https://www.washingtonpost.com/politics/2026/12/20/senate-spending-deal", "Washington Post")
 HN = ref("TrueSkill 2: a better ranking system", "https://news.ycombinator.com/item?id=4242",
          "Hacker News", "hacker_news_search", comments="116")
 HN_QUIET = ref("A tiny static site generator", "https://news.ycombinator.com/item?id=4343",
@@ -128,6 +128,21 @@ class TestBuildSuggestions:
             "Summarize the README of ggml-org/llama.cpp"]
         assert suggest(planner, refs=[REPO, REPO2], tools=("github_search", "github_read")) == []
 
+    def test_home_pages_are_not_stories(self, planner):
+        nbc = ref("NBC News - Breaking Headlines and Video Reports", "https://www.nbcnews.com/", "NBC News")
+        cbs = ref("CBS News | Breaking News, Top Stories", "https://www.cbsnews.com/us/", "CBS News")
+        assert suggest(planner, refs=[nbc, cbs, STORM]) == [f"Tell me more about {STORM['title']}", "Daily news brief"]
+
+    def test_confirmed_repo_offers_its_readme(self, planner):
+        """2026-12-20 replay: "Look up its repo on GitHub" was an exact
+        repo: lookup, which leaves no refs."""
+        context = context_for([])
+        out = build_suggestions(
+            instruction="Look up its repo on GitHub", answer="", tools=["github_search"], refs=[], daily_brief=False,
+            earlier_ref=None, fetch_failed=False, github_repo="sergiotapia/magnetissimo",
+            preview=lambda t: planner.preview_route(t, dict(context)))
+        assert [s["instruction"] for s in out] == ["Summarize the README of sergiotapia/magnetissimo"]
+
     def test_no_tools_no_buttons(self, planner):
         assert suggest(planner, tools=(), answer="Paris is the capital of France.") == []
 
@@ -140,7 +155,7 @@ class TestBuildSuggestions:
         "Read the latest file format news",
     ])
     def test_headline_with_routing_words_keeps_its_button(self, planner, title):
-        story = ref(title, "https://example.com/s", "Example")
+        story = ref(title, "https://example.com/news/2026/12/20/story-123", "Example")
         assert suggest(planner, refs=[story, STORM])[0] == f"Tell me more about {title}"
 
     @pytest.mark.parametrize("title", [
@@ -161,7 +176,7 @@ class TestBuildSuggestions:
 
     def test_long_title_label_is_clipped(self, planner):
         long = ref("Thousands protest Netanyahu budget vote in Tel Aviv as coalition partners threaten "
-                   "to leave the government over conscription", "https://apnews.com/x", "AP News")
+                   "to leave the government over conscription", "https://apnews.com/article/netanyahu-budget-vote-coalition-9b1c", "AP News")
         context = context_for([long, STORM])
         out = build_suggestions(
             instruction="news", answer="", tools=["news_search"], refs=[long, STORM], daily_brief=False,

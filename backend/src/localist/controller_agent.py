@@ -62,7 +62,10 @@ from .setup_help import HelpAnswer, answer_command, answer_without_model, docs_q
 from .paths import get_backend_root
 from .news_targets import is_daily_brief_request
 from .suggestions import build_suggestions
-from .result_refs import extract_refs, github_repo_from_url, hn_story_id, looks_like_reference
+from .result_refs import (
+    answer_has_section, extract_refs, github_repo_from_url, hn_story_id, looks_like_reference,
+    section_ordinal,
+)
 from .prompt_builder import PromptBuilder, Turn, EpisodeBullet, RagSource, UserProfileFact, GraphQueryResult, GraphNeighborhood, GraphLinkEntry, WorkingMemoryState
 from .context_profile import profile_for
 from .omlx_runtime_client import OMLXRuntimeClient
@@ -738,7 +741,7 @@ def _build_main_prompt(
     return system_prompt, user_prompt, turns
 
 
-def _route_result_refs(memory: _AnyMemory, mem_key: str) -> dict[str, Any]:
+def _route_result_refs(memory: _AnyMemory, mem_key: str, instruction: str = "") -> dict[str, Any]:
     """For Priority 3-earlier (Phase C of PLAN_followups_and_history.md),
     from the last _EARLIER_RESULT_TURNS answers:
 
@@ -752,6 +755,10 @@ def _route_result_refs(memory: _AnyMemory, mem_key: str) -> dict[str, Any]:
       earlier_results             — all of them, as _conversation_result_refs
                                     gives them.
 
+    For a section ordinal ("the first Hacker News story"), list_results is
+    the newest answer that has that section, if any (2026-12-20 replay: a
+    top-headlines reply after the brief hid the brief's Hacker News section).
+
     {} when there are none. Never raises."""
     try:
         entries = memory.get_context_window(task_id=mem_key, limit=200)
@@ -759,6 +766,7 @@ def _route_result_refs(memory: _AnyMemory, mem_key: str) -> dict[str, Any]:
         logger.debug("_route_result_refs: log read failed (%s).", exc)
         return {}
     found: dict[str, Any] = {}
+    section = section_ordinal(instruction)
     turns = 0
     for entry in reversed(entries):
         if entry.get("role") != "agent":
@@ -775,9 +783,12 @@ def _route_result_refs(memory: _AnyMemory, mem_key: str) -> dict[str, Any]:
             found["last_results"] = refs
             found["last_answer"] = _logged_answer_text(entry.get("content"))
         if len(refs) >= 2:
-            found["list_results"] = refs
-            found["list_answer"] = _logged_answer_text(entry.get("content"))
-            break
+            answer = _logged_answer_text(entry.get("content"))
+            if "list_results" not in found:
+                found["list_results"], found["list_answer"] = refs, answer
+            if section is None or answer_has_section(answer, section[1]):
+                found["list_results"], found["list_answer"] = refs, answer
+                break
     if found:
         found["earlier_results"] = _conversation_result_refs(memory, mem_key)
     return found
@@ -1781,7 +1792,7 @@ class ControllerAgent:
         # earlier results, read only when the request looks like it points
         # at one ("the second one", "that story", "tell me more about X").
         if memory is not None and key and looks_like_reference(instruction):
-            for name, value in _route_result_refs(memory, key).items():
+            for name, value in _route_result_refs(memory, key, instruction).items():
                 context[f"route_{name}"] = value
         try:
             return self._planner.route(instruction=instruction, context=context)
@@ -3148,6 +3159,7 @@ class ControllerAgent:
                     for s in workflow_steps or []
                 ),
                 preview      = lambda text: self._planner.preview_route(text, dict(context)),
+                github_repo  = task.context.get("github_confirmed_repo") or None,
             )
         except Exception as exc:
             logger.warning("_suggestions: skipped (%s).", exc)

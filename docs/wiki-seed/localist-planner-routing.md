@@ -4,7 +4,7 @@ title: How the Localist Planner decides how to handle your message (routing prio
 description: How Localist decides what to do with each question. A fixed, priority-ordered list of rules (P0 to P6, starting with slash commands like /research) that never calls a model. The first rule that matches wins, and the reply's label names it, like "P4 · Vault". The slash commands are /research, /wikipedia, /files, /chart, /help and /docs.
 tags: [localist, planner, routing, priorities, slash-commands]
 created: 2026-12-09
-updated: 2026-12-10
+updated: 2026-12-20
 ---
 
 Routing is deterministic: the same message always takes the same route. The rules are checked in
@@ -36,5 +36,9 @@ this order, and the first match wins.
 - **P6 · Inference:** otherwise, the model answers from its own knowledge and recent turns.
 
 Wording matters: "look up …" forces a web search; "check the wiki" forces document retrieval.
+**"Daily news brief"** gets the pooled brief: several sources, in sections, using the settings in
+Settings → Advanced → Daily News Brief. "Tell me more about the second one", "the first Hacker News
+story" or "tell me more about" plus a headline open an item Localist showed you. The buttons under
+a reply are checked against these same rules, so each one reaches the tool it names.
 
 Related: [[localist-request-flow]], [[localist-document-retrieval]], [[localist-tools]].
