@@ -13,7 +13,7 @@ import pytest
 
 from localist.mcp_tool_dispatcher import MCPToolDispatcher
 from localist.planner import Planner
-from localist.suggestions import build_suggestions, offered_searches
+from localist.suggestions import build_suggestions, offered_searches, request_subject
 from tests.support import make_runtime
 
 
@@ -29,6 +29,8 @@ HN = ref("TrueSkill 2: a better ranking system", "https://news.ycombinator.com/i
          "Hacker News", "hacker_news_search", comments="116")
 HN_QUIET = ref("A tiny static site generator", "https://news.ycombinator.com/item?id=4343",
                "Hacker News", "hacker_news_search", comments="0")
+FRANCE = ref("France deploys 70,000 police nationwide ahead of cost-of-living protests",
+             "https://www.aljazeera.com/news/2026/12/19/france-deploys-police-nationwide-ahead-of-protests", "Al Jazeera")
 REPO = ref("ggml-org/llama.cpp", "https://github.com/ggml-org/llama.cpp", "GitHub", "github_search")
 REPO2 = ref("ollama/ollama", "https://github.com/ollama/ollama", "GitHub", "github_search")
 
@@ -48,12 +50,12 @@ def context_for(refs, answer=""):
 
 
 def suggest(planner, *, refs=(), answer="", tools=("news_search",), instruction="Top US stories",
-            daily_brief=False, earlier_ref=None, fetch_failed=False):
+            daily_brief=False, earlier_ref=None, fetch_failed=False, steps=None, github_repo=None):
     refs = list(refs)
     context = context_for(refs, answer)
     out = build_suggestions(
         instruction=instruction, answer=answer, tools=tools, refs=refs, daily_brief=daily_brief,
-        earlier_ref=earlier_ref, fetch_failed=fetch_failed,
+        earlier_ref=earlier_ref, fetch_failed=fetch_failed, steps=steps, github_repo=github_repo,
         preview=lambda text: planner.preview_route(text, dict(context)),
     )
     return [s["instruction"] for s in out]
@@ -92,21 +94,25 @@ class TestOfferedSearches:
 class TestBuildSuggestions:
 
     def test_news_reply(self, planner):
-        assert suggest(planner, refs=[NETANYAHU, STORM]) == [
+        assert suggest(planner, refs=[NETANYAHU, STORM, FRANCE]) == [
             f"Tell me more about {NETANYAHU['title']}",
             f"Tell me more about {STORM['title']}",
             "Daily news brief",
         ]
 
+    def test_two_stories_are_not_broad_news(self, planner):
+        assert "Daily news brief" not in suggest(planner, refs=[NETANYAHU, STORM])
+
     def test_brief_offers_a_story_and_a_discussion_not_itself(self, planner):
         assert suggest(planner, refs=[NETANYAHU, STORM, HN], daily_brief=True) == [
             f"Tell me more about {NETANYAHU['title']}",
             f"Summarize the comments on {HN['title']}",
+            f"Tell me more about {STORM['title']}",
         ]
 
     def test_offered_searches_come_first(self, planner):
         answer = 'You can ask me to search for "Netanyahu protests" or "Gadi Eisenkot election details."'
-        assert suggest(planner, refs=[NETANYAHU, STORM], answer=answer) == [
+        assert suggest(planner, refs=[NETANYAHU, STORM, FRANCE], answer=answer) == [
             "Do a web search for Netanyahu protests",
             "Do a web search for Gadi Eisenkot election details",
             "Daily news brief",
@@ -125,13 +131,15 @@ class TestBuildSuggestions:
 
     def test_repo_readme(self, planner):
         assert suggest(planner, refs=[REPO, REPO2], tools=("github_search",)) == [
-            "Summarize the README of ggml-org/llama.cpp"]
-        assert suggest(planner, refs=[REPO, REPO2], tools=("github_search", "github_read")) == []
+            "Summarize the README of ggml-org/llama.cpp", "What's the latest release of ggml-org/llama.cpp?"]
+        assert suggest(planner, refs=[REPO, REPO2], tools=("github_search", "github_read")) == [
+            "What's the latest release of ggml-org/llama.cpp?"]
 
     def test_home_pages_are_not_stories(self, planner):
         nbc = ref("NBC News - Breaking Headlines and Video Reports", "https://www.nbcnews.com/", "NBC News")
         cbs = ref("CBS News | Breaking News, Top Stories", "https://www.cbsnews.com/us/", "CBS News")
-        assert suggest(planner, refs=[nbc, cbs, STORM]) == [f"Tell me more about {STORM['title']}", "Daily news brief"]
+        got = suggest(planner, refs=[nbc, cbs, STORM])
+        assert got == [f"Tell me more about {STORM['title']}", "Daily news brief"]
 
     def test_confirmed_repo_offers_its_readme(self, planner):
         """2026-12-20 replay: "Look up its repo on GitHub" was an exact
@@ -141,7 +149,8 @@ class TestBuildSuggestions:
             instruction="Look up its repo on GitHub", answer="", tools=["github_search"], refs=[], daily_brief=False,
             earlier_ref=None, fetch_failed=False, github_repo="sergiotapia/magnetissimo",
             preview=lambda t: planner.preview_route(t, dict(context)))
-        assert [s["instruction"] for s in out] == ["Summarize the README of sergiotapia/magnetissimo"]
+        assert [s["instruction"] for s in out] == [
+            "Summarize the README of sergiotapia/magnetissimo", "What's the latest release of sergiotapia/magnetissimo?"]
 
     def test_no_tools_no_buttons(self, planner):
         assert suggest(planner, tools=(), answer="Paris is the capital of France.") == []
@@ -184,6 +193,122 @@ class TestBuildSuggestions:
             preview=lambda t: planner.preview_route(t, dict(context)))
         assert len(out[0]["label"]) <= 61 and out[0]["label"].endswith("…")
         assert "conscription" in out[0]["instruction"] or len(out[0]["instruction"]) > 61
+
+
+class TestEveryKindOfReply:
+    """Phase A of PLAN_followup_suggestions.md: the kinds of reply that had no
+    buttons in the first v0.2.0 session (2026-12-20), modelled on it."""
+
+    def test_single_article_offers_other_coverage_not_the_brief(self, planner):
+        newser = ref("Novel Way to Slow AI Hacks: Distract Bots With Games",
+                     "https://www.newser.com/story/401690/novel-way-to-slow-ai-hacks-distract-bots-with-games.html", "Newser")
+        got = suggest(planner, refs=[newser], instruction=f'Tell me more about this news story: "{newser["title"]}"',
+                      steps=[{"tool_name": "url_fetch", "success": True, "parameters": f"url='{newser['url']}'"}])
+        assert got == [f"Do a web search for {newser['title']}"]
+
+    def test_same_story_from_two_outlets_is_one_button(self, planner):
+        ap = ref("AI safety fears prompt second public Google engineer resignation | AP News",
+                 "https://apnews.com/article/google-engineer-resigns-fd1a6e10", "apnews.com")
+        lat = ref("Second Google engineer resigns publicly amid AI concerns - Los Angeles Times",
+                  "https://www.latimes.com/world-nation/story/2026-12-19/second-google-engineer-resigns-publicly-amid-ai-concerns",
+                  "latimes.com")
+        got = suggest(planner, refs=[ap, lat, STORM])
+        assert sum("Google engineer" in g for g in got) == 1
+
+    def test_one_story_from_three_outlets_is_a_single_article(self, planner):
+        """The Live Feed's "Tell me more about this news story" found three
+        copies of it: other coverage, not the brief."""
+        copies = [ref("Second Google engineer resigns publicly amid AI concerns - Los Angeles Times",
+                      "https://www.latimes.com/world-nation/story/2026-12-19/second-google-engineer-resigns", "latimes.com"),
+                  ref("AI safety fears prompt second public Google engineer resignation | AP News",
+                      "https://apnews.com/article/google-engineer-resigns-fd1a6e10", "apnews.com"),
+                  ref("Second Google engineer resigns publicly amid AI concerns",
+                      "https://www.sfgate.com/business/article/second-google-engineer-resigns-22588612.php", "sfgate.com")]
+        got = suggest(planner, refs=copies, instruction='Tell me more about this news story: "Second Google engineer resigns"')
+        assert "Daily news brief" not in got
+        assert got == ["Do a web search for Second Google engineer resigns publicly amid AI concerns"]
+
+    def test_stories_already_read_are_skipped(self, planner):
+        got = suggest(planner, refs=[NETANYAHU, STORM, FRANCE],
+                      steps=[{"tool_name": "url_fetch", "success": True, "parameters": f"url='{NETANYAHU['url']}'"}])
+        assert got[:2] == [f"Tell me more about {STORM['title']}", f"Tell me more about {FRANCE['title']}"]
+
+    def test_list_of_mostly_unreadable_outlets(self, planner):
+        wapo2 = ref("After years of booming business, America's breweries are tapped out",
+                    "https://www.washingtonpost.com/nation/2026/12/19/breweries-tapped-out", "The Washington Post")
+        axios = ref('"AI Chernobyl": Inside the safety brain drain', "https://www.axios.com/2026/12/19/ai-chernobyl", "Axios")
+        assert suggest(planner, refs=[WAPO, axios, FRANCE, wapo2]) == [
+            f"Tell me more about {FRANCE['title']}", "Daily news brief"]
+
+    def test_home_pages_only_still_offer_the_brief(self, planner):
+        pages = [ref("NBC News - Breaking Headlines", "https://www.nbcnews.com/", "nbcnews.com"),
+                 ref("CBS News | Breaking News", "https://www.cbsnews.com/", "cbsnews.com"),
+                 ref("World | Latest News | BBC News", "https://www.bbc.com/news/world", "bbc.com")]
+        assert suggest(planner, refs=pages, instruction="What's happening in the news today?") == ["Daily news brief"]
+
+    def test_web_search(self, planner):
+        about = ref("About us | Tracebit", "https://tracebit.com/about", "tracebit.com", "web_search")
+        home = ref("Tracebit | Detect, delay, disrupt AI attackers", "https://tracebit.com/", "tracebit.com", "web_search")
+        profile = ref("Tracebit - 2026 Company Profile, Team, Funding & Competitors - Tracxn",
+                      "https://tracxn.com/d/companies/tracebit/__y_bIiS86WSx", "tracxn.com", "web_search")
+        got = suggest(planner, refs=[about, home, profile], tools=("web_search",),
+                      instruction="Search for more details on the security company Tracebit.",
+                      steps=[{"tool_name": "url_fetch", "success": True, "parameters": f"url='{about['url']}'"}])
+        assert got == [f"Tell me more about {profile['title']}", "Find news about Tracebit"]
+
+    def test_wikipedia_article(self, planner):
+        article = ref("TrueSkill", "https://en.wikipedia.org/wiki/TrueSkill", "Wikipedia", "wikipedia_search")
+        other = ref("Eidetic memory", "https://en.wikipedia.org/wiki/Eidetic_memory", "Wikipedia", "wikipedia_search")
+        got = suggest(planner, refs=[article, other], tools=("wikipedia_search",),
+                      instruction="Search Wikipedia for details on TrueSkill.")
+        assert got == ["Find news about TrueSkill", "Do a web search for TrueSkill"]
+
+    def test_wikipedia_miss_searches_the_web(self, planner):
+        wrong = ref("Kung Fu Hustle", "https://en.wikipedia.org/wiki/Kung_Fu_Hustle", "Wikipedia", "wikipedia_search")
+        got = suggest(planner, refs=[wrong], tools=("wikipedia_search",), instruction="What does Wikipedia have on Tracebit?")
+        assert got == ["Do a web search for Tracebit", "Find news about Tracebit"]
+
+    def test_single_hacker_news_story(self, planner):
+        story = ref("Show HN: A web browser for going down rabbit holes", "https://news.ycombinator.com/item?id=50975131",
+                    "Hacker News", "hacker_news_search", comments="180")
+        got = suggest(planner, refs=[story], tools=("hacker_news_search",),
+                      instruction=f'Tell me more about this Hacker News story: "{story["title"]}"')
+        assert got == [f"Summarize the comments on {story['title']}",
+                       "Do a web search for A web browser for going down rabbit holes"]
+
+    def test_named_story_only(self, planner):
+        story = ref("Show HN: A web browser for going down rabbit holes", "https://news.ycombinator.com/item?id=50975131",
+                    "Hacker News", "hacker_news_search", comments="180")
+        other = ref("Show HN: I made a simple starter web app in Node.js", "https://news.ycombinator.com/item?id=1",
+                    "Hacker News", "hacker_news_search", comments="12")
+        got = suggest(planner, refs=[story, other], tools=("hacker_news_search",),
+                      instruction=f'Tell me more about this Hacker News story: "{story["title"]}"')
+        assert got == [f"Summarize the comments on {story['title']}",
+                       "Do a web search for A web browser for going down rabbit holes"]
+
+    def test_stories_the_reply_talks_about_come_first(self, planner):
+        answer = "* **Weather:** an atmospheric river soaks Northern California through Thursday."
+        assert suggest(planner, refs=[NETANYAHU, FRANCE, STORM], answer=answer)[0] == f"Tell me more about {STORM['title']}"
+
+    def test_after_the_comments_no_comments_button(self, planner):
+        story = {**HN, "comments": "529"}
+        got = suggest(planner, refs=[story], tools=("hacker_news_search",),
+                      instruction=f"Summarize the comments on {story['title']}")
+        assert got == ["Do a web search for TrueSkill 2: a better ranking system"]
+
+    def test_release_offers_the_readme(self, planner):
+        assert suggest(planner, tools=("github_release",), github_repo="astral-sh/uv",
+                       instruction="What's the latest release of astral-sh/uv?") == ["Summarize the README of astral-sh/uv"]
+
+    @pytest.mark.parametrize("instruction,subject", [
+        ("What does Wikipedia have on Tracebit?", "Tracebit"),
+        ("Search for more details on the cyber security company Tracebit.", "Tracebit"),
+        ("I want to know more about Google's Gemini Helium.", "Google's Gemini Helium"),
+        ("Do a web search for Tracebit's official website", "Tracebit"),
+        ("what is a good pasta recipe", ""),
+    ])
+    def test_request_subject(self, instruction, subject):
+        assert request_subject(instruction) == subject
 
 
 class TestButtonsReachTheirTool:

@@ -1949,3 +1949,40 @@ that do.
   brief", buttons only on the latest reply, buttons after reload, and the scroll.
 - Not checked: the packaged app.
 
+### 7.41 Buttons for Every Kind of Tool Reply (2026-12-20)
+
+Phase A of `PLAN_followup_suggestions.md` (v0.2.1). In the user's first v0.2.0 session only 5 of 13 replies had
+buttons, "Daily news brief" was the lone button after Live Feed articles, and one reply offered the same story
+from two outlets. `build_suggestions` (`suggestions.py`) now has one rule per kind of reply, each button still
+checked with `Planner.preview_route` (§7.40):
+
+| Reply | Buttons |
+|---|---|
+| Daily news brief | a story, a Hacker News discussion, a second story |
+| News list (2+ different stories) | "Tell me more about" up to 2 stories the reply didn't already read, from different outlets, stories the reply talks about first; "Daily news brief" last when there are 3+ different stories |
+| One article (an earlier story, a Live Feed "Tell me more about this news story", or several outlets' copies of one story) | "Do a web search for <headline>" (label "Other coverage: …"); never "Daily news brief" |
+| Hacker News | "Summarize the comments on" stories with comments (not right after their comments were summarized); for one story, a web search for its headline |
+| Web search | "Tell me more about" the best result not already read; "Find news about <names in the request>" |
+| Wikipedia article | "Find news about <article>", "Do a web search for <article>" |
+| Wikipedia miss (the article doesn't match the request's names) | "Do a web search for <names>", "Find news about <names>" |
+| GitHub release / README / repo | README / latest release / both |
+| Help, docs, setup, memory, file edits, errors, replies with no tool | none (plain replies are Phase B) |
+
+- **Which results count.** A request that names an item by its whole title ("Tell me more about this Hacker
+  News story: "…"") limits buttons to that item. Pages the turn already read (`url_fetch` steps, passed as
+  `steps`) aren't offered again. Single article versus list is decided from all results, readable or not;
+  only "Tell me more" needs a readable, non-section page.
+- **One button per story.** Two results are one story when `news_pick.same_story` says so after the outlet
+  suffix is removed ("… | AP News", "… - Los Angeles Times").
+- **Names from the request only** (`request_subject`): headlines are capitalised throughout, so names are
+  taken from the user's own words, without tool words, and a final "'s" is dropped ("Tracebit's official
+  website" -> "Tracebit").
+- **"Daily news brief"** is first only in a new chat (starters). In a conversation it is the last button,
+  only after a broad news reply: no earlier story, 3 or more different news stories (home pages count, so
+  "What's happening in the news today?" answered from home pages offers it).
+
+*Verified (2026-12-20).* Backend suite 3544 passed. The user's 13 turns from 13:14 replayed through the new
+rules from a scratch copy of the app database: every tool reply now has buttons; help and docs pages and the one
+plain reply have none. Live on a scratch DB with gemma4:31b-cloud, one turn of each kind (9 turns): every button
+reached its tool.
+

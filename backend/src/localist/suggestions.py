@@ -9,6 +9,11 @@ something Localist can't do. So buttons are built here, from what the tools
 returned and from a quoted search the reply offers, and each is kept only
 when the planner would send it to the tool it names (Planner.preview_route).
 No inference.
+
+Phase A of PLAN_followup_suggestions.md (v0.2.1, 2026-12-20): one rule per
+kind of reply, so web searches, Wikipedia, single articles, single Hacker
+News stories and GitHub releases and READMEs get buttons too; "Daily news
+brief" only after a broad news reply, last; no two buttons for one story.
 """
 
 from __future__ import annotations
@@ -16,7 +21,8 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Iterable
 
-from .mcp_server.news_pick import is_section_page
+from .mcp_server.news_pick import Story, is_section_page, same_story
+from .query_text import key_terms
 from .result_refs import github_repo_from_url, is_hacker_news_ref
 
 MAX_SUGGESTIONS: int = 3
@@ -84,17 +90,71 @@ def offered_searches(answer: str) -> list[tuple[str, str]]:
     return found
 
 
+_FETCHED_URL_RE = re.compile(r"url='([^']+)'")
+_HN_PREFIX_RE = re.compile(r"^(?:Show|Ask|Tell|Launch)\s+HN:\s*", re.IGNORECASE)
+_OUTLET_SUFFIX_RE = re.compile(r"\s+(?:[-–—|]\s+[^-–—|]{2,40})$")
+_COMMENTS_ASK_RE = re.compile(r"\b(?:comments?|discussion|thread)\b", re.IGNORECASE)
+# Tool and request words that are capitalised but name nothing.
+_NOT_A_SUBJECT: frozenset[str] = frozenset({
+    "wikipedia", "hacker", "news", "hn", "github", "search", "web", "google", "find", "tell", "show",
+    "summarize", "what", "who", "when", "where", "why", "how", "i", "please", "readme",
+})
+_MIN_STORIES_FOR_BRIEF = 3
+
+
+def _plain_title(title: str) -> str:
+    """A headline without its outlet suffix (" - Los Angeles Times") or a
+    Hacker News prefix ("Show HN: "), for a search."""
+    return _OUTLET_SUFFIX_RE.sub("", _HN_PREFIX_RE.sub("", title)).strip()
+
+
+def request_subject(instruction: str) -> str:
+    """The names in the user's own request ("What does Wikipedia have on
+    Tracebit?" -> "Tracebit"), at most 4, in order. Only names: headlines
+    are capitalised throughout, so they aren't read this way."""
+    text = instruction.strip()
+    text = text[:1].lower() + text[1:]
+    names = [t for t in key_terms(text) if t.lower() not in _NOT_A_SUBJECT][:4]
+    if names:   # "Tracebit's official website" -> "Tracebit"
+        names[-1] = re.sub(r"['’]s$", "", names[-1])
+    return " ".join(names)
+
+
+def _mentioned(title: str, answer: str) -> bool:
+    """Whether the reply talks about the story: 3 of its title's words, or
+    all of a short title's, appear in the answer."""
+    terms = _title_words(_plain_title(title))
+    found = sum(1 for t in terms if re.search(rf"\b{re.escape(t)}", answer, re.IGNORECASE))
+    return bool(terms) and found >= min(3, len(terms))
+
+
+def _title_words(title: str) -> list[str]:
+    return [w for w in re.findall(r"[A-Za-z0-9][\w'’.-]*", title) if len(w) > 3 and w.lower() not in _STOP_WORDS]
+
+
+_STOP_WORDS: frozenset[str] = frozenset(
+    "this that with from after over into says said about what will have been their there they amid ahead more than".split()
+)
+
+
+def _same_story(a: dict[str, str], b: dict[str, str]) -> bool:
+    # Without the outlet suffix, which isn't part of the story's words.
+    story = lambda r: Story(_plain_title(r["title"]), r["url"], r.get("source", ""))
+    return same_story(story(a), story(b))
+
+
 def build_suggestions(
     *,
-    instruction: str,
-    answer:      str,
-    tools:       Iterable[str],
-    refs:        list[dict[str, str]],
-    daily_brief: bool,
-    earlier_ref: dict[str, str] | None,
+    instruction:  str,
+    answer:       str,
+    tools:        Iterable[str],
+    refs:         list[dict[str, str]],
+    daily_brief:  bool,
+    earlier_ref:  dict[str, str] | None,
     fetch_failed: bool,
-    preview:     Callable[[str], Any],
-    github_repo: str | None = None,
+    preview:      Callable[[str], Any],
+    github_repo:  str | None = None,
+    steps:        list[dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
     """
     Up to MAX_SUGGESTIONS {"label", "instruction"} for one reply, best first.
@@ -102,17 +162,22 @@ def build_suggestions(
     refs         : this turn's tool results (result_refs.extract_refs).
     earlier_ref  : the earlier story this turn was about, if any.
     fetch_failed : that story's page couldn't be read.
-    github_repo  : the repo a GitHub tool confirmed this turn; an exact
-                   lookup ("repo:owner/name") leaves no refs.
     preview      : instruction -> the plan it would get (tools_to_call,
                    earlier_ref), or None.
+    github_repo  : the repo a GitHub tool confirmed this turn; an exact
+                   lookup ("repo:owner/name") leaves no refs.
+    steps        : this turn's tool steps (tool_name, parameters, success),
+                   for the pages it already read.
     """
     tools = set(tools)
     chosen: list[dict[str, str]] = []
     seen: set[str] = {instruction.strip().lower()}
+    shown_stories: list[dict[str, str]] = []
 
     def add(text: str, tool: str, ref: dict[str, str] | None = None, label: str | None = None) -> bool:
-        if text.lower() in seen:
+        if len(chosen) >= room or text.lower() in seen:
+            return False
+        if ref is not None and any(_same_story(ref, other) for other in shown_stories):
             return False
         plan = preview(text)
         if plan is None or tool not in plan.tools_to_call:
@@ -120,57 +185,124 @@ def build_suggestions(
         if ref is not None and (plan.earlier_ref or {}).get("url") != ref["url"]:
             return False
         seen.add(text.lower())
+        if ref is not None:
+            shown_stories.append(ref)
         chosen.append({"label": _label(label or text), "instruction": text})
         return True
 
+    def web_search(subject: str, label_prefix: str = "Search the web") -> bool:
+        subject = _clip(subject, _TITLE_CHARS)
+        return bool(subject) and add(f"Do a web search for {subject}", "web_search", label=f"{label_prefix}: {subject}")
+
+    fetched = {
+        m.group(1).rstrip("/")
+        for s in steps or [] if str(s.get("tool_name", "")).startswith("url_fetch") and s.get("success")
+        for m in [_FETCHED_URL_RE.search(str(s.get("parameters", "")))] if m
+    }
+    not_read = lambda r: r["url"].rstrip("/") not in fetched
+    # A request that names an item by its title ("Tell me more about this
+    # Hacker News story: "…"") is about that item, not the rest of the search.
+    named = [r for r in refs if len(r["title"].split()) >= 3 and r["title"].lower() in instruction.lower()]
+    if named:
+        refs = named
+    # Stories the reply talks about first, then the rest in result order.
+    refs = sorted(refs, key=lambda r: not _mentioned(r["title"], answer))
+    hacker_news = [r for r in refs if is_hacker_news_ref(r)]
+    articles = [
+        r for r in refs
+        if r not in hacker_news and not github_repo_from_url(r["url"]) and "wikipedia.org/" not in r["url"]
+        and _readable(r["url"]) and not is_section_page(r["url"])
+    ]
     news = "news_search" in tools
-    offer_brief = news and not daily_brief
-    room = MAX_SUGGESTIONS - (1 if offer_brief else 0)
+    story_refs = [r for r in articles if str(r.get("tool", "")).startswith("news_search")]
+    # Every news result, readable or not: whether the reply was a list or
+    # one article doesn't depend on which pages Localist can open.
+    news_results = [r for r in refs if str(r.get("tool", "")).startswith("news_search") and r not in hacker_news]
+    # Distinct stories: three outlets' copies of one story are one article.
+    distinct: list[dict[str, str]] = []
+    for r in [r for r in refs if r not in hacker_news]:
+        if not any(_same_story(r, d) for d in distinct):
+            distinct.append(r)
+    single_article = bool(earlier_ref) or len(distinct) == 1
+    broad_news = (
+        news and not daily_brief and not single_article
+        and len([d for d in distinct if d in news_results]) >= _MIN_STORIES_FOR_BRIEF
+    )
+    room = MAX_SUGGESTIONS - (1 if broad_news else 0)
+    subject = request_subject(instruction)
 
     # The page couldn't be read: look for the story elsewhere.
     if fetch_failed and earlier_ref and earlier_ref.get("title"):
-        add(f"Do a web search for {_clip(earlier_ref['title'], _TITLE_CHARS)}", "web_search",
-            label=f"Search the web: {earlier_ref['title']}")
+        web_search(_plain_title(earlier_ref["title"]))
 
     for text, tool in offered_searches(answer):
         add(text, tool)
 
-    # One result means the reply was already about that story.
-    if len(refs) >= 2:
-        hacker_news = [r for r in refs if is_hacker_news_ref(r)]
-        stories = [
-            r for r in refs
-            if news and r not in hacker_news and _readable(r["url"]) and not github_repo_from_url(r["url"])
-            # A site's home or section page ("NBC News - Breaking Headlines")
-            # isn't a story to tell more about.
-            and not is_section_page(r["url"])
-        ]
-        discussed = [r for r in hacker_news if (r.get("comments") or "0") != "0"]
-        # The brief spans subjects: one story and one discussion before a
-        # second story. The second comes from another outlet.
-        story_budget, comment_budget = (1, 1) if discussed else (2, 0)
-        if not stories:
-            comment_budget = 2
-        used_sources: set[str] = set()
-        for group, budget, verb, tool in (
-            (stories, story_budget, "Tell me more about", "url_fetch"),
-            (discussed, comment_budget, "Summarize the comments on", "hacker_news_search"),
-        ):
+    discussed = [
+        r for r in hacker_news
+        if (r.get("comments") or "0") != "0"
+        and not (_COMMENTS_ASK_RE.search(instruction) and len(hacker_news) == 1)
+    ]
+    if daily_brief:
+        # The brief spans subjects: one story and one discussion first.
+        for group, verb, tool in ((story_refs, "Tell me more about", "url_fetch"),
+                                  (discussed, "Summarize the comments on", "hacker_news_search"),
+                                  (story_refs, "Tell me more about", "url_fetch")):
             for ref in group:
-                if budget <= 0 or len(chosen) >= room:
-                    break
-                if tool == "url_fetch" and ref.get("source") in used_sources:
-                    continue
                 if add(f"{verb} {ref['title']}", tool, ref):
-                    used_sources.add(ref.get("source", ""))
-                    budget -= 1
+                    break
+    elif news and not single_article:
+        # A list of stories: the ones the reply hasn't read yet.
+        sources: set[str] = set()
+        for ref in [r for r in articles if not_read(r)][:6]:
+            if ref.get("source") not in sources and add(f"Tell me more about {ref['title']}", "url_fetch", ref):
+                sources.add(ref.get("source", ""))
+            if len(sources) >= 2:
+                break
+    elif (news or "url_fetch" in tools) and single_article and (articles or earlier_ref) and not hacker_news:
+        # One article: other coverage of it.
+        story = earlier_ref or articles[0]
+        if story.get("title") and not fetch_failed:
+            web_search(_plain_title(story["title"]), "Other coverage")
 
-    if tools & {"github_search", "hacker_news_search"} and "github_read" not in tools:
-        repo = github_repo or next((r for r in map(lambda ref: github_repo_from_url(ref["url"]), refs) if r), None)
-        if repo and len(chosen) < room:
+    if hacker_news and not daily_brief:
+        for ref in discussed[:2]:
+            add(f"Summarize the comments on {ref['title']}", "hacker_news_search", ref)
+        if len(hacker_news) == 1:
+            web_search(_plain_title(hacker_news[0]["title"]))
+
+    if "web_search" in tools and not news:
+        sources = set()
+        for ref in [r for r in articles if not_read(r)]:
+            if ref.get("source") not in sources and add(f"Tell me more about {ref['title']}", "url_fetch", ref):
+                sources.add(ref.get("source", ""))
+            if len(sources) >= 1:
+                break
+        if subject:
+            add(f"Find news about {subject}", "news_search")
+
+    if "wikipedia_search" in tools:
+        article = next((r for r in refs if "wikipedia.org/" in r["url"]), None)
+        title = article["title"] if article else ""
+        relevant = bool(title) and (not subject or any(w.lower() in title.lower() for w in subject.split()))
+        topic = title if relevant else subject
+        if topic:
+            if not relevant:
+                web_search(topic)
+            add(f"Find news about {topic}", "news_search")
+            if relevant:
+                web_search(topic)
+
+    repo = github_repo or next((r for r in map(lambda ref: github_repo_from_url(ref["url"]), refs) if r), None)
+    if repo:
+        if "github_read" in tools:
+            add(f"What's the latest release of {repo}?", "github_release")
+        else:
             add(f"Summarize the README of {repo}", "github_read")
+            if "github_release" not in tools:
+                add(f"What's the latest release of {repo}?", "github_release")
 
-    chosen = chosen[:room]
-    if offer_brief:
+    if broad_news:
+        room += 1
         add(DAILY_BRIEF, "news_search")
     return chosen

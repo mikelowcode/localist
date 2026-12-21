@@ -25,7 +25,8 @@ can attach files to a message. The **Live Feed** panel sits on the right.
 
 **Follow-up buttons.** Under the latest reply, up to 3 buttons suggest what to ask next, such as
 "Tell me more about <story>", "Summarize the comments on <story>", "Summarize the README of
-owner/repo" or "Daily news brief". Click one to send it at once. With the chat box empty, the box
+owner/repo", "Find news about <topic>" or "Do a web search for <headline>". Every reply that used a
+tool gets them; "Daily news brief" is offered only after a broad news reply. Click one to send it at once. With the chat box empty, the box
 shows the first suggestion: press **Tab** to put it in the box without sending, or **Esc** to skip
 it. A new chat starts with buttons too, "Daily news brief" first. The buttons are chosen by
 Localist from the results it found, not written by the model, and each is checked to reach the tool

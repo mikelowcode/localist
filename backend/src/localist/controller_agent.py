@@ -3160,6 +3160,7 @@ class ControllerAgent:
                 ),
                 preview      = lambda text: self._planner.preview_route(text, dict(context)),
                 github_repo  = task.context.get("github_confirmed_repo") or None,
+                steps        = workflow_steps,
             )
         except Exception as exc:
             logger.warning("_suggestions: skipped (%s).", exc)
