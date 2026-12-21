@@ -35,7 +35,13 @@ answers questions about your documents. By default, pictures are read on your Ma
 News, and new releases from GitHub projects you follow. Click **Tell me more** on any news or
 Hacker News story to discuss it in the chat.
 
-![The Live Feed's Hacker News block, and a chat about one of its stories](docs/images/live-feed.png)
+**Gives you a daily news brief.** Ask for your **daily news brief** in the chat and Localist
+gathers about 16 of the day's stories from several sources at once, in sections: your country, the
+world, your state, the topics you pick, and Hacker News. Each story shows how old it is, and
+repeats are left out. Buttons under every reply suggest what to ask next, such as "Tell me more
+about" a story or "Summarize the comments on" a Hacker News thread.
+
+![A daily news brief in the chat, with blue section headings and each story's age, beside the Live Feed panel; the chat box suggests a follow-up to fill with Tab](docs/images/daily-news-brief.png)
 
 **Helps you write.** Edit any reply and save it as a file, or use **Compose Mode** to gather
 pieces of several replies into one document.
