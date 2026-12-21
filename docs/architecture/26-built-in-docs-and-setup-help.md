@@ -12,7 +12,7 @@ of date (they named Azure AI Foundry, the retired MLX embedding engine and `lora
 
 | Folder (repo) | doc_type | What it holds |
 |---|---|---|
-| `docs/wiki-seed/` | `app_docs` | 17 pages on how Localist works: overview, request flow, routing, prompt contract, memory, retrieval, graph, ingestion, tools, backends, attachments, feeds, UI, desktop app, privacy, design philosophy, release history |
+| `docs/wiki-seed/` | `app_docs` | 19 pages on how Localist works: overview, request flow, routing, prompt contract, memory, retrieval, graph, ingestion, tools, backends, attachments, feeds, daily news brief, follow-up buttons, UI, desktop app, privacy, design philosophy, release history (the brief and follow-up pages added 2026-12-21) |
 | `docs/user-setup-guide/` | `setup_guide` | 15 pages, one task or problem each: `setup-*` (first launch, backend choice, API keys, embeddings, documents, where files live, updating, backup/reset) and `troubleshoot-*` (runtime unreachable, web search, slow/memory, documents ignored, OCR/images, Ollama Cloud, reporting problems) |
 
 - **Ordinary wiki pages:** each page is an ordinary OKF-style wiki page (§19), with `type`,

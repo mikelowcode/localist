@@ -247,10 +247,12 @@
       }
 
       // ── Unordered list ──────────────────────────────────────────────
-      if (/^(\s*)([-*+])\s/.test(line)) {
+      // "•" too: the daily news brief and search results write stories as
+      // "• …" lines, which ran together into one paragraph (2026-12-21).
+      if (/^(\s*)([-*+•])\s/.test(line)) {
         const items: ListItem[] = [];
-        while (i < lines.length && /^(\s*)([-*+])\s/.test(lines[i])) {
-          const m = lines[i].match(/^(\s*)([-*+])\s(.*)$/)!;
+        while (i < lines.length && /^(\s*)([-*+•])\s/.test(lines[i])) {
+          const m = lines[i].match(/^(\s*)([-*+•])\s(.*)$/)!;
           items.push({ indent: m[1].length, text: m[3], ordered: false });
           i++;
         }
@@ -280,7 +282,7 @@
       while (
         i < lines.length &&
         lines[i].trim() !== '' &&
-        !/^(#{1,4} |```|> |[-*+] |\d+\. |---|===)/.test(lines[i].trimStart())
+        !/^(#{1,4} |```|> |[-*+•] |\d+\. |---|===)/.test(lines[i].trimStart())
       ) {
         pLines.push(lines[i].trim());
         i++;

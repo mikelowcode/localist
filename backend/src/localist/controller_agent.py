@@ -3117,6 +3117,10 @@ class ControllerAgent:
                 )
                 answer = deattributed
 
+        if "news_search" in plan.tools_to_call and task.context.get("daily_brief"):
+            # The UI colours the brief's section headings (US, World, …).
+            metadata["route"] = "daily_brief"
+
         sources = [_source_entry(s) for s in r.output.get("sources", [])]
         if "news_search" in plan.tools_to_call and task.context.get("daily_brief"):
             # The brief's stories as links under the reply: the model is told

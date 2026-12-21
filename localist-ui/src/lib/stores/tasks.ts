@@ -56,7 +56,8 @@ export interface Task {
     // "setup_help" (/help), "docs" (/docs, 2026-12-10), "setup_help_no_model"
     // (no model could answer, so the reply came from the setup guide),
     // "localist_docs" (a question about Localist, answered from the
-    // built-in docs).
+    // built-in docs), "daily_brief" (2026-12-21: its section headings are
+    // shown in blue).
     route?:            string;
     grounded?:         boolean;
     file_op_deferred?: boolean;

@@ -608,7 +608,7 @@
             <span class="turn-time">{formatTime(turn.timestamp)}</span>
           </div>
 
-          <div class="bubble bubble-{turn.role}">
+          <div class="bubble bubble-{turn.role}" class:brief-reply={turn.metadata?.route === 'daily_brief'}>
             {#if turn.role === 'assistant'}
               {#if turn.status === 'planning' || turn.status === 'streaming'}
                 <span class="status-line">
@@ -978,6 +978,11 @@
 </div>
 
 <style>
+  /* Daily news brief: its section headings (US, World, Business, …) in blue. */
+  .brief-reply :global(.md-render h2) {
+    color: var(--text-accent);
+  }
+
   .chat-panel {
     display: flex;
     flex-direction: column;

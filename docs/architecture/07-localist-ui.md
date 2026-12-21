@@ -2048,3 +2048,18 @@ ran out during the 12B pass, so its news turns used the Brave fallback. Settings
 writes `.env`, survives a reload, no page errors (after fixing the Logs card's missing `/api` prefix, which
 404'd in the dev server only).
 
+### 7.43 Blue Section Headings in the Daily News Brief (2026-12-21)
+
+At the user's request after testing the rebuilt v0.2.0 DMG. A brief reply's metadata now has
+`route = "daily_brief"` (`ControllerAgent._build_conversational_result`, when `news_search` ran and the
+dispatcher built a brief), saved with the chat turn. `ChatPanel.svelte` adds `brief-reply` to that reply's
+bubble, and `.brief-reply :global(.md-render h2)` uses `--text-accent` (#4f8cff, both themes). Other replies'
+headings and the story text are unchanged; the reply label is unchanged (an unknown `route` falls through to
+the priority label). Checked in WebKit on 31b-cloud: US, World, Business, Technology and Hacker News blue,
+story text and a plain reply's heading not, and still blue after a reload.
+
+Same day: the brief's stories ran together in one paragraph per section, because the model writes them as "• …"
+lines and `MarkdownRenderer.svelte` made lists only from `-`, `*` and `+`. "•" now starts a list item too (and
+ends a paragraph), in every reply. New built-in pages `localist-daily-news-brief` and
+`localist-follow-up-suggestions` (§26) explain both features.
+

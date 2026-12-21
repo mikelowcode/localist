@@ -149,11 +149,13 @@ def sync_builtin_docs(
 CHIP_LABELS: dict[str, str] = {
     # docs/wiki-seed — how Localist works
     "localist-attachments-and-images": "Attachments & images",
+    "localist-daily-news-brief":       "Daily news brief",
     "localist-design-philosophy":      "Design philosophy",
     "localist-desktop-app":            "The Mac app",
     "localist-document-retrieval":     "Document search",
     "localist-episodic-memory":        "Episodic memory",
     "localist-feeds":                  "Live Feed",
+    "localist-follow-up-suggestions":  "Follow-up buttons",
     "localist-graph-retrieval":        "Concept graph",
     "localist-overview":               "How Localist works",
     "localist-planner-routing":        "Planner routing",

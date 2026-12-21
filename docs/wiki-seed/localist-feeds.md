@@ -4,7 +4,7 @@ title: The Localist Live Feed (News Brief, Hacker News, GitHub Watch Feed)
 description: The Live Feed panel beside the chat. It holds a Daily News Brief, the top Hacker News stories and a GitHub Watch Feed of new releases. "Tell me more" on a story brings it into the chat.
 tags: [localist, live-feed, news, hacker-news, github, feeds]
 created: 2026-12-09
-updated: 2026-12-11
+updated: 2026-12-21
 ---
 
 ## The three blocks
@@ -29,7 +29,8 @@ article, or the Hacker News story with its top comments, and talks it through wi
 
 "What's the latest news about …", "what's on Hacker News" and "latest release of owner/repo" use
 the same sources (routes P3). "Daily news brief" in chat uses the settings above and adds world
-news and Hacker News; it also uses Brave News if you've saved a Brave key. News questions in chat fall back to web search when NewsAPI has
+news and Hacker News; it also uses Brave News if you've saved a Brave key (see
+[[localist-daily-news-brief]]). News questions in chat fall back to web search when NewsAPI has
 nothing.
 
 Related: [[localist-tools]], [[localist-user-interface]].

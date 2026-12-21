@@ -4,15 +4,16 @@ title: Localist release history (what's new in each version)
 description: What changed in each Localist release, newest first, from v0.2.0 back to v0.1.3. The built-in docs describe the latest version.
 tags: [localist, releases, changelog, whats-new, versions]
 created: 2026-12-09
-updated: 2026-12-20
+updated: 2026-12-21
 ---
 
 - **v0.2.0:** ask for the **daily news brief** in chat: about 16 stories from several sources at
   once (US, world, your state, your saved topics and Hacker News), each with its age, using the
   Daily News Brief settings. Local news is now statewide, chosen from a list. "Top US stories" shows
-  up to 8 stories. Buttons under each reply suggest follow-ups ("Tell me more about <story>",
-  "Summarize the comments on <story>", "Daily news brief"), and a new chat starts with some. Click
-  to send, or press Tab in the empty chat box to fill in the first one.
+  up to 8 stories. 2 or 3 buttons under every reply suggest follow-ups, from the results and from
+  the model, each checked to do what it says (Settings → General → Suggested follow-ups), and a new
+  chat starts with some. Click to send, or press Tab in the empty chat box to fill in the first one.
+  The brief's section headings are blue.
 - **v0.1.12:** follow-up questions work on the local model: it keeps up to 4,000 tokens of the
   chat instead of about 300. "Tell me more about the second one", "that story" and "tell me more
   about X" open the item Localist just showed. Replies no longer claim a search that didn't run.

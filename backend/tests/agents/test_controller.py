@@ -1926,6 +1926,34 @@ class TestFalseToolAttributionIntegration:
         assert "(Source: Tool output)" in result["answer"]
 
 
+class TestDailyBriefRoute:
+    """A brief reply carries metadata.route = "daily_brief", which the chat
+    uses to show its section headings in blue (2026-12-21)."""
+
+    def _run(self, mm, instruction, built_brief):
+        rt   = make_runtime(infer_return="no")
+        ctrl = ControllerAgent(runtime=rt, agents=[make_conv_agent("## US\n\n• A story")], memory_manager=mm)
+        plan = RoutingPlan(agent="conversational_agent", fetch_episodic=False, fetch_rag=False,
+                           priority=3, compound=True, tools_to_call=["news_search"])
+
+        def dispatch(tools_to_call, instruction, context):
+            if built_brief:
+                context["daily_brief"] = True
+            return [_ToolResult(tool_name="news_search", parameters="", result="• A story", success=True)]
+
+        mock_dispatcher = MagicMock()
+        mock_dispatcher.dispatch.side_effect = dispatch
+        with patch.object(ctrl._planner, "route", return_value=plan), \
+             patch("localist.controller_agent.MCPToolDispatcher", return_value=mock_dispatcher):
+            return ctrl.handle_task({"instruction": instruction})
+
+    def test_brief_reply_is_marked(self, mm):
+        assert self._run(mm, "daily news brief", True)["metadata"]["route"] == "daily_brief"
+
+    def test_other_news_reply_is_not(self, mm):
+        assert "route" not in self._run(mm, "What are the top US stories today?", False)["metadata"]
+
+
 # ---------------------------------------------------------------------------
 # _extract_file_op_content / _file_op_confirmation_line — unit tests
 # ---------------------------------------------------------------------------

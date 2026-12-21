@@ -4,7 +4,7 @@ title: A tour of the Localist app and its Settings page
 description: What's where in the Localist app, and what's in the Settings page (General and Advanced tabs). Also Chat with the Live Feed, the Memory, Episodes and Files tabs, and Compose Mode.
 tags: [localist, user-interface, settings, compose-mode, sidebar]
 created: 2026-12-09
-updated: 2026-12-20
+updated: 2026-12-21
 ---
 
 ## Sidebar
@@ -23,24 +23,17 @@ and source chips. Edit any reply in place and **Save as** a `.md` or `.txt` file
 gathers pieces of several replies into one document in a side panel and saves it as one file. You
 can attach files to a message. The **Live Feed** panel sits on the right.
 
-**Follow-up buttons.** Under the latest reply, up to 3 buttons suggest what to ask next, such as
-"Tell me more about <story>", "Summarize the comments on <story>", "Summarize the README of
-owner/repo", "Find news about <topic>" or "Do a web search for <headline>". After a reply, the
-model that answered suggests what you might ask next, and Localist keeps only suggestions it can
-carry out: a search or a page to read that names something, or a plain question. The buttons can
-change a moment after the reply appears. "Daily news brief" is offered only after a broad news
-reply. In Settings → General → **Suggested follow-ups**, choose **Simple** for buttons without the
-extra model call (plain answers then get none), or **Off** for none under replies. Click one to send it at once. With the chat box empty, the box
-shows the first suggestion: press **Tab** to put it in the box without sending, or **Esc** to skip
-it. A new chat starts with buttons too, "Daily news brief" first. The buttons are chosen by
-Localist from the results it found, not written by the model, and each is checked to reach the tool
-it names.
+**Follow-up buttons.** Under the latest reply, 2 or 3 buttons suggest what to ask next. Some come
+from the results Localist found, some from the model, and each is checked to do what it says. Click
+one to send it, or with the chat box empty press **Tab** to put the first in the box (**Esc**
+skips it). A new chat starts with buttons too, "Daily news brief" first. Settings → General →
+**Suggested follow-ups** chooses Smart, Simple or Off. See [[localist-follow-up-suggestions]].
 
 ## Settings → General
 
 Runtime Backend, Chat Model (including Keep model loaded), Hybrid Inference — Ollama, Image
 Understanding, Assistant Name, Embedding & Memory (with Re-embed Memory), Data Retention,
-Streaming responses, Episodic write-approval, Theme, Font Size.
+Suggested follow-ups, Streaming responses, Episodic write-approval, Theme, Font Size.
 
 ## Settings → Advanced
 
