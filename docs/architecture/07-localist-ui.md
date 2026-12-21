@@ -1951,7 +1951,7 @@ that do.
 
 ### 7.41 Buttons for Every Kind of Tool Reply (2026-12-20)
 
-Phase A of `PLAN_followup_suggestions.md` (v0.2.1). In the user's first v0.2.0 session only 5 of 13 replies had
+Phase A of `PLAN_followup_suggestions.md` (v0.2.0). In the user's first v0.2.0 session only 5 of 13 replies had
 buttons, "Daily news brief" was the lone button after Live Feed articles, and one reply offered the same story
 from two outlets. `build_suggestions` (`suggestions.py`) now has one rule per kind of reply, each button still
 checked with `Planner.preview_route` (§7.40):
@@ -1988,7 +1988,7 @@ reached its tool.
 
 ### 7.42 Follow-ups the Model Suggests, Checked by Code (2026-12-20)
 
-Phase B of `PLAN_followup_suggestions.md` (v0.2.1). §7.41's rules give buttons after tool replies only; a plain
+Phase B of `PLAN_followup_suggestions.md` (v0.2.0). §7.41's rules give buttons after tool replies only; a plain
 answer ("Why would an AI agent get distracted by a game like Pong?") got none, and code can't guess what a
 person would ask next. Now, after every reply, the model that answered suggests follow-ups and code decides
 which become buttons.
@@ -2019,7 +2019,13 @@ which become buttons.
   the buttons.
 - **Mode** (`LOCALIST_FOLLOWUPS`, read per call): `smart` (default), `simple` (§7.41 only, no call), `off`
   (no buttons). The test suite runs `simple` (`tests/conftest.py`), so call counts in other tests are unchanged.
-  Settings control: Phase C.
+  Settings → General → **Suggested follow-ups** (Smart / Simple / Off; v0.2.0) reads and writes it through
+  `GET`/`PUT /settings/followups` (`FollowupsSettings`, `.env` plus `os.environ`, so it applies from the next
+  message). The replay also added two line checks: an unbalanced quote left by the edge strip is removed
+  ('Do a web search for "Second Google…'), and a tool line aimed at something only the conversation identifies
+  ("…the other discussion ChrisArchitect mentioned": `_VAGUE_TARGET_RE`) is dropped. Off hides only the buttons
+  under replies; the new-chat starters (`starters.ts`) stay. The 12B uses
+  Smart too: its 1–2 s comes after the reply is on screen.
 
 *Measured (2026-12-20).* `diagnostics/diag_followup_call_cost.py` on the user's 10 tool and plain replies:
 median 0.4 s on gemma4:31b-cloud, 1.7 s on gemma4:12b-mlx (5.7 s with the model loading); 300–1,100 tokens in,
@@ -2028,4 +2034,17 @@ median 0.4 s on gemma4:31b-cloud, 1.7 s on gemma4:12b-mlx (5.7 s with the model 
 12B (hybrid on), adding that much to the wait before the next message. In WebKit: a plain question's buttons
 matched what was saved, survived a reload, set the Tab placeholder, and a click sent the first one. Backend
 suite 3575 passed; `npm run check` clean. Not checked: the packaged app.
+
+*Replay (2026-12-20, Phase C, folded into v0.2.0).* Scratch DB, 38 turns per model: the user's 13 turns of the
+day plus two button clicks, the v0.2.0 brief set and the v0.1.12 set of 15. 31b-cloud with no gaps, then
+gemma4:12b-mlx (hybrid on) with 40 s between turns. Both: 35 of 38 replies had 2 or 3 buttons; the 3 without
+were `/help` and `/docs`. On the 12B the follow-up call took a median 1.6 s (max 2.6 s) of 35. Generations per
+reply that uses the model: 3.9 (answer, follow-ups, working state, and the episodic yes/no check on tool turns),
+from 2.9 before Phase B. The first cloud pass found three routing faults (§14.44: quoted headlines pinned to
+another story, Wikipedia reading an unrelated article, "Summarize the comments on Tell HN: …") and three line
+faults (an unbalanced quote; "…ChrisArchitect mentioned"; an item number, "…for item 50975131"; lowercase
+lines are now capitalised; a site suffix with a hyphenated word); all fixed and re-run. The day's NewsAPI quota
+ran out during the 12B pass, so its news turns used the Brave fallback. Settings card checked in WebKit: saves,
+writes `.env`, survives a reload, no page errors (after fixing the Logs card's missing `/api` prefix, which
+404'd in the dev server only).
 

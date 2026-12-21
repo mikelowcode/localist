@@ -195,6 +195,7 @@ from .openrouter_runtime_client import validate_api_key as validate_openrouter_k
 from .runtime_factory import available_backends, create_runtime, embedding_host_for
 from .threshold_calibration import CALIBRATION_VERSION, calibrate_thresholds, CalibrationResult
 from . import session_files
+from .suggestions import FOLLOWUPS_ENV, followups_mode
 from . import wiki_maintenance_log
 from .warmup import run_cache_warmup as _run_cache_warmup
 from .wiki_agent import WikiAgent, read_text_file, sweep_expired_snapshots
@@ -1884,6 +1885,11 @@ class WikipediaSettingsRequest(BaseModel):
     """Payload accepted by PUT /settings/wikipedia. Omitted fields are left as they are."""
     enabled: StrictBool | None = None   # strict: "yes"/1 are rejected, not coerced
     enrich:  StrictBool | None = None
+
+
+class FollowupsSettings(BaseModel):
+    """Body of GET/PUT /settings/followups (§7.42): LOCALIST_FOLLOWUPS."""
+    mode: Literal["smart", "simple", "off"]
 
 
 class ImageModelResponse(BaseModel):
@@ -4178,6 +4184,33 @@ async def put_wikipedia_settings(request: WikipediaSettingsRequest) -> Wikipedia
         os.environ[_WIKIPEDIA_ENV[field]] = text
         logger.info("Settings: %s=%s (Wikipedia).", _WIKIPEDIA_ENV[field], text)
     return _wikipedia_settings_response()
+
+
+# ---------------------------------------------------------------------------
+# Suggested follow-ups  (Settings → General → Suggested follow-ups, §7.42)
+# ---------------------------------------------------------------------------
+# suggestions.followups_mode() reads LOCALIST_FOLLOWUPS on every reply, so
+# a PUT applies from the next message, as with Wikipedia above.
+
+@app.get(
+    "/settings/followups",
+    response_model = FollowupsSettings,
+    summary        = "Read how follow-up buttons are chosen",
+)
+async def get_followups_settings() -> FollowupsSettings:
+    return FollowupsSettings(mode=followups_mode())
+
+
+@app.put(
+    "/settings/followups",
+    response_model = FollowupsSettings,
+    summary        = "Choose smart (model-suggested), simple (code only) or no follow-up buttons",
+)
+async def put_followups_settings(request: FollowupsSettings) -> FollowupsSettings:
+    _write_env_var(_PROJECT_ROOT, FOLLOWUPS_ENV, request.mode)
+    os.environ[FOLLOWUPS_ENV] = request.mode
+    logger.info("Settings: %s=%s (follow-up buttons).", FOLLOWUPS_ENV, request.mode)
+    return FollowupsSettings(mode=followups_mode())
 
 
 # ---------------------------------------------------------------------------

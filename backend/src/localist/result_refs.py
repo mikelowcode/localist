@@ -36,6 +36,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
+from .mcp_server.news_pick import Story, same_story
 from .mcp_server.search_format import strip_tracking_params
 from .query_text import key_terms, mentions_subject, result_blocks, strip_request_framing, subject_terms
 
@@ -160,20 +161,27 @@ def github_repo_from_url(url: str) -> str | None:
 
 
 def find_story_ref(
-    refs: list[dict[str, str]], query: str, *, hacker_news: bool = False,
+    refs: list[dict[str, str]], query: str, *, hacker_news: bool = False, quoted: bool = False,
 ) -> dict[str, str] | None:
     """
     The newest earlier result whose *title* mentions `query`'s subject
     (query_text.mentions_subject). With hacker_news=True, Hacker News items
     win over other matches. GitHub repo listings (github_search) are never
     stories. None when nothing matches or `query` is empty.
+
+    quoted=True: `query` is a whole headline the user quoted, so a title
+    must be the same story (news_pick.same_story: 3 title words and half
+    the shorter title), not merely share one word. 2026-12-20: "Tell me
+    more about this news story: "Novel Way to Slow AI Hacks…"" was pinned
+    to the previous story, a Lord of the Rings game, on a single word.
     """
     if not query.strip():
         return None
     matches = [
         r for r in refs
         if not str(r.get("tool", "")).startswith("github")
-        and mentions_subject(r.get("title", ""), query)
+        and (same_story(Story(r.get("title", ""), r.get("url", ""), ""), Story(query, "", ""))
+             if quoted else mentions_subject(r.get("title", ""), query))
     ]
     if hacker_news:
         hn = [r for r in matches if is_hacker_news_ref(r)]

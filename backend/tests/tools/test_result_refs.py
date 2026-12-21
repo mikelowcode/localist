@@ -131,6 +131,17 @@ class TestFind:
 
     def test_no_match(self):
         assert find_story_ref(REFS, "Zorblaxquent") is None
+
+    def test_a_quoted_headline_must_be_the_same_story(self):
+        # 2026-12-20: one shared word pinned the previous, unrelated story.
+        refs = [{"title": "Free Lord Of The Rings Game Arrives On PlayStation Plus Next Week",
+                 "url": "https://screenrant.com/lotr-game", "tool": "news_search"}]
+        headline = "Novel Way to Slow AI Hacks: Distract Bots With Games"
+        assert find_story_ref(refs, headline) is not None            # the loose test matches
+        assert find_story_ref(refs, headline, quoted=True) is None
+        same = refs + [{"title": f"{headline} - United States", "url": "https://e.com/ai-hacks",
+                        "tool": "web_search"}]
+        assert find_story_ref(same, headline, quoted=True)["url"] == "https://e.com/ai-hacks"
         assert find_story_ref(REFS, "") is None
 
     def test_repo_listings_are_not_stories(self):

@@ -29,6 +29,7 @@ from localist.mcp_tool_dispatcher import (
     _ENRICH_EXCERPT_CHARS,
     _ENRICH_MAX_ATTEMPTS,
     _format_fetch_result_text,
+    _web_search_query_from,
 )
 
 # dispatcher and the autouse _search_key_saved are fixtures: importing them
@@ -697,6 +698,18 @@ class TestWebSearch:
             )
 
         assert seen_queries == ["latest oMLX release"]
+
+    @pytest.mark.parametrize("instruction, expected", [
+        # 2026-12-20: the whole "more details on …" sentence was searched.
+        ("Search for more details on the cyber security company Tracebit.",
+         "cyber security company Tracebit"),
+        ("look up more information about Canberra", "Canberra"),
+        ("Do a web search for Canberra landmarks", "Canberra landmarks"),
+        ("search for more", "more"),
+        ("What is the capital of France?", "capital of France?"),
+    ])
+    def test_query_drops_more_details_lead(self, instruction, expected):
+        assert _web_search_query_from(instruction) == expected
 
     def test_max_queries_capped_at_three(self, dispatcher: MCPToolDispatcher):
         async def fake_call(session, name, arguments):

@@ -131,6 +131,9 @@ class TestDeriveWikipediaQuery:
         ("/wikipedia the transistor", "the transistor"),
         ("/Wikipedia   quantum computing  ", "quantum computing"),
         ("look up photosynthesis on wikipedia", "photosynthesis"),
+        # 2026-12-20: "have on" left "What does have on Tracebit".
+        ("What does Wikipedia have on Tracebit?", "Tracebit"),
+        ("what does wikipedia have about the Apollo program", "the Apollo program"),
         ("/wikipedia", ""),
         ("wikipedia", ""),
     ])
@@ -285,6 +288,22 @@ class TestRunWikipediaSearch:
             ("web_search", "zylophonic widgets"),
         ]
         assert results[0].workflow_id == results[1].workflow_id
+
+    def test_unrelated_best_match_is_a_miss(self, dispatcher):
+        # 2026-12-20: full-text search for "Tracebit" read "Kung Fu Hustle".
+        names: list[str] = []
+
+        async def fake_call(session, name, arguments):
+            names.append(name)
+            if name == "wikipedia_search":
+                return json.dumps(_search_payload("Kung Fu Hustle")), False
+            return json.dumps({"query": "q", "result_text": "• Tracebit, a security company",
+                               "result_count": 1}), False
+
+        results = _dispatch(dispatcher, fake_call, "What does Wikipedia have on Tracebit?")
+        assert "wikipedia_read" not in names
+        assert [r.tool_name for r in results][:2] == ["wikipedia_search", "wikipedia_search:web_fallback"]
+        assert results[0].success is False
 
     def test_tool_error_falls_back_to_web_search(self, dispatcher):
         async def fake_call(session, name, arguments):

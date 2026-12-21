@@ -92,7 +92,9 @@ def offered_searches(answer: str) -> list[tuple[str, str]]:
 
 _FETCHED_URL_RE = re.compile(r"url='([^']+)'")
 _HN_PREFIX_RE = re.compile(r"^(?:Show|Ask|Tell|Launch)\s+HN:\s*", re.IGNORECASE)
-_OUTLET_SUFFIX_RE = re.compile(r"\s+(?:[-–—|]\s+[^-–—|]{2,40})$")
+# The last " - Outlet" / " | Site" part; a hyphen inside a word
+# ("Privacy-First Web Analytics") is part of it.
+_OUTLET_SUFFIX_RE = re.compile(r"\s+[-–—|]\s+(?:(?!\s[-–—|]\s)[^|]){2,40}$")
 _COMMENTS_ASK_RE = re.compile(r"\b(?:comments?|discussion|thread)\b", re.IGNORECASE)
 # Tool and request words that are capitalised but name nothing.
 _NOT_A_SUBJECT: frozenset[str] = frozenset({
@@ -353,6 +355,15 @@ _PLAIN_SEARCH_RE = re.compile(
     r"^(?:search(?: the web| online)? for|look up|google|look for)\s+(?P<x>.+)$", re.IGNORECASE,
 )
 # Wording that promises a lookup: such a line must reach a tool, or it goes.
+# A lookup aimed at something only the conversation identifies ("Search
+# Hacker News for the other discussion ChrisArchitect mentioned", 2026-12-20
+# replay): the search would get those words, not the thing.
+_VAGUE_TARGET_RE = re.compile(
+    r"\b(?:mentioned|the other|above|earlier|previous(?:ly)?|aforementioned)\b"
+    r"|\b(?:item|id|story)\s*#?\d{4,}",   # "fetch the Hacker News thread for item 50975131" (12B)
+    re.IGNORECASE,
+)
+
 _CLAIMS_LOOKUP_RE = re.compile(
     r"^(?:do a web search|search|find|look|fetch|open|get|show|read|pull up|(?:can|could) you (?:find|search|look|get|pull|show|fetch))\b",
     re.IGNORECASE,
@@ -378,7 +389,14 @@ def followup_prompt(question: str, answer: str, titles: list[str]) -> str:
 
 def _clean_line(line: str) -> str:
     line = _LINE_PREFIX_RE.sub("", line).strip().strip('"“”\'`*').strip()
+    # The edge strip can leave one quote of a pair ('Do a web search for
+    # "Second Google engineer…'): an unbalanced quote goes.
+    if line.count('"') % 2:
+        line = line.replace('"', "")
+    if line.count("“") != line.count("”"):
+        line = line.replace("“", "").replace("”", "")
     line = re.sub(r"\s+", " ", line)
+    line = line[:1].upper() + line[1:]
     return line.rstrip(".;:,!").strip()
 
 
@@ -403,6 +421,7 @@ def check_model_lines(
     A line is kept only when it:
       - is short (FOLLOWUP_MAX_CHARS), has no link, and asks nothing Localist
         can't do (_CANT_DO_RE: reminders, email, images, files, memory…);
+      - a tool line aimed at something only "mentioned" earlier (_VAGUE_TARGET_RE);
       - after "Search for X"/"Look up X" becomes "Do a web search for X",
         either routes (Planner.preview_route) only to a search or reading
         tool and names something (a name, an earlier result, owner/repo), or
@@ -431,6 +450,8 @@ def check_model_lines(
             continue
         if tools:
             if not (request_subject(line) or plan.earlier_ref or _OWNER_REPO_RE.search(line)):
+                continue
+            if _VAGUE_TARGET_RE.search(line):
                 continue
         elif _CLAIMS_LOOKUP_RE.match(line):
             continue

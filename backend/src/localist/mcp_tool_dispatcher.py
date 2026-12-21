@@ -1011,6 +1011,30 @@ _WEB_SEARCH_FILLER_PREFIXES: tuple[str, ...] = (
     "do a web search for ", "search for ", "look up ", "tell me about ",
 )
 
+# After a filler prefix, "more details on" / "more information about"
+# says how much to find, not what (2026-12-20: "Search for more details on
+# the cyber security company Tracebit" searched "more details on the cyber
+# security company Tracebit."). Stripped with a leading article.
+_WEB_SEARCH_DETAIL_LEAD_RE = re.compile(
+    r"^(?:(?:some|any)\s+)?more\s+(?:details?|information|info|facts|background|news)"
+    r"\s+(?:on|about|regarding|for)\s+(?:(?:the|a|an)\s+)?",
+    re.IGNORECASE,
+)
+
+
+def _web_search_query_from(instruction: str) -> str:
+    """One web_search query from the instruction: a filler prefix, then a
+    "more details on" lead, then trailing sentence punctuation removed."""
+    derived = instruction.strip()
+    for filler in _WEB_SEARCH_FILLER_PREFIXES:
+        if derived.lower().startswith(filler):
+            derived = derived[len(filler):]
+            break
+    stripped = _WEB_SEARCH_DETAIL_LEAD_RE.sub("", derived).strip()
+    if stripped:
+        derived = stripped.rstrip(" .!")
+    return derived[:120]
+
 # wikipedia_search query derivation (§14.21) — strip the "Wikipedia"
 # framing so the search is for the topic alone: "what does wikipedia say
 # about the transistor" -> "the transistor". Applied in order; the last
@@ -1018,8 +1042,8 @@ _WEB_SEARCH_FILLER_PREFIXES: tuple[str, ...] = (
 _WIKIPEDIA_SLASH_RE = re.compile(r"^\s*/wikipedia\b", re.IGNORECASE)
 _WIKIPEDIA_FRAMING_RES: tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"\bwhat (?:does|did|do) wikipedia(?:'s)? (?:say|says|have to say|know)"
-        r"(?: about| on| regarding)?\b", re.IGNORECASE,
+        r"\bwhat (?:does|did|do) wikipedia(?:'s)? (?:say|says|have to say|know|have|has|got)"
+        r"(?: about| on| regarding| for)?\b", re.IGNORECASE,
     ),
     re.compile(
         r"\b(?:search|check|look (?:up|in)|ask|use) (?:on )?wikipedia"
@@ -1126,11 +1150,18 @@ _HACKER_NEWS_FRAMING_RES: tuple[re.Pattern[str], ...] = (
     re.compile(rf"\b(?:on|from|in|via|at|over at) {_HN_NAME}\b", re.IGNORECASE),
     re.compile(rf"\b(?:the )?{_HN_NAME}(?:'s)?\b", re.IGNORECASE),
 )
+# A Hacker News title in the request ("Summarize the comments on Tell HN:
+# Opus 5.5 refuses…") is the query from its prefix on. 2026-12-20: the
+# framing patterns removed the "HN" and kept the request wording, so it
+# searched "Summarize the comments on Tell : Opus 5.5 refuses…".
+_HN_TITLE_IN_REQUEST_RE = re.compile(r"\b(?:Show|Ask|Tell|Launch)\s+HN\s*:\s*\S.*", re.IGNORECASE)
+
 # Each filler word ends in whitespace or at the end of the text, so a
 # leftover "what's" or "today" alone strips to "" (the front page).
 _HACKER_NEWS_LEADING_FILLER_RE = re.compile(
     r"^(?:(?:please|can you|could you|show me|give me|get me|find|look up|"
-    r"tell me more about|tell me about|tell me|what's|what is|what are|"
+    r"tell me more about|tell me about|tell me|what's|what is|what are|summari[sz]e|"
+    r"(?:the\s+)?(?:top\s+)?comments?(?=\s+(?:about|on|regarding|of|for)\b)|for|"
     r"is there|are there|any|anything|the latest|latest|new|top|"
     r"(?:posts?|stories|story|threads?|articles?|discussions?|links?|submissions?)"
     r"(?=\s+(?:about|on|regarding|of)\b)|"
@@ -2352,12 +2383,7 @@ class MCPToolDispatcher:
         raw_queries: list[str] = context.get("web_search_queries") or []
 
         if not raw_queries:
-            derived = instruction.strip()
-            for filler in _WEB_SEARCH_FILLER_PREFIXES:
-                if derived.lower().startswith(filler):
-                    derived = derived[len(filler):]
-                    break
-            raw_queries = [derived[:120]]
+            raw_queries = [_web_search_query_from(instruction)]
 
         queries = raw_queries[:_MAX_WEB_QUERIES]
         tried_urls: set[str] = set()
@@ -4112,6 +4138,9 @@ class MCPToolDispatcher:
         title = quoted_title(instruction)
         if title:
             return title[:200]
+        hn_title = _HN_TITLE_IN_REQUEST_RE.search(instruction)
+        if hn_title:
+            return hn_title.group(0).strip(" \t\n,.;:!?-—\"'“”")[:200]
 
         text = _LEADING_SLASH_COMMAND_RE.sub(" ", instruction)
         for pattern in _HACKER_NEWS_FRAMING_RES:
@@ -4143,7 +4172,9 @@ class MCPToolDispatcher:
             self._derive_hacker_news_query(instruction, context) if hacker_news
             else self._derive_news_query(instruction, context)
         )
-        return find_story_ref(refs, query, hacker_news=hacker_news)
+        return find_story_ref(
+            refs, query, hacker_news=hacker_news, quoted=quoted_title(instruction) is not None,
+        )
 
     @staticmethod
     def _derive_news_query(instruction: str, context: dict[str, Any]) -> str:
@@ -4262,7 +4293,21 @@ class MCPToolDispatcher:
         data: dict[str, Any] | None = None
         if isinstance(search_result, dict):
             data = search_result
-            if data.get("is_miss", False):
+            best = data.get("best_match") or {}
+            # Full-text search returns *something* for most queries: on
+            # 2026-12-20 "Tracebit" read "Kung Fu Hustle". The best match
+            # counts only if its title or intro mentions the subject (a
+            # redirect such as JFK still does, in the intro).
+            unrelated = (
+                not data.get("is_miss", False) and best and not best.get("disambiguation")
+                and not mentions_subject(f"{best.get('title', '')} {best.get('summary', '')}", query)
+            )
+            if unrelated:
+                logger.info(
+                    "MCPToolDispatcher: wikipedia_search best match %r doesn't mention %r — "
+                    "treated as a miss.", best.get("title"), query,
+                )
+            if data.get("is_miss", False) or unrelated:
                 search_tr = ToolResult(
                     tool_name  = "wikipedia_search",
                     parameters = params_str,

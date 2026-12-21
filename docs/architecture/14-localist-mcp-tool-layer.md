@@ -2112,7 +2112,8 @@ guard as the other source checks, so a pasted wikipedia.org link stays a `url_fe
 
 **Dispatcher: `MCPToolDispatcher._run_wikipedia_search()`.**
 1. `_derive_wikipedia_query()` strips `/wikipedia`, the Wikipedia framing ("what does wikipedia say
-   about", "search wikipedia for", "according to wikipedia") and leading filler.
+   about", "what does wikipedia have on" (2026-12-20, §14.44), "search wikipedia for", "according to
+   wikipedia") and leading filler.
 2. Search, then `wikipedia_read` the best match, unless it is a disambiguation page. The read is
    formatted as title, `[url]`, a body capped at 4,000 characters, 5 cited sources and the
    attribution. A failed read keeps the search result alone.
@@ -3274,3 +3275,35 @@ offer became a "Do a web search for Google Gemini Helium" button.
 Re-checked live on 31b-cloud (7 turns): "the first Hacker News story" after a top-headlines reply opened the
 brief's first Hacker News thread; turn 4 offered only "Daily news brief"; "Look up its repo on GitHub" offered
 "Summarize the README of sergiotapia/magnetissimo", which read it. Backend suite: 3524 passed.
+
+### 14.44 Two Search-Wording Fixes (2026-12-20, v0.2.0)
+
+Found in the user's v0.2.0 session, fixed with Phase C of `PLAN_followup_suggestions.md`:
+
+- **"What does Wikipedia have on Tracebit?"** searched Wikipedia for "What does have on Tracebit": the
+  framing pattern knew "say", "says", "have to say" and "know" but not "have", "has" or "got", so only the bare
+  word "Wikipedia" was removed. The pattern now takes those verbs and "for". The query is "Tracebit".
+- **"Search for more details on the cyber security company Tracebit."** searched "more details on the cyber
+  security company Tracebit.". After the filler prefix, `_web_search_query_from` now also drops a "more
+  details / information / info / facts / background / news on|about|regarding|for" lead with its article, and
+  trailing "." or "!" (a "?" is kept, as before). The query is "cyber security company Tracebit". When nothing
+  would be left ("search for more"), the text is kept as it was. Other derived queries are unchanged.
+
+Found by the replay of the same session (§7.42), and fixed:
+
+- **A quoted headline opened the previous story.** "Tell me more about this news story: "Novel Way to Slow AI
+  Hacks: Distract Bots With Games"" was pinned to the Lord of the Rings story before it, and "…"Second Google
+  engineer resigns…"" to a Romania story in the brief: `find_story_ref` accepted any one shared key word
+  (`mentions_subject`). With a quoted title (`quoted_title`), it now needs the same story
+  (`news_pick.same_story`: the same link, or 3 title words and half the shorter title); otherwise the headline
+  itself is searched. The Live Feed's "Ask about this" was never affected (it pins the link).
+- **Wikipedia read an unrelated article.** Full-text search returns a top hit for nearly anything:
+  "Tracebit" read "Kung Fu Hustle". The best match now counts only if its title or intro mentions the query's
+  subject; otherwise it is a miss and the web fallback runs. Checked live: Transistor, JFK (John F. Kennedy,
+  via its intro), Battle of Hastings, TrueSkill, Apollo program, Canberra and 6 more kept; only Kung Fu Hustle
+  rejected.
+- **"Summarize the comments on Tell HN: …"** searched "Summarize the comments on Tell : Opus 5.5…" when the
+  title wasn't among the earlier results: the framing patterns took the "HN" and left the request wording. A
+  Show/Ask/Tell/Launch HN title in the request is now the query from its prefix on, and "summarize" and
+  "(the) (top) comments on" are leading filler.
+

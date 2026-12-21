@@ -196,6 +196,12 @@ class TestHackerNewsSearch:
         ("what's new on HN right now", ""),
         ("anything about rust today on hacker news", "rust"),
         ("MiniMax M4 on HN", "MiniMax M4"),
+        # 2026-12-20: searched "Summarize the comments on Tell : Opus 5.5 …".
+        ("Summarize the comments on Tell HN: Opus 5.5 refuses biology-adjacent code",
+         "Tell HN: Opus 5.5 refuses biology-adjacent code"),
+        ("Summarize the comments on Block Anthropic traffic from your websites",
+         "Block Anthropic traffic from your websites"),
+        ("summarize the top comments about SQLite on hacker news", "SQLite"),
     ])
     def test_derive_hacker_news_query_strips_framing(
         self, dispatcher: MCPToolDispatcher, instruction: str, expected: str

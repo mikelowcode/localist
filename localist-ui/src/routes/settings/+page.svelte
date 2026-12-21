@@ -284,6 +284,54 @@
     }
   }
 
+  // Suggested follow-ups (§7.42): LOCALIST_FOLLOWUPS, read on every reply.
+  // Saves at once; the card stays hidden until the backend answers.
+  type FollowupsMode = 'smart' | 'simple' | 'off';
+  const FOLLOWUP_MODES: { value: FollowupsMode; label: string }[] = [
+    { value: 'smart', label: 'Smart' },
+    { value: 'simple', label: 'Simple' },
+    { value: 'off', label: 'Off' }
+  ];
+  let followupsMode: FollowupsMode | null = null;
+  let followupsSaving = false;
+  let followupsError: string | null = null;
+  let followupsSaved: string | null = null;
+
+  async function loadFollowups() {
+    try {
+      const res = await fetch(apiUrl('/api/settings/followups'));
+      if (!res.ok) return;
+      followupsMode = (await res.json()).mode;
+    } catch {
+      // Card stays hidden until the backend answers.
+    }
+  }
+
+  async function saveFollowups(mode: FollowupsMode) {
+    if (followupsMode === null || mode === followupsMode) return;
+    const previous = followupsMode;
+    followupsMode = mode;   // optimistic, reverted on failure
+    followupsSaving = true;
+    followupsError = null;
+    followupsSaved = null;
+    try {
+      const res = await fetch(apiUrl('/api/settings/followups'), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`);
+      followupsMode = data.mode;
+      followupsSaved = 'Saved — applies from your next message.';
+    } catch (err) {
+      followupsError = err instanceof Error ? err.message : String(err);
+      followupsMode = previous;
+    } finally {
+      followupsSaving = false;
+    }
+  }
+
   // Image understanding (§22.16): which Ollama vision model describes
   // images attached to a chat. "" = automatic (a model on this Mac), "off" =
   // Apple's on-device analysis only, or a model name. Saves at once; the
@@ -484,6 +532,7 @@
     void loadKeepAlive();
     void loadHybrid();
     void loadWikipedia();
+    void loadFollowups();
     void loadImageModel();
   }
 
@@ -501,7 +550,7 @@
 
   async function loadLogsStatus() {
     try {
-      const res = await fetch(apiUrl('/settings/logs'));
+      const res = await fetch(apiUrl('/api/settings/logs'));
       if (!res.ok) return;
       const data = await res.json();
       logsDir = data.dir;
@@ -516,7 +565,7 @@
     logsError = null;
     logsOpening = true;
     try {
-      const res = await fetch(apiUrl('/settings/logs/open'), { method: 'POST' });
+      const res = await fetch(apiUrl('/api/settings/logs/open'), { method: 'POST' });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         logsError = data.detail ?? `Couldn't open the log folder (HTTP ${res.status}).`;
@@ -1669,6 +1718,35 @@
           <p class="card-hint" style="color:var(--error)">{$retentionSettingsError}</p>
         {/if}
       </section>
+
+      <!-- Suggested follow-ups (§7.42) -->
+      {#if followupsMode}
+        <section class="settings-card">
+          <div class="card-title">Suggested follow-ups</div>
+          <p class="card-desc">
+            The buttons under each reply. Smart asks the model for likely next questions and checks each
+            one before it's shown; it adds about half a second on a cloud model and one to two seconds on a
+            local one, after the reply has appeared. Simple uses only built-in rules, so plain answers get
+            none. Off shows no buttons under replies; a new chat's starter buttons stay.
+          </p>
+          <div class="segmented">
+            {#each FOLLOWUP_MODES as m}
+              <button
+                type="button"
+                class="seg-btn"
+                class:active={followupsMode === m.value}
+                disabled={followupsSaving}
+                on:click={() => saveFollowups(m.value)}
+              >{m.label}</button>
+            {/each}
+          </div>
+          {#if followupsError}
+            <p class="field-hint" style="color:var(--warning)">Couldn't save: {followupsError}</p>
+          {:else if followupsSaved}
+            <p class="card-hint">{followupsSaved}</p>
+          {/if}
+        </section>
+      {/if}
 
       <!-- Streaming / episodic approval toggles -->
       <section class="settings-card row">
