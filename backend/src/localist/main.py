@@ -5127,6 +5127,13 @@ async def _stream_task(
     def on_answer_reset() -> None:
         loop.call_soon_threadsafe(event_queue.put_nowait, {"_kind": "answer_reset"})
 
+    # Follow-up buttons the model suggested (PLAN_followup_suggestions.md
+    # Phase B): they arrive after 'done', while the memory hooks run.
+    def on_suggestions(suggestions: list[dict[str, str]]) -> None:
+        loop.call_soon_threadsafe(
+            event_queue.put_nowait, {"_kind": "suggestions", "suggestions": suggestions}
+        )
+
     def _drain_item(item: dict[str, Any]) -> str:
         if item["_kind"] == "status":
             return _sse({"type": "status", "message": item["message"], "task_id": task_id})
@@ -5143,6 +5150,7 @@ async def _stream_task(
             on_status=on_status,
             on_answer_ready=on_answer_ready,
             on_answer_reset=on_answer_reset,
+            on_suggestions=on_suggestions,
         )
     )
 
@@ -5173,6 +5181,15 @@ async def _stream_task(
                     sources  = rd.get("sources"),
                     metadata = rd.get("metadata"),
                 )
+            elif item["_kind"] == "suggestions":
+                # Sent even after 'done', and saved onto the reply so a
+                # reopened conversation shows them.
+                yield _sse({"type": "suggestions", "task_id": task_id, "suggestions": item["suggestions"]})
+                if answer_ready_emitted and _state.memory_manager is not None:
+                    try:
+                        _state.memory_manager.set_chat_turn_suggestions(task_id, item["suggestions"])
+                    except Exception:
+                        logger.warning("Failed to save follow-up suggestions for task %s.", task_id, exc_info=True)
             elif not answer_ready_emitted:
                 # Relay token/status events only before 'done' is sent; silently
                 # drop post-done hook status events (e.g. "Updating working memory…")
@@ -5205,7 +5222,14 @@ async def _stream_task(
     # Skip answer_ready (already handled) and post-done hook events.
     while not event_queue.empty():
         item = event_queue.get_nowait()
-        if item["_kind"] not in ("answer_ready",) and not answer_ready_emitted:
+        if item["_kind"] == "suggestions":
+            yield _sse({"type": "suggestions", "task_id": task_id, "suggestions": item["suggestions"]})
+            if answer_ready_emitted and _state.memory_manager is not None:
+                try:
+                    _state.memory_manager.set_chat_turn_suggestions(task_id, item["suggestions"])
+                except Exception:
+                    logger.warning("Failed to save follow-up suggestions for task %s.", task_id, exc_info=True)
+        elif item["_kind"] not in ("answer_ready",) and not answer_ready_emitted:
             yield _drain_item(item)
 
     if answer_ready_emitted:

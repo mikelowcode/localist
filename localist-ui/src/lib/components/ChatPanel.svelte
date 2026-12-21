@@ -418,9 +418,12 @@
   // A reply's buttons render after its text: scroll once more so they
   // aren't left below the fold. Once per reply, so applying a diff or
   // opening the provenance details doesn't jump the view.
+  // The key includes the buttons: the model's replace the first ones a
+  // moment later (§7.42), and may take more room.
   let scrolledForTask: string | undefined;
-  $: if (lastTurn?.status === 'complete' && suggestions.length > 0 && lastTurn.task_id !== scrolledForTask) {
-    scrolledForTask = lastTurn.task_id;
+  $: suggestionsKey = `${lastTurn?.task_id}:${suggestions.map((s) => s.instruction).join('|')}`;
+  $: if (lastTurn?.status === 'complete' && suggestions.length > 0 && suggestionsKey !== scrolledForTask) {
+    scrolledForTask = suggestionsKey;
     scrollToBottom();
   }
 

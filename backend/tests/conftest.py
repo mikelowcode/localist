@@ -88,6 +88,15 @@ def _clean_search_provider_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _followups_without_the_model(monkeypatch):
+    """Follow-up buttons from code only (LOCALIST_FOLLOWUPS=simple): the
+    model's suggestion call (PLAN_followup_suggestions.md Phase B) would add
+    one inference to every turn and change the call counts many tests check.
+    Tests of that call set "smart" themselves."""
+    monkeypatch.setenv("LOCALIST_FOLLOWUPS", "simple")
+
+
+@pytest.fixture(autouse=True)
 def _settings_ignore_dev_env_file(monkeypatch):
     """
     main.Settings reads backend/.env directly (env_file=".env", resolved

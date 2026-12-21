@@ -1986,3 +1986,46 @@ rules from a scratch copy of the app database: every tool reply now has buttons;
 plain reply have none. Live on a scratch DB with gemma4:31b-cloud, one turn of each kind (9 turns): every button
 reached its tool.
 
+### 7.42 Follow-ups the Model Suggests, Checked by Code (2026-12-20)
+
+Phase B of `PLAN_followup_suggestions.md` (v0.2.1). §7.41's rules give buttons after tool replies only; a plain
+answer ("Why would an AI agent get distracted by a game like Pong?") got none, and code can't guess what a
+person would ask next. Now, after every reply, the model that answered suggests follow-ups and code decides
+which become buttons.
+
+- **When.** `ControllerAgent._model_followups`, right after the reply is sent (`on_answer_ready`) and before the
+  memory hooks, while the model is still loaded. Skipped after a failed answer, an ingest or wiki edit, a memory
+  command or a file operation (`_followups_allowed`); help and docs replies never reach it.
+- **The call** (`suggestions.followup_prompt`, `FOLLOWUP_SYSTEM`): the question, the answer cut to 6,000
+  characters (about 1,500 tokens) and up to 10 result titles; asks for 3 follow-ups in the user's voice, using
+  the phrasings that route ("Do a web search for", "Find news about", "Search Hacker News for", "Search
+  Wikipedia for", "Tell me more about <exact title>"). 120 tokens at most, temperature 0.3, 20 s timeout, label
+  `followups`. A failed call keeps §7.41's buttons.
+- **Checks** (`check_model_lines`), in order: strip numbering, quotes and a final full stop; drop lines over 90
+  characters, with a link, or asking for what Localist can't or shouldn't do (reminders, email, images, files,
+  "remember", "ingest", "the remaining items"); rewrite "Search for X" / "Look up X" to "Do a web search for
+  X"; drop the question again and near-repeats (75% of words shared). Then `preview_route`: a line that routes
+  to a tool must reach only search and reading tools (web, news, Hacker News, Wikipedia, page fetch, GitHub) and
+  name something (a name in it, an earlier result, owner/repo); one that routes to P0–P2, setup help or a write
+  is dropped; one that routes nowhere is kept as a plain question unless it promises a lookup ("Can you find
+  the original paper?"). Questions get a "?".
+- **Merge** (`merge_suggestions`): up to 2 of the model's, then the code's best button (an exact item such as
+  "Summarize the README of astral-sh/uv", which three model lines had crowded out in the live run), then
+  "Daily news brief" last when §7.41 offered it. No near-repeats.
+- **Delivery.** `on_suggestions` → a `suggestions` SSE event after `done` (`main.py`, also when draining after the
+  producer ends), saved onto the reply (`MemoryManager.set_chat_turn_suggestions`), and in the final result's
+  metadata for `POST /task`. The UI (`tasks.ts`) replaces the reply's buttons; they are disabled until
+  `task_complete` anyway, so a person sees them change but can't click a stale one. The scroll-once key includes
+  the buttons.
+- **Mode** (`LOCALIST_FOLLOWUPS`, read per call): `smart` (default), `simple` (§7.41 only, no call), `off`
+  (no buttons). The test suite runs `simple` (`tests/conftest.py`), so call counts in other tests are unchanged.
+  Settings control: Phase C.
+
+*Measured (2026-12-20).* `diagnostics/diag_followup_call_cost.py` on the user's 10 tool and plain replies:
+median 0.4 s on gemma4:31b-cloud, 1.7 s on gemma4:12b-mlx (5.7 s with the model loading); 300–1,100 tokens in,
+20–50 out. Live through `/task/stream` on a scratch DB (7 turns each): every reply ended with 2 or 3 buttons,
+3 of them plain answers that had none; the buttons arrived 0.3–0.6 s after `done` on cloud and 0.9–2.3 s on the
+12B (hybrid on), adding that much to the wait before the next message. In WebKit: a plain question's buttons
+matched what was saved, survived a reload, set the Tab placeholder, and a click sent the first one. Backend
+suite 3575 passed; `npm run check` clean. Not checked: the packaged app.
+

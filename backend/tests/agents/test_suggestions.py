@@ -353,3 +353,166 @@ def test_new_chat_starters_route(planner, text, check):
     """ChatPanel's starter buttons (localist-ui/src/lib/data/starters.ts)."""
     plan = planner.preview_route(text, {})
     assert plan is not None and check(plan), plan
+
+
+# ── Phase B: the model's suggestions, checked by code ────────────────────────
+
+from unittest.mock import MagicMock
+
+from localist.controller_agent import ControllerAgent
+from localist.suggestions import FOLLOWUP_SYSTEM, check_model_lines, followup_prompt, followups_mode, merge_suggestions
+from tests.support import make_conv_agent
+
+
+def lines(planner, text, refs=(), instruction="Tell me more about that story"):
+    context = context_for(list(refs))
+    return [s["instruction"] for s in check_model_lines(
+        text, instruction=instruction, preview=lambda t: planner.preview_route(t, dict(context)))]
+
+
+class TestCheckModelLines:
+    """Lines as gemma4:31b-cloud and gemma4:12b-mlx wrote them in the
+    2026-12-20 measurement (diagnostics/diag_followup_call_cost.py)."""
+
+    def test_tool_lines_and_questions_are_kept(self, planner):
+        text = ("Do a web search for Tales of the Shire gameplay reviews\n"
+                "Search Hacker News for Tracebit.\n"
+                "Who is Sam Cox?")
+        assert lines(planner, text) == [
+            "Do a web search for Tales of the Shire gameplay reviews",
+            "Search Hacker News for Tracebit",
+            "Who is Sam Cox?",
+        ]
+
+    def test_plain_search_wording_is_made_to_run_a_search(self, planner):
+        assert lines(planner, "Search for Tracebit's official website") == [
+            "Do a web search for Tracebit's official website"]
+
+    def test_lookups_with_no_tool_or_no_name_are_dropped(self, planner):
+        text = ("Can you find the original research paper on this?\n"
+                "Can you find the project's GitHub repository?\n"
+                "Search for Tracebit on a news site")
+        assert lines(planner, text) == ["Do a web search for Tracebit on a news site"]
+
+    @pytest.mark.parametrize("line", [
+        "Remind me to read this tomorrow",
+        "Email this summary to my team",
+        "Show me pictures of the Canvas Browser",
+        "Remember that I like Tracebit",
+        "Read the file notes.md",
+        "List my wiki files",
+        "Ingest this article into the wiki",
+        "Visit https://canvasbrowser.io for details",
+        "Tell me more about the history and design of every infinite-canvas browser ever built so far",
+    ])
+    def test_what_localist_cant_or_shouldnt_do(self, planner, line):
+        assert lines(planner, line) == []
+
+    def test_numbering_quotes_and_near_repeats(self, planner):
+        text = ('1. "Tell me more about the Florida State student shooting"\n'
+                "2. Do a web search for the Florida State student shooting\n"
+                "3. Find news about the Florida State student shooting\n"
+                "- Tell me more about the Florida State shooting")
+        story = ref("4 charged in deadly campsite shooting of Florida State student",
+                    "https://www.nbcnews.com/news/us-news/charges-deadly-campsite-shooting-florida-state-student-rcna615564",
+                    "NBC News")
+        got = lines(planner, text, refs=[story, STORM])
+        # Three ways to ask about one story become two buttons.
+        assert got == ["Tell me more about the Florida State student shooting",
+                       "Do a web search for the Florida State student shooting"]
+
+    def test_the_question_itself_is_not_offered(self, planner):
+        assert lines(planner, "Who is Sam Cox?", instruction="Who is Sam Cox") == []
+
+    def test_question_mark_added(self, planner):
+        assert lines(planner, "What did the study find about Pong") == ["What did the study find about Pong?"]
+
+
+class TestMerge:
+
+    def b(self, *texts):
+        return [{"label": t, "instruction": t} for t in texts]
+
+    def test_model_first_code_fills_brief_last(self):
+        merged = merge_suggestions(self.b("Who is Sam Cox?"), self.b("Find news about Tracebit", "Daily news brief"))
+        assert [m["instruction"] for m in merged] == ["Who is Sam Cox?", "Find news about Tracebit", "Daily news brief"]
+
+    def test_three_model_lines_leave_room_for_the_brief(self):
+        merged = merge_suggestions(self.b("A one?", "B two?", "C three?"), self.b("Daily news brief"))
+        assert [m["instruction"] for m in merged] == ["A one?", "B two?", "Daily news brief"]
+
+    def test_the_codes_best_button_keeps_a_place(self):
+        merged = merge_suggestions(self.b("A one?", "B two?", "C three?"), self.b("Summarize the README of astral-sh/uv"))
+        assert [m["instruction"] for m in merged] == ["A one?", "B two?", "Summarize the README of astral-sh/uv"]
+        merged = merge_suggestions(self.b("A one?", "B two?"), self.b("Summarize the README of o/r", "Daily news brief"))
+        assert [m["instruction"] for m in merged] == ["A one?", "Summarize the README of o/r", "Daily news brief"]
+
+    def test_no_near_repeats(self):
+        merged = merge_suggestions(self.b("Do a web search for Tracebit"), self.b("Do a web search for Tracebit", "Find news about Tracebit"))
+        assert [m["instruction"] for m in merged] == ["Do a web search for Tracebit", "Find news about Tracebit"]
+
+
+class TestMode:
+
+    @pytest.mark.parametrize("value,mode", [("smart", "smart"), ("SIMPLE", "simple"), ("off", "off"), ("bogus", "smart")])
+    def test_values(self, monkeypatch, value, mode):
+        monkeypatch.setenv("LOCALIST_FOLLOWUPS", value)
+        assert followups_mode() == mode
+
+    def test_default_is_smart(self, monkeypatch):
+        monkeypatch.delenv("LOCALIST_FOLLOWUPS", raising=False)
+        assert followups_mode() == "smart"
+
+    def test_prompt_carries_question_answer_and_titles(self):
+        prompt = followup_prompt("Who founded Tracebit?", "Sam Cox. " * 2000, ["About us | Tracebit"])
+        assert prompt.startswith("Question: Who founded Tracebit?") and "- About us | Tracebit" in prompt
+        assert len(prompt) < 6200
+
+
+class TestControllerFollowups:
+
+    def controller(self, follow_up_text):
+        rt = MagicMock()
+        rt.embed.return_value = [0.0] * 768
+        rt.infer.side_effect = lambda **kw: follow_up_text if kw.get("label") == "followups" else ""
+        return ControllerAgent(runtime=rt, agents=[make_conv_agent("Paris is the capital of France.")]), rt
+
+    def test_smart_mode_adds_the_models_buttons(self, monkeypatch):
+        monkeypatch.setenv("LOCALIST_FOLLOWUPS", "smart")
+        ctrl, rt = self.controller("What is the population of Paris?\nDo a web search for Paris museums")
+        sent: list = []
+        result = ctrl.handle_task_with_plan(
+            {"instruction": "What is the capital of France?", "context": {}},
+            ctrl._planner.route("What is the capital of France?", {}),
+            on_answer_ready=lambda r: None, on_suggestions=sent.append,
+        )
+        calls = [c for c in rt.infer.call_args_list if c.kwargs.get("label") == "followups"]
+        assert len(calls) == 1 and calls[0].kwargs["system"] == FOLLOWUP_SYSTEM
+        want = ["What is the population of Paris?", "Do a web search for Paris museums"]
+        assert [s["instruction"] for s in result["metadata"]["suggestions"]] == want
+        assert [s["instruction"] for s in sent[0]] == want
+
+    def test_simple_mode_makes_no_call(self, monkeypatch):
+        ctrl, rt = self.controller("What is the population of Paris?")
+        ctrl.handle_task({"instruction": "What is the capital of France?", "context": {}})
+        assert not [c for c in rt.infer.call_args_list if c.kwargs.get("label") == "followups"]
+
+    def test_failed_call_keeps_the_code_buttons(self, monkeypatch):
+        monkeypatch.setenv("LOCALIST_FOLLOWUPS", "smart")
+        rt = MagicMock()
+        rt.embed.return_value = [0.0] * 768
+        def infer(**kw):
+            if kw.get("label") == "followups":
+                raise RuntimeError("model went away")
+            return ""
+        rt.infer.side_effect = infer
+        ctrl = ControllerAgent(runtime=rt, agents=[make_conv_agent("Paris is the capital of France.")])
+        result = ctrl.handle_task({"instruction": "What is the capital of France?", "context": {}})
+        assert result["status"] == "complete"
+        assert "suggestions" not in result["metadata"]
+
+    def test_off_mode_has_no_buttons(self, monkeypatch):
+        monkeypatch.setenv("LOCALIST_FOLLOWUPS", "off")
+        ctrl, rt = self.controller("What is the population of Paris?")
+        result = ctrl.handle_task({"instruction": "Daily news brief", "context": {}})
+        assert "suggestions" not in result["metadata"]

@@ -306,3 +306,157 @@ def build_suggestions(
         room += 1
         add(DAILY_BRIEF, "news_search")
     return chosen
+
+
+# ── Phase B: follow-ups the model suggests, checked by code ──────────────────
+# PLAN_followup_suggestions.md (2026-12-20). After the reply is shown, one
+# short call to the model that answered proposes what the user is likely to
+# send next. Measured on the user's first v0.2.0 session (10 replies,
+# diagnostics/diag_followup_call_cost.py): median 0.4 s on gemma4:31b-cloud,
+# 1.7 s on gemma4:12b-mlx (5.7 s with the model loading), 300–1,100 tokens in,
+# 20–50 out. Every line is checked here before it becomes a button.
+
+FOLLOWUPS_ENV = "LOCALIST_FOLLOWUPS"
+FOLLOWUP_MODES = ("smart", "simple", "off")
+FOLLOWUP_ANSWER_CHARS = 6000            # about 1,500 tokens
+FOLLOWUP_MAX_TITLES = 10
+FOLLOWUP_MAX_TOKENS = 120
+FOLLOWUP_MAX_CHARS = 90
+
+FOLLOWUP_SYSTEM = (
+    "You suggest what the user is most likely to type next in a chat with Localist, an assistant that "
+    "can search the web, the news, Hacker News, GitHub and Wikipedia, read web pages, and answer from "
+    "the conversation.\n"
+    "Write exactly 3 follow-ups the user would plausibly send next, one per line, in the user's own "
+    "voice, at most 12 words each. Make them specific to the names, stories or items in the answer.\n"
+    "When one needs a tool, start it with one of: \"Do a web search for\", \"Find news about\", "
+    "\"Search Hacker News for\", \"Search Wikipedia for\", \"Tell me more about\" followed by an exact "
+    "title from the results.\n"
+    "No numbering, quotes or explanations. Nothing the assistant can't do: no reminders, email, images, "
+    "purchases or files."
+)
+
+# Tools a follow-up button may run: searching and reading, nothing that
+# writes (memory, files, the wiki) or changes settings.
+_FOLLOWUP_TOOLS: frozenset[str] = frozenset({
+    "web_search", "news_search", "hacker_news_search", "wikipedia_search", "url_fetch",
+    "github_search", "github_read", "github_release",
+})
+_LINE_PREFIX_RE = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s*")
+_CANT_DO_RE = re.compile(
+    r"\b(?:remind|reminder|e-?mail|text me|call me|buy|order|purchase|book a|images?|pictures?|photos?|"
+    r"download|save (?:it|this|that)|files?|calendar|schedule|alarm|remaining|remember|forget|ingest)\b",
+    re.IGNORECASE,
+)
+# "Search for X", "Look up X": wording that runs no tool, said the way that does.
+_PLAIN_SEARCH_RE = re.compile(
+    r"^(?:search(?: the web| online)? for|look up|google|look for)\s+(?P<x>.+)$", re.IGNORECASE,
+)
+# Wording that promises a lookup: such a line must reach a tool, or it goes.
+_CLAIMS_LOOKUP_RE = re.compile(
+    r"^(?:do a web search|search|find|look|fetch|open|get|show|read|pull up|(?:can|could) you (?:find|search|look|get|pull|show|fetch))\b",
+    re.IGNORECASE,
+)
+_OWNER_REPO_RE = re.compile(r"\b[\w.-]+/[\w.-]+\b")
+
+
+def followups_mode() -> str:
+    """LOCALIST_FOLLOWUPS, read on every call: smart (default), simple
+    (code only) or off (no buttons)."""
+    import os
+    mode = os.environ.get(FOLLOWUPS_ENV, "smart").strip().lower()
+    return mode if mode in FOLLOWUP_MODES else "smart"
+
+
+def followup_prompt(question: str, answer: str, titles: list[str]) -> str:
+    """The suggestion call's user message: the exchange and the results shown."""
+    parts = [f"Question: {question.strip()}", f"Answer: {answer.strip()[:FOLLOWUP_ANSWER_CHARS]}"]
+    if titles:
+        parts.append("Results shown:\n" + "\n".join(f"- {t}" for t in titles[:FOLLOWUP_MAX_TITLES]))
+    return "\n\n".join(parts)
+
+
+def _clean_line(line: str) -> str:
+    line = _LINE_PREFIX_RE.sub("", line).strip().strip('"“”\'`*').strip()
+    line = re.sub(r"\s+", " ", line)
+    return line.rstrip(".;:,!").strip()
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2}
+
+
+def _too_alike(a: str, b: str) -> bool:
+    wa, wb = _words(a), _words(b)
+    return bool(wa and wb) and len(wa & wb) / min(len(wa), len(wb)) >= 0.75
+
+
+def check_model_lines(
+    text:        str,
+    *,
+    instruction: str,
+    preview:     Callable[[str], Any],
+) -> list[dict[str, str]]:
+    """
+    The model's suggestion lines that may become buttons, in its order.
+
+    A line is kept only when it:
+      - is short (FOLLOWUP_MAX_CHARS), has no link, and asks nothing Localist
+        can't do (_CANT_DO_RE: reminders, email, images, files, memory…);
+      - after "Search for X"/"Look up X" becomes "Do a web search for X",
+        either routes (Planner.preview_route) only to a search or reading
+        tool and names something (a name, an earlier result, owner/repo), or
+        routes nowhere and doesn't promise a lookup (a plain question the
+        model can answer from the conversation);
+      - isn't the question again or nearly the same as a line already kept.
+    """
+    kept: list[dict[str, str]] = []
+    for raw in (text or "").splitlines():
+        line = _clean_line(raw)
+        if not line or len(line) > FOLLOWUP_MAX_CHARS or "http" in line.lower() or "www." in line.lower():
+            continue
+        if _CANT_DO_RE.search(line):
+            continue
+        plain = _PLAIN_SEARCH_RE.match(line)
+        if plain and not re.match(r"(?i)search (?:hacker news|wikipedia|github)\b", line):
+            line = f"Do a web search for {plain.group('x').strip()}"
+        if _too_alike(line, instruction) or any(_too_alike(line, k["instruction"]) for k in kept):
+            continue
+        plan = preview(line)
+        tools = set(plan.tools_to_call) if plan is not None else set()
+        if plan is not None and (
+            getattr(plan, "setup_help", False) or getattr(plan, "write_episode", False)
+            or plan.priority in (1, 2) or (tools and not tools <= _FOLLOWUP_TOOLS)
+        ):
+            continue
+        if tools:
+            if not (request_subject(line) or plan.earlier_ref or _OWNER_REPO_RE.search(line)):
+                continue
+        elif _CLAIMS_LOOKUP_RE.match(line):
+            continue
+        if not line.endswith("?") and re.match(r"(?i)^(?:what|who|why|how|when|where|which|is|are|does|did|can|could)\b", line):
+            line += "?"
+        kept.append({"label": _label(line), "instruction": line})
+    return kept[:MAX_SUGGESTIONS]
+
+
+def merge_suggestions(
+    model: list[dict[str, str]],
+    code:  list[dict[str, str]],
+) -> list[dict[str, str]]:
+    """The model's buttons first, then the code's; "Daily news brief", when
+    the code offered it (a broad news reply), stays last. The code's best
+    button always keeps a place: it names an exact item ("Summarize the
+    README of astral-sh/uv"), which three model lines would otherwise
+    crowd out (live run, 2026-12-20)."""
+    brief = [s for s in code if s["instruction"] == DAILY_BRIEF]
+    rest = [s for s in code if s["instruction"] != DAILY_BRIEF]
+    room = MAX_SUGGESTIONS - len(brief)
+    model = model[: room - 1] if rest else model
+    merged: list[dict[str, str]] = []
+    for s in model + rest:
+        if len(merged) >= room:
+            break
+        if not any(_too_alike(s["instruction"], m["instruction"]) for m in merged):
+            merged.append(s)
+    return merged + brief

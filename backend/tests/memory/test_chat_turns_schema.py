@@ -344,6 +344,28 @@ class TestAddChatTurn:
 # transition (scope-review-then-apply-diff-ui.md)
 # ---------------------------------------------------------------------------
 
+class TestSetChatTurnSuggestions:
+    """Follow-up buttons the model suggested after the reply was saved
+    (PLAN_followup_suggestions.md Phase B)."""
+
+    def test_replaces_the_buttons_and_keeps_the_rest(self, tmp_path):
+        mm = MemoryManager(db_path=tmp_path / "suggestions.db")
+        mm.add_chat_turn(
+            task_id="task-1", role="assistant", content="An answer.", conversation_id="conv-1",
+            metadata={"agent": "conversational_agent", "suggestions": [{"label": "Old", "instruction": "Old"}]},
+        )
+        new = [{"label": "Who is Sam Cox?", "instruction": "Who is Sam Cox?"}]
+        assert mm.set_chat_turn_suggestions("task-1", new) is True
+        conn = sqlite3.connect(str(mm._db_path))
+        meta = json.loads(conn.execute("SELECT metadata_json FROM chat_turns WHERE task_id = 'task-1'").fetchone()[0])
+        conn.close()
+        assert meta == {"agent": "conversational_agent", "suggestions": new}
+
+    def test_unknown_task_is_false(self, tmp_path):
+        mm = MemoryManager(db_path=tmp_path / "suggestions.db")
+        assert mm.set_chat_turn_suggestions("nope", []) is False
+
+
 class TestMarkDiffApplied:
 
     @pytest.fixture()

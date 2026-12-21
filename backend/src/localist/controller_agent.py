@@ -61,7 +61,10 @@ from .builtin_docs import (
 from .setup_help import HelpAnswer, answer_command, answer_without_model, docs_query
 from .paths import get_backend_root
 from .news_targets import is_daily_brief_request
-from .suggestions import build_suggestions
+from .suggestions import (
+    FOLLOWUP_MAX_TOKENS, FOLLOWUP_SYSTEM, build_suggestions, check_model_lines, followup_prompt,
+    followups_mode, merge_suggestions,
+)
 from .result_refs import (
     answer_has_section, extract_refs, github_repo_from_url, hn_story_id, looks_like_reference,
     section_ordinal,
@@ -1828,6 +1831,7 @@ class ControllerAgent:
         on_status:      Callable[[str], None]            | None = None,
         on_answer_ready: Callable[[dict[str, Any]], None] | None = None,
         on_answer_reset: Callable[[], None]               | None = None,
+        on_suggestions:  Callable[[list[dict[str, str]]], None] | None = None,
     ) -> dict[str, Any]:
         """
         Entry point for callers that have already run routing separately.
@@ -1874,6 +1878,7 @@ class ControllerAgent:
                     on_status=on_status,
                     on_answer_ready=on_answer_ready,
                     on_answer_reset=on_answer_reset,
+                    on_suggestions=on_suggestions,
                 )
             if hybrid_info is not None:
                 result.metadata.setdefault("hybrid", dict(hybrid_info))
@@ -1939,6 +1944,7 @@ class ControllerAgent:
         on_status:       Callable[[str], None]            | None = None,
         on_answer_ready: Callable[[dict[str, Any]], None] | None = None,
         on_answer_reset: Callable[[], None]               | None = None,
+        on_suggestions:  Callable[[list[dict[str, str]]], None] | None = None,
     ) -> ControllerResult:
         """
         Execute the 7-step contract from §4.4 of LOCALIST-Architecture.md.
@@ -2894,13 +2900,21 @@ class ControllerAgent:
         # Early-completion signal — fire before memory hooks so the streaming
         # endpoint can emit 'sources'/'done' and unblock the client immediately
         # after the answer is ready, rather than waiting 18-23 s for hooks.
-        if on_answer_ready is not None:
+        _early = None
+        if on_answer_ready is not None or followups_mode() == "smart":
             _early = self._build_conversational_result(
                 task, plan, effective_agent_name, results, chart_artifact,
                 workflow_id, workflow_steps,
             )
-            if _early is not None:
-                on_answer_ready(_early.to_dict())
+        if on_answer_ready is not None and _early is not None:
+            on_answer_ready(_early.to_dict())
+
+        # Follow-ups the model suggests (PLAN_followup_suggestions.md Phase
+        # B): one short call while the model is still loaded, before the
+        # memory hooks. The buttons reach the client as a 'suggestions'
+        # event and replace the code's in the final result.
+        if _early is not None:
+            self._model_followups(task, plan, _early, workflow_steps, on_suggestions)
 
         # -- Post-response hook: implicit episodic extraction ----------------
         # Run after every dispatch. Catches durable facts the user revealed
@@ -3112,7 +3126,9 @@ class ControllerAgent:
                 for ref in task.context.get("result_refs") or []
             ]
 
-        suggestions = self._suggestions(task, plan, answer, workflow_steps, r.diagnostics)
+        suggestions = task.context.get("followup_suggestions")
+        if suggestions is None:
+            suggestions = self._suggestions(task, plan, answer, workflow_steps, r.diagnostics)
         if suggestions:
             metadata["suggestions"] = suggestions
 
@@ -3136,16 +3152,11 @@ class ControllerAgent:
         against this turn's own results, which is what the next turn will
         find in the conversation log. [] after a failed answer. Never
         raises: buttons must not cost the user a reply."""
-        if diagnostics.get("non_answer_reason") and not diagnostics.get("non_answer_recovered"):
+        if followups_mode() == "off" or not self._followups_allowed(plan, diagnostics):
             return []
         try:
             refs = list(task.context.get("result_refs") or [])
-            routed = [{k: v for k, v in ref.items() if k != "comments"} for ref in refs]
-            context = {
-                "route_last_results": routed, "route_last_answer": answer,
-                "route_list_results": routed if len(routed) >= 2 else [],
-                "route_list_answer": answer, "route_earlier_results": routed,
-            }
+            preview = self._followup_preview(task, answer)
             return build_suggestions(
                 instruction  = task.instruction,
                 answer       = answer,
@@ -3158,13 +3169,85 @@ class ControllerAgent:
                     and (not s.get("success") or s["tool_name"] == "url_fetch:search_fallback")
                     for s in workflow_steps or []
                 ),
-                preview      = lambda text: self._planner.preview_route(text, dict(context)),
+                preview      = preview,
                 github_repo  = task.context.get("github_confirmed_repo") or None,
                 steps        = workflow_steps,
             )
         except Exception as exc:
             logger.warning("_suggestions: skipped (%s).", exc)
             return []
+
+    @staticmethod
+    def _followups_allowed(plan: "RoutingPlan", diagnostics: dict[str, Any]) -> bool:
+        """No buttons after a failed answer, a wiki ingest or edit, a memory
+        command, or a file operation."""
+        if diagnostics.get("non_answer_reason") and not diagnostics.get("non_answer_recovered"):
+            return False
+        return not (plan.priority in (1, 2) or plan.write_episode or "file_op" in plan.tools_to_call)
+
+    def _followup_preview(self, task: Task, answer: str) -> Callable[[str], Any]:
+        """Planner.preview_route against this turn's own results, which is
+        what the next turn will find in the conversation log."""
+        routed = [
+            {k: v for k, v in ref.items() if k != "comments"}
+            for ref in task.context.get("result_refs") or []
+        ]
+        context = {
+            "route_last_results": routed, "route_last_answer": answer,
+            "route_list_results": routed if len(routed) >= 2 else [],
+            "route_list_answer": answer, "route_earlier_results": routed,
+        }
+        return lambda text: self._planner.preview_route(text, dict(context))
+
+    def _model_followups(
+        self,
+        task:           Task,
+        plan:           "RoutingPlan",
+        early:          "ControllerResult",
+        workflow_steps: list[dict[str, Any]] | None,
+        on_suggestions: Callable[[list[dict[str, str]]], None] | None,
+    ) -> None:
+        """
+        Ask the model that answered for 3 likely follow-ups, check each
+        (suggestions.check_model_lines), merge them with the code's, store
+        them for the final result (task.context["followup_suggestions"])
+        and send them to on_suggestions. Only in "smart" mode, after a
+        complete answer that may have buttons. A failed or empty call leaves
+        the code's buttons. Never raises.
+        """
+        if followups_mode() != "smart" or early.status != TaskStatus.COMPLETE or not early.answer:
+            return
+        code = list(early.metadata.get("suggestions") or [])
+        if not self._followups_allowed(plan, early.metadata):
+            return
+        started = time.monotonic()
+        try:
+            titles = [ref["title"] for ref in task.context.get("result_refs") or []]
+            text = self._runtime.infer(
+                prompt      = followup_prompt(task.instruction, early.answer, titles),
+                system      = FOLLOWUP_SYSTEM,
+                max_tokens  = FOLLOWUP_MAX_TOKENS,
+                temperature = 0.3,
+                label       = "followups",
+                timeout     = 20.0,
+            )
+            model = check_model_lines(
+                text, instruction=task.instruction, preview=self._followup_preview(task, early.answer),
+            )
+        except Exception as exc:
+            logger.warning("_model_followups: call failed (%s) — keeping the code's buttons.", exc)
+            return
+        merged = merge_suggestions(model, code)
+        logger.info(
+            "_model_followups: %.2f s, %d of the model's lines kept, %d buttons.",
+            time.monotonic() - started, len(model), len(merged),
+        )
+        task.context["followup_suggestions"] = merged
+        if on_suggestions is not None and merged != code:
+            try:
+                on_suggestions(merged)
+            except Exception as exc:
+                logger.warning("_model_followups: on_suggestions failed (%s).", exc)
 
     def _build_wiki_diff_result(
         self,

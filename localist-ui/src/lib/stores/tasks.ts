@@ -392,6 +392,26 @@ function handleSSEEvent(task_id: string, event: Record<string, unknown>): void {
       });
       break;
     }
+    // Follow-up buttons the model suggested (backend §7.42): they come after
+    // 'done', while the backend finishes the turn, and replace the reply's
+    // first buttons.
+    case 'suggestions': {
+      tasksStore.update((s) => {
+        const t = s.tasks[task_id];
+        if (!t) return s;
+        return {
+          ...s,
+          tasks: {
+            ...s.tasks,
+            [task_id]: {
+              ...t,
+              metadata: { ...(t.metadata ?? {}), suggestions: (event.suggestions as Suggestion[]) ?? [] },
+            },
+          },
+        };
+      });
+      break;
+    }
     case 'error': {
       patchTask(task_id, {
         status: 'failed',

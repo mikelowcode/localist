@@ -2219,6 +2219,38 @@ class MemoryManager:
             finally:
                 conn.close()
 
+    def set_chat_turn_suggestions(self, task_id: str, suggestions: list[dict[str, str]]) -> bool:
+        """
+        Replace the follow-up buttons saved on the assistant chat_turn for
+        `task_id` (metadata_json "suggestions"), for buttons the model
+        suggested after the reply was saved (PLAN_followup_suggestions.md
+        Phase B). False when there is no such row. Same lookup as
+        mark_diff_applied().
+        """
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT id, metadata_json FROM chat_turns
+                    WHERE task_id = ? AND role = 'assistant'
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (task_id,),
+                ).fetchone()
+                if row is None:
+                    return False
+                metadata = json.loads(row["metadata_json"] or "{}")
+                metadata["suggestions"] = list(suggestions)
+                conn.execute(
+                    "UPDATE chat_turns SET metadata_json = ? WHERE id = ?",
+                    (json.dumps(metadata), row["id"]),
+                )
+                conn.commit()
+                return True
+            finally:
+                conn.close()
+
     def mark_diff_applied(self, task_id: str, page_name: str) -> bool:
         """
         Mark one entry in a chat_turn's persisted metadata_json
