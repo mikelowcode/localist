@@ -4,7 +4,7 @@ title: How Localist builds the prompt (the prompt contract and its slots)
 description: How Localist assembles the prompt it sends to the chat model. A fixed order of labelled slots, each with its own size limit, with the unchanging parts first so the model server can reuse its cache.
 tags: [localist, prompt, prompt-contract, slots, kv-cache]
 created: 2026-12-09
-updated: 2026-12-19
+updated: 2026-12-23
 ---
 
 ## System message
@@ -12,6 +12,9 @@ updated: 2026-12-19
 A one-line identity ("You are Localist, a local research assistant…", using your assistant name),
 then the persona from `wiki/persona.md`, up to 1,200 tokens. It's the same on every turn, so
 Ollama and oMLX can reuse the cached work for it instead of reprocessing it.
+
+On first launch, Localist writes a default `persona.md` into a wiki that has none. Edit it freely:
+it's never overwritten. Delete it and Localist runs without one; it isn't written again.
 
 ## Conversation history
 

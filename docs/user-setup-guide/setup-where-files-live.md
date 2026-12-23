@@ -9,7 +9,7 @@ asks:
   - "where is the database"
 tags: [localist, setup, data-location, files, logs, env, application-support]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-23
 ---
 
 ## Your data
@@ -17,7 +17,9 @@ updated: 2026-12-09
 Everything is in `~/Library/Application Support/Localist/`:
 
 - `localist_memory.db`: chats, memories, settings and the search index.
-- `wiki/`: your wiki pages. Your user profile is any `.md` file in `wiki/users/`.
+- `wiki/`: your wiki pages. Your user profile is any `.md` file in `wiki/users/`, and
+  `wiki/persona.md` is the assistant's persona (a default is written on first launch; edit it
+  freely).
 - `raw/`: files you've uploaded or added.
 - `generated_files/`: files Localist saved for you ("save this as notes.md").
 - `chat_uploads/`: files attached to chat messages.

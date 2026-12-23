@@ -41,7 +41,8 @@ Suggested follow-ups, Streaming responses, Episodic write-approval, Theme, Font 
 ## Settings → Advanced
 
 API Keys (LangSearch, Brave Search, NewsAPI, GitHub, OpenRouter), Wikipedia, Pinned GitHub Repos,
-Daily News Brief, Backend Connection, Logs (Show logs), Version.
+Daily News Brief, Backend Connection, Persona (Show in Finder, Restore default), Logs (Show logs),
+Version. Restore default moves your current `persona.md` to the `backups` folder first.
 
 ## Slash commands
 

@@ -17,6 +17,9 @@ KV-cache levers (2026-11-12, docs/architecture/03-unified-prompt-contract.md
   KV-6  GET/PUT /settings/ollama-keep-alive and GET /settings/prefix-cache.
   KV-7  OMLXRuntimeClient.probe_prefix_cache() subtracts the user turn and
         never raises.
+  KV-10 The default persona (backend/templates/persona.md, copied into a
+        wiki that has none on first launch): parses, carries both
+        substitution markers, is never cut, and fills one 1,024-token block.
 
 All inference and HTTP is mocked; no live engine needed.
 """
@@ -484,3 +487,73 @@ def test_kv9_resolve_ollama_default(monkeypatch, env, launchctl, expected):
 def test_kv9_payload_sends_1m_and_5m_choices():
     for choice in ("1m", "5m"):
         assert KEEP_ALIVE_CHOICES[choice] == choice
+
+
+# ---------------------------------------------------------------------------
+# KV-10 the default persona shipped in backend/templates/ (first-launch seed)
+# ---------------------------------------------------------------------------
+
+def _default_persona_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / "templates" / "persona.md"
+
+
+def _default_persona_body() -> str:
+    from localist.wiki_doc import parse_wiki_doc
+    return parse_wiki_doc(_default_persona_path().read_text(encoding="utf-8")).body
+
+
+def test_kv10_default_persona_front_matter():
+    from localist.wiki_doc import parse_wiki_doc
+    doc = parse_wiki_doc(_default_persona_path().read_text(encoding="utf-8"))
+    assert doc.frontmatter["type"] == "RESEARCH_NOTE"
+    assert doc.frontmatter["title"] == "Persona"
+
+
+def test_kv10_default_persona_has_both_substitution_markers():
+    """_load_persona() swaps {{ASSISTANT_NAME}} for the Settings name and the
+    literal "LangSearch" for the configured search provider."""
+    body = _default_persona_body()
+    assert "{{ASSISTANT_NAME}}" in body
+    assert "LangSearch" in body
+
+
+def test_kv10_default_persona_is_never_cut():
+    assert len(_default_persona_body()) <= PromptBuilder._CEIL_PERSONA * 4
+
+
+def test_kv10_default_persona_fills_one_cache_block():
+    """Identity + persona must pass the 12B's 1,024-token block (§3.7e) and
+    stay under two. Measured on gemma4:12b-mlx 2026-12-23: ~1,150 tokens."""
+    pb = PromptBuilder()
+    body = _default_persona_body().replace("{{ASSISTANT_NAME}}", "Localist")
+    estimate = pb._estimate_tokens(pb._slot1_system(body, "Localist"))
+    assert 1_100 <= estimate < 2_048
+
+
+def test_kv10_default_persona_reaches_the_system_message_whole():
+    from pathlib import Path
+    from localist.controller_agent import ControllerAgent
+
+    doc = MagicMock()
+    doc.path = Path("/wiki/persona.md")
+    doc.content = _default_persona_path().read_text(encoding="utf-8")
+    mm = MagicMock()
+    mm.get_assistant_name.return_value = "Ada"
+    mm.query_corpus.return_value = [doc]
+    runtime = MagicMock()
+    runtime.is_local = True
+
+    persona = ControllerAgent(runtime=runtime, agents=[], memory_manager=mm)._load_persona()
+
+    assert persona.startswith("# Who You Are\nYou are Ada,")
+    assert "{{ASSISTANT_NAME}}" not in persona
+    assert persona.rstrip().endswith("send data off this Mac.")
+
+
+def test_kv10_default_persona_makes_no_on_device_only_claim():
+    """A cloud model sends the prompt out, so the default must not promise
+    everything stays on the device."""
+    body = _default_persona_body().lower()
+    for claim in ("entirely on-device", "runs entirely", "never leaves", "on-device only"):
+        assert claim not in body

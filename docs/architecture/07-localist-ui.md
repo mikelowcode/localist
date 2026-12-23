@@ -2114,3 +2114,15 @@ The user checked the screens in the dev app and approved, after the marked-day s
 (`repeatPhrase()`, the backend's wording). The day panel and the banner send `occurs_on` when ticking,
 so only that day is done. `CalendarChatMeta.action` gained `unsupported_repeat` (no card).
 `svelte-check` is clean. The user tried it in the dev app (a weekly entry) before going on to R5.
+
+### 7.45 Settings → Advanced → Persona (2026-12-23)
+
+A Persona card above Logs on the Advanced tab (`routes/settings/+page.svelte`). It shows the
+persona's path and one of three states from `GET /settings/persona`: "Using the default persona"
+(byte-identical to `templates/persona.md`), "Using your own persona", or "No persona: the assistant
+has only its one-line description". **Show in Finder** (`POST /settings/persona/reveal`) selects the
+file, or opens the wiki folder when there is none. **Restore default** (`POST
+/settings/persona/restore`) is confirm-gated through `confirmDialog()`, disabled while the default
+is already in use or the template is missing, and reports where the previous persona was moved
+("…/backups/persona-backup-<date>-<time>.md"). Backend and seeding: §3.7g. `svelte-check` is clean;
+the endpoints were checked live on a scratch wiki.

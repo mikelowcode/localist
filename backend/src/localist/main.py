@@ -159,6 +159,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from .base_runtime_client import BaseRuntimeClient
 from .build_graph import build_graph
 from .builtin_docs import sync_builtin_docs
+from .persona_seed import (
+    PERSONA_FILENAME, persona_status, restore_default_persona, seed_default_persona,
+)
 from .context_profile import check_local_ram_headroom, profile_for
 from .controller_agent import ControllerAgent, TaskStatus, _MEMORY_MD_PATH
 from .conversational_agent import ConversationalAgent
@@ -1000,6 +1003,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     resource_root = get_resource_root()
     schema_path   = _resolve_configured_path(settings.schema_path,   resource_root, "SCHEMA.md")
     templates_dir = _resolve_configured_path(settings.templates_dir, resource_root, "templates")
+    # A wiki with no persona.md gets the bundled default once, before it is
+    # indexed below, so the first reply already uses it (§3.7g).
+    seed_default_persona(wiki_dir, templates_dir)
 
     # -- Embedding source selection -------------------------------------------
     # See _configure_embedding_source() for the two-tier precedence rules
@@ -4602,6 +4608,92 @@ async def open_logs_folder() -> dict[str, Any]:
     if await proc.wait() != 0:
         raise HTTPException(status_code=500, detail="Couldn't open the log folder.")
     return {"opened": True, "dir": _display_path(d)}
+
+
+# ---------------------------------------------------------------------------
+# Persona  (Settings → Advanced → Persona, §7.45 / §3.7g)
+# ---------------------------------------------------------------------------
+
+def _persona_dirs() -> tuple[Path, Path]:
+    """(wiki folder, templates folder) as startup resolved them."""
+    wiki = _state.wiki_dir if _state.wiki_dir is not None else get_backend_root() / "wiki"
+    templates = _state.templates_dir if _state.templates_dir is not None else get_resource_root() / "templates"
+    return wiki, templates
+
+
+class PersonaStatusResponse(BaseModel):
+    exists:             bool
+    is_default:         bool
+    template_available: bool
+    path:               str
+    backup:             str | None = None
+
+
+def _persona_status_response(backup: Path | None = None) -> PersonaStatusResponse:
+    wiki, templates = _persona_dirs()
+    return PersonaStatusResponse(
+        **persona_status(wiki, templates),
+        path   = _display_path(wiki / PERSONA_FILENAME),
+        backup = _display_path(backup) if backup is not None else None,
+    )
+
+
+@app.get(
+    "/settings/persona",
+    response_model = PersonaStatusResponse,
+    summary        = "Whether a persona.md is in use, and whether it's the unedited default",
+)
+async def get_persona_status() -> PersonaStatusResponse:
+    return _persona_status_response()
+
+
+@app.post(
+    "/settings/persona/reveal",
+    summary = "Show persona.md in Finder (or the wiki folder, when there is none)",
+)
+async def reveal_persona() -> dict[str, Any]:
+    if sys.platform != "darwin":
+        raise HTTPException(status_code=501, detail="Showing files in Finder is only supported on macOS.")
+    wiki, _ = _persona_dirs()
+    target = wiki / PERSONA_FILENAME
+    args = ["open", "-R", str(target)] if target.is_file() else ["open", str(wiki)]
+    if not wiki.is_dir():
+        raise HTTPException(status_code=404, detail="The wiki folder doesn't exist yet.")
+    proc = await asyncio.create_subprocess_exec(
+        *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+    )
+    if await proc.wait() != 0:
+        raise HTTPException(status_code=500, detail="Couldn't open Finder.")
+    return {"opened": True}
+
+
+@app.post(
+    "/settings/persona/restore",
+    response_model = PersonaStatusResponse,
+    summary        = "Replace persona.md with the default (the current one is backed up first)",
+)
+async def restore_persona() -> PersonaStatusResponse:
+    """The current persona.md, if any, moves to backups/ next to the wiki
+    (never into the wiki, where it would be indexed as a page); the default
+    is written in its place, re-indexed, and the persona cache is cleared so
+    the next message uses it."""
+    wiki, templates = _persona_dirs()
+    try:
+        backup = await asyncio.to_thread(restore_default_persona, wiki, templates)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="The default persona isn't included in this build.")
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Couldn't write persona.md ({exc.strerror or exc}).")
+    if _state.memory_manager is not None:
+        try:
+            await asyncio.to_thread(
+                _state.memory_manager.index_document, wiki / PERSONA_FILENAME, "wiki",
+            )
+        except Exception as exc:   # the file is written; the next startup re-indexes it
+            logger.warning("Persona restore: re-index failed (%s).", exc)
+    if _state.controller is not None:
+        _state.controller.invalidate_persona_cache()
+    return _persona_status_response(backup)
 
 
 @app.get(

@@ -168,6 +168,7 @@
       loadRetentionSettings();
       loadMemoryStats();
       loadLogsStatus();
+      loadPersonaStatus();
       void loadNewsPreferences().then(() => {
         homeCountryInput = $newsPreferences.home_country;
         localQueryInput  = $newsPreferences.local_query ?? '';
@@ -576,6 +577,75 @@
       logsError = "Couldn't reach the backend.";
     } finally {
       logsOpening = false;
+    }
+  }
+
+  // Persona (§7.45, §3.7g) — wiki/persona.md, the assistant's standing
+  // instructions. A default is written on first launch; "Restore default"
+  // backs the current one up to backups/ before replacing it.
+  type PersonaStatus = {
+    exists: boolean;
+    is_default: boolean;
+    template_available: boolean;
+    path: string;
+    backup?: string | null;
+  };
+  let persona: PersonaStatus | null = null;
+  let personaBusy = false;
+  let personaResult: string | null = null;
+  let personaError: string | null = null;
+
+  async function loadPersonaStatus() {
+    try {
+      const res = await fetch(apiUrl('/api/settings/persona'));
+      if (res.ok) persona = await res.json();
+    } catch {
+      // Card shows its "can't reach" state.
+    }
+  }
+
+  async function handleRevealPersona() {
+    personaError = null;
+    personaBusy = true;
+    try {
+      const res = await fetch(apiUrl('/api/settings/persona/reveal'), { method: 'POST' });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        personaError = data.detail ?? `Couldn't open Finder (HTTP ${res.status}).`;
+      }
+    } catch {
+      personaError = "Couldn't reach the backend.";
+    } finally {
+      personaBusy = false;
+    }
+  }
+
+  async function handleRestorePersona() {
+    const proceed = await confirmDialog(
+      persona?.exists
+        ? 'Replace persona.md with the default? Your current one is moved to the backups ' +
+            'folder first, so nothing is lost. Takes effect on your next message.'
+        : 'Write the default persona.md? Takes effect on your next message.'
+    );
+    if (!proceed) return;
+    personaError = null;
+    personaResult = null;
+    personaBusy = true;
+    try {
+      const res = await fetch(apiUrl('/api/settings/persona/restore'), { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        personaError = data.detail ?? `Couldn't restore the default (HTTP ${res.status}).`;
+      } else {
+        persona = data;
+        personaResult = data.backup
+          ? `Default restored. Your previous persona is in ${data.backup}.`
+          : 'Default persona written.';
+      }
+    } catch {
+      personaError = "Couldn't reach the backend.";
+    } finally {
+      personaBusy = false;
     }
   }
 
@@ -2243,6 +2313,48 @@
         </div>
       </section>
 
+      <!-- Persona (§7.45) -->
+      <section class="settings-card">
+        <div class="card-title">Persona</div>
+        <p class="card-desc">
+          The assistant's standing instructions: how it ranks sources, its honesty rules and how
+          it answers. It's a Markdown file in your wiki; edit it in any text editor, and changes
+          apply after a restart.
+        </p>
+        {#if persona}
+          <div class="card-value text-mono">{persona.path}</div>
+          <p class="card-hint">
+            {#if !persona.exists}
+              No persona: the assistant has only its one-line description.
+            {:else if persona.is_default}
+              Using the default persona.
+            {:else}
+              Using your own persona.
+            {/if}
+          </p>
+        {/if}
+        <div class="persona-buttons">
+          <button
+            type="button"
+            class="seg-btn news-save-btn"
+            disabled={!backendUp || personaBusy}
+            on:click={handleRevealPersona}
+          >Show in Finder</button>
+          <button
+            type="button"
+            class="seg-btn news-save-btn"
+            disabled={!backendUp || personaBusy || !persona?.template_available || persona?.is_default}
+            on:click={handleRestorePersona}
+          >Restore default</button>
+        </div>
+        {#if personaResult}
+          <p class="card-hint">{personaResult}</p>
+        {/if}
+        {#if personaError}
+          <p class="card-hint" style="color:var(--error)">{personaError}</p>
+        {/if}
+      </section>
+
       <!-- Logs -->
       <section class="settings-card">
         <div class="card-title">Logs</div>
@@ -2283,6 +2395,12 @@
 </div>
 
 <style>
+  .persona-buttons {
+    display: flex;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+  }
+
   .settings-page {
     flex: 1;
     overflow-y: auto;

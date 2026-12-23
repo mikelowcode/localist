@@ -1783,3 +1783,53 @@ scratch DB, business headlines → "Tell me more about the second one" → "I wa
 Gemini Helium"): 3/3 answered from the earlier news results, with no claimed search, no offer to search and
 no retry.
 
+
+### 3.7g A Default Persona on First Launch (2026-12-23, v0.2.1)
+
+**Problem.** Slot 1b reads `<wiki>/persona.md`, which is the user's data: gitignored, never bundled,
+and created by nothing. Every install but the developer's ran on Slot 1a alone (about 50 tokens):
+no honesty rules, no tool descriptions, no calendar or memory guidance, a `persona.md not found`
+WARNING on every uncached turn, and a system message far short of the 12B's 1,024-token block
+(§3.7e), so oMLX cached none of it.
+
+**Fix.**
+- `backend/templates/persona.md` is the default persona. It ships in the existing `templates`
+  bundle entry (§22.18). It is a general version of the developer's persona: same sections, no
+  personal details, and accurate for a fresh install. It says the assistant "lives on the user's
+  Mac" rather than "runs entirely on-device", and its Privacy section says a cloud model sends each
+  prompt to its provider. It adds "if no results are in front of you, you did not search" (a new
+  install may have no search key). It keeps both substitution markers `_load_persona()` uses:
+  `{{ASSISTANT_NAME}}` and the literal "LangSearch".
+- Size: body 4,510 characters (the 4,800-character cut never applies). Measured on
+  `gemma4:12b-mlx` through Ollama's `prompt_eval_count`: about 1,150 tokens for identity +
+  persona, one block and well short of two.
+- `persona_seed.seed_default_persona(wiki_dir, templates_dir)` runs in `lifespan` after the wiki
+  `mkdir` and before the wiki is indexed, so the first turn has the persona. It copies the template
+  only when the wiki has no `persona.md` and has never had the default, then writes a hidden
+  marker, `<wiki>/.persona-default-written`. An existing persona is never read or changed; a
+  deleted one is not written again. It copies through a temporary file and never raises: a failure
+  logs a WARNING and startup continues with no persona, as before.
+- Why a marker file and not a settings row: no schema migration, and a different wiki folder
+  (`LOCALIST_WIKI_DIR`) gets its own default. It has no `.md` suffix, so the Files sidebar,
+  `list_files`, `index_directory()` and the graph all skip it.
+
+**Verified.** `tests/prompt/test_kv_cache_levers.py` KV-10 (6 tests: front matter, markers, never
+cut, one block, loads whole, no on-device-only claim) and `tests/prompt/test_persona_seed.py` (10,
+including a source-order check because the suite never runs `lifespan`). Live on a scratch wiki and
+DB (port 8011): the first launch wrote, indexed and loaded it (~1,167-token system message, the
+search provider swapped in); a second launch left an edited persona byte-identical; a launch after
+deleting it wrote nothing.
+
+**Settings (§7.45).** `GET /settings/persona` (`exists`, `is_default` = byte-identical to the
+template, `template_available`, `path`), `POST /settings/persona/reveal` (`open -R` the file, or the
+wiki folder when there is none; macOS only) and `POST /settings/persona/restore`:
+`persona_seed.restore_default_persona()` copies the default to a temp file, moves the current
+persona to `<wiki>/../backups/persona-backup-<date>-<time>.md` (outside the wiki, so it isn't
+indexed as a page or returned as a source), renames the default in, and puts the user's file back if
+that fails. The endpoint then re-indexes `persona.md` and calls `invalidate_persona_cache()`, so the
+next message uses it. Tests: `tests/api/test_persona_settings.py` (15). Live on a scratch wiki: a
+custom persona was backed up and replaced, and the next reply on `gemma4:31b-cloud` used the
+default. A persona edited by hand still needs a restart (the wiki is indexed at startup only).
+
+**Not done.** A template improved in a later release doesn't update a persona already written
+(that would need an "unedited default" hash check).

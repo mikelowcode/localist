@@ -700,3 +700,9 @@ JPEG copy made at upload; `read_image`'s behaviour is unchanged.
 `<bundle>/builtin_docs/` (about 40 KB), which `paths.get_builtin_docs_root()` reads when frozen. See
 §26.2. Build with `backend/.venv-packaging` as usual: a build from the dev `.venv` measured 271 MB
 (it pulls in pandas, pyarrow and scipy).
+
+### 22.18 The default persona ships in `templates/` (2026-12-23)
+
+`backend/templates/persona.md` rides along in the existing `('../templates', 'templates')` entry of
+`localist-sidecar.spec`; nothing new is bundled. On startup it is copied into a wiki that has no
+persona, once (§3.7g).

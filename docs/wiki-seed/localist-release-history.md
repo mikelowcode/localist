@@ -11,6 +11,7 @@ updated: 2026-12-23
   ("remind me to call the dentist on Friday at 3pm"), with Undo. They can repeat weekly, monthly or
   yearly ("every Monday"), and `/calendar` lists what's coming.
   Each one is also remembered until its day has passed. A timed reminder shows a bar when it's due.
+  A new install starts with a default persona (`wiki/persona.md`).
 - **v0.2.0:** ask for the **daily news brief** in chat: about 16 stories from several sources at
   once (US, world, your state, your saved topics and Hacker News), each with its age, using the
   Daily News Brief settings. Local news is now statewide, chosen from a list. "Top US stories" shows
