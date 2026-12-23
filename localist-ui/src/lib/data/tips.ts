@@ -68,6 +68,13 @@ export const tips: Tip[] = [
 		example: 'remind me to call the dentist on Friday at 3pm',
 		description: 'Saves it to the sidebar calendar straight away, with Undo. It is also remembered until its day has passed.'
 	},
+	{
+		id: 'calendar-repeat',
+		category: 'keyword',
+		trigger: 'every Monday / on the 5th of every month',
+		example: 'remind me every Monday to write a LinkedIn post',
+		description: 'Saves a weekly or monthly reminder. Tick off one week (or month) in the calendar and the next stays open. No daily repeats yet.'
+	},
 	// List files
 	{
 		id: 'list-files',

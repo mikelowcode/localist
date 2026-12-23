@@ -57,7 +57,7 @@ CREATE INDEX IF NOT EXISTS idx_episodes_project
 | `project_context` | TEXT | Scopes retrieval. e.g. `"localist"`, `"general"`. Nullable defaults to `"general"`. |
 | `status` | TEXT | `"active"` \| `"pending"` \| `"superseded"` \| `"retracted"` \| `"expired"`. See §2.5. |
 | `created_at` | REAL | Unix timestamp (from `time.time()`). |
-| `expires_at` | REAL | Unix timestamp after which the row is no longer recalled, or NULL (never expires, every type but `reminder`). Set by the calendar (§27.4): the end of the entry's day; NULL for yearly entries. Added in schema v22. |
+| `expires_at` | REAL | Unix timestamp after which the row is no longer recalled, or NULL (never expires, every type but `reminder`). Set by the calendar (§27.4): the end of the entry's day; NULL for repeating (weekly, monthly, yearly) entries. Added in schema v22. |
 | `last_accessed` | REAL | Updated on every retrieval. Enables LRU decay. Nullable until first access. |
 | `embedding` | BLOB | Optional 768-dim float vector, same encoding as `document_index`. Populated by `EpisodicMemoryWriter.insert()` whenever it holds an `embed_fn` (embeds `"{subject}. {content}"`). Nullable — rows written before embedding support existed, or written with no `embed_fn` available, fall back to keyword scoring in Mode 3 (§2.6) on a per-row basis. |
 
@@ -87,7 +87,7 @@ Episodes are **never deleted**. The `status` field manages their lifecycle.
 | `pending` | Staged, unreviewed. **Not** eligible for injection, retrieval, or `MEMORY.md` — invisible to every retrieval mode in §2.6 until resolved. | Set on creation only when the write-approval gate is active for that write (§2.11); never a transition target. |
 | `superseded` | Replaced by a newer episode with the same `subject` and `episode_type`. | Set on the old record when a conflicting new **`active`** record is inserted, or when `reactivate()` restores an older retracted record for the same `(subject, episode_type)` over a currently-active one — a `pending` write does not supersede or get superseded by anything until it is approved (§2.11). |
 | `retracted` | Explicitly invalidated by user command, a `pending` write that was rejected, or expired by the global retention TTL sweep (`docs/architecture/20-episode-browsing-ui.md` §20.10). | Set directly; no new record required. Reversible via `reactivate()`, below. |
-| `expired` | A `reminder` whose day has passed, or that was ticked done in the calendar (§27.4). **Not** eligible for injection, retrieval, `MEMORY.md` or the graph. No Reactivate: unticking or re-dating the calendar entry writes a fresh `active` row instead. Added 2026-12-23. | `EpisodicMemoryWriter.expire_by_id()` when ticked done; `sweep_expired_memory()` at startup for any `active` row past `expires_at`. An `active` row past `expires_at` is already treated as expired by every read (the expiry rule below), so the stored status only has to catch up. |
+| `expired` | A one-off `reminder` whose day has passed, or that was ticked done in the calendar (§27.4). A repeating entry's memory never expires, and ticking one of its days leaves it `active` (§27.9). **Not** eligible for injection, retrieval, `MEMORY.md` or the graph. No Reactivate: unticking or re-dating the calendar entry writes a fresh `active` row instead. Added 2026-12-23. | `EpisodicMemoryWriter.expire_by_id()` when ticked done; `sweep_expired_memory()` at startup for any `active` row past `expires_at`. An `active` row past `expires_at` is already treated as expired by every read (the expiry rule below), so the stored status only has to catch up. |
 
 **Supersession rule:** When a new episode is inserted with `initial_status =
 'active'` and an `active` record with the same `subject` and `episode_type`
@@ -558,3 +558,10 @@ and self-heal paths). It also adds the `reminder` type (`VALID_EPISODE_TYPES`; p
 `episodes_expired`, and startup regenerates `MEMORY.md` when it or `episodes_retracted` is above
 0. `EpisodeItem` (`GET /memory/episodes`) carries `expires_at`, and `?status=expired` is accepted
 (§20.13). Pinned by `tests/memory/test_memory_manager.py::TestEpisodeExpiry`.
+
+**Part 2 (2026-12-23, §27.9).** Weekly and monthly calendar entries are `reminder` episodes too,
+with `expires_at = NULL` ("Reminder: Write a LinkedIn post, every Monday."). Done is now per
+occurrence for repeating entries, so ticking one day doesn't expire the series' memory. Schema
+v23's migration (`_move_repeating_done()`) sets back to `active`, with `expires_at = NULL`, any
+repeating entry's memory that a v22 tick had expired. It's a direct repair of rows the old rule
+expired by mistake, not a user-facing Reactivate.

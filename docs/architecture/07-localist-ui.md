@@ -2106,3 +2106,11 @@ every call went through the `/api` proxy against the real DB:
 - Undo cleared the mark and retracted the memory.
 
 The user checked the screens in the dev app and approved, after the marked-day style change above.
+
+*Part 2 (2026-12-23, §27.9).* The Add form's "Repeats every year" checkbox became a full-width Repeats
+`<select>`, with short options for 180 px named from the open day: "Doesn't repeat", "Weekly · Mon",
+"Monthly · 23rd", "Yearly · Dec 23". Day-list tags read "every week" / "every month" / "every year"
+(`repeatTag()`). `CalendarSavedCard` reads "Every Monday · from Mon, Dec 28 · 9:00 AM"
+(`repeatPhrase()`, the backend's wording). The day panel and the banner send `occurs_on` when ticking,
+so only that day is done. `CalendarChatMeta.action` gained `unsupported_repeat` (no card).
+`svelte-check` is clean. The user tried it in the dev app (a weekly entry) before going on to R5.

@@ -7,9 +7,18 @@
    * sidebar uses, which also retracts its memory. A reloaded conversation
    * shows Undo again; pressing it for an entry already gone says so.
    */
-  import { deleteEntry, formatEntryWhen, type CalendarEntry } from '$lib/stores/calendar';
+  import { deleteEntry, formatEntryWhen, repeatPhrase, type CalendarEntry } from '$lib/stores/calendar';
 
   export let entry: CalendarEntry;
+
+  // "Every Monday · from Mon, Dec 28 · 9:00 AM" for a series (Part 2, R4).
+  $: when = entry.repeat === 'none'
+    ? formatEntryWhen(entry)
+    : `${capitalise(repeatPhrase(entry.date, entry.repeat))} · from ${formatEntryWhen(entry)}`;
+
+  function capitalise(text: string): string {
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
 
   let state: 'saved' | 'busy' | 'removed' | 'missing' = 'saved';
   let error: string | null = null;
@@ -31,7 +40,7 @@
   <span class="cal-card-text">
     <span class="cal-card-title">{entry.title}</span>
     <span class="cal-card-when">
-      {formatEntryWhen(entry)}{entry.repeat === 'yearly' ? ' · every year' : ''}
+      {when}
     </span>
   </span>
   {#if state === 'removed'}

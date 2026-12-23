@@ -8,6 +8,11 @@ Tests for the calendar store (PLAN_calendar.md, Phase 1):
   - Phase 2: each entry kept as a "reminder" episodic memory that expires
     at the end of its day (yearly: never), in step with edits, done/undone
     and delete
+  - Part 2, Phase R1 (schema v23): done per occurrence for repeating
+    entries (calendar_done), the widened repeat CHECK, and the migration of
+    a v22 database (rebuild, ids and counter kept, done flags moved)
+  - Part 2, Phase R2: weekly and monthly repeats (expansion, month-end
+    days, ticks, memory text that never expires)
 """
 
 import sqlite3
@@ -15,7 +20,11 @@ from datetime import date, datetime, time, timedelta
 
 import pytest
 
-from localist.calendar_store import CalendarStore, memory_content, memory_expires_at
+from localist import calendar_store
+from localist.calendar_store import (
+    CalendarStore, is_occurrence, last_occurrence_on_or_before, memory_content, memory_expires_at,
+    occurrences_between, ordinal, repeat_phrase,
+)
 from localist.memory_manager import (
     EpisodicMemoryReader, EpisodicMemoryWriter, MemoryManager, _SCHEMA_VERSION,
 )
@@ -56,8 +65,8 @@ def _version(path):
 
 class TestCalendarSchema:
 
-    def test_schema_version_is_22(self):
-        assert _SCHEMA_VERSION == 22
+    def test_schema_version_is_23(self):
+        assert _SCHEMA_VERSION == 23
 
     def test_fresh_db_has_calendar_table_and_expires_at(self, tmp_path):
         path = tmp_path / "fresh.db"
@@ -65,7 +74,7 @@ class TestCalendarSchema:
         assert "calendar_entries" in _tables(path)
         assert "expires_at" in _columns(path, "episodes")
         assert {"episode_id", "repeat", "kind", "done", "task_id"} <= _columns(path, "calendar_entries")
-        assert _version(path) == 22
+        assert _version(path) == _SCHEMA_VERSION
 
     def test_v21_db_migrates_and_keeps_episodes(self, tmp_path):
         path = tmp_path / "v21.db"
@@ -86,7 +95,7 @@ class TestCalendarSchema:
 
         MemoryManager(db_path=path)
 
-        assert _version(path) == 22
+        assert _version(path) == _SCHEMA_VERSION
         assert "calendar_entries" in _tables(path)
         assert "expires_at" in _columns(path, "episodes")
         conn = sqlite3.connect(str(path))
@@ -156,7 +165,7 @@ class TestSaveEntry:
         ({"time": "25:00"}, "HH:MM"),
         ({"time": "3pm"}, "HH:MM"),
         ({"kind": "meeting"}, "kind"),
-        ({"repeat": "weekly"}, "repeat"),
+        ({"repeat": "daily"}, "repeat"),        # no daily repeats (Part 2, R1)
         ({"source": "model"}, "source"),
         ({"notes": "n" * 2001}, "notes"),
     ])
@@ -450,3 +459,481 @@ class TestEntryMemory:
         reader = EpisodicMemoryReader(mm._db_path)
         found = [r.content for r in reader.by_similarity("appointment")]
         assert len(found) == 1 and "Dentist" in found[0]
+
+
+# ---------------------------------------------------------------------------
+# Part 2, Phase R1: schema v23 and done per occurrence
+# ---------------------------------------------------------------------------
+
+# calendar_entries exactly as schema v22 created it.
+_V22_CALENDAR_SQL = """
+    CREATE TABLE calendar_entries (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        title       TEXT    NOT NULL,
+        date        TEXT    NOT NULL,
+        time        TEXT,
+        kind        TEXT    NOT NULL DEFAULT 'reminder'
+                            CHECK (kind IN ('reminder', 'date')),
+        repeat      TEXT    NOT NULL DEFAULT 'none'
+                            CHECK (repeat IN ('none', 'yearly')),
+        notes       TEXT,
+        done        INTEGER NOT NULL DEFAULT 0,
+        source      TEXT    NOT NULL DEFAULT 'manual'
+                            CHECK (source IN ('manual', 'chat')),
+        task_id     TEXT,
+        episode_id  INTEGER,
+        created_at  REAL    NOT NULL,
+        updated_at  REAL    NOT NULL
+    )
+"""
+
+
+def _make_v22(path, rows=(), seq=None, episodes=()):
+    """A database as v22 left it: the narrow repeat CHECK, no calendar_done.
+    `rows`: (id, title, date, repeat, done, episode_id); `episodes`:
+    (id, status, expires_at) reminder memories."""
+    MemoryManager(db_path=path)
+    conn = sqlite3.connect(str(path))
+    conn.execute("DROP TABLE calendar_entries")
+    conn.execute("DROP TABLE calendar_done")
+    conn.execute(_V22_CALENDAR_SQL)
+    conn.execute("CREATE INDEX idx_calendar_date ON calendar_entries (date)")
+    for ep_id, status, expires in episodes:
+        conn.execute(
+            "INSERT INTO episodes (id, episode_type, subject, content, source, status, "
+            "created_at, expires_at) VALUES (?, 'reminder', ?, 'x', 'explicit', ?, 1.0, ?)",
+            (ep_id, f"calendar:{ep_id}", status, expires),
+        )
+    for entry_id, title, on, repeat, done, episode_id in rows:
+        conn.execute(
+            "INSERT INTO calendar_entries (id, title, date, repeat, done, episode_id, "
+            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1.0, 1.0)",
+            (entry_id, title, on, repeat, done, episode_id),
+        )
+    if seq is not None:
+        conn.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = 'calendar_entries'", (seq,))
+    conn.execute("UPDATE schema_version SET version = 22")
+    conn.commit()
+    conn.close()
+
+
+def _done_rows(path):
+    conn = sqlite3.connect(str(path))
+    try:
+        return conn.execute(
+            "SELECT entry_id, occurs_on FROM calendar_done ORDER BY entry_id, occurs_on"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def _row(path, entry_id):
+    conn = sqlite3.connect(str(path))
+    conn.row_factory = sqlite3.Row
+    try:
+        return conn.execute("SELECT * FROM calendar_entries WHERE id = ?", (entry_id,)).fetchone()
+    finally:
+        conn.close()
+
+
+class TestSchemaV23:
+
+    def test_fresh_db_has_calendar_done_and_wide_repeat(self, tmp_path):
+        path = tmp_path / "fresh.db"
+        MemoryManager(db_path=path)
+        assert {"entry_id", "occurs_on", "done_at"} == _columns(path, "calendar_done")
+        conn = sqlite3.connect(str(path))
+        for repeat in ("weekly", "monthly"):
+            conn.execute(
+                "INSERT INTO calendar_entries (title, date, repeat, created_at, updated_at) "
+                "VALUES ('x', '2027-01-04', ?, 1.0, 1.0)", (repeat,),
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO calendar_entries (title, date, repeat, created_at, updated_at) "
+                "VALUES ('x', '2027-01-04', 'daily', 1.0, 1.0)"
+            )
+        conn.close()
+
+    def test_v22_rebuild_keeps_rows_ids_and_counter(self, tmp_path):
+        path = tmp_path / "v22.db"
+        _make_v22(path, rows=[(3, "Dentist", "2027-01-08", "none", 0, None),
+                              (7, "Sam's birthday", "2020-03-04", "yearly", 0, None)], seq=9)
+        MemoryManager(db_path=path)
+
+        assert _version(path) == _SCHEMA_VERSION
+        assert (_row(path, 3)["title"], _row(path, 7)["repeat"]) == ("Dentist", "yearly")
+        assert "calendar_done" in _tables(path)
+        assert "'weekly'" in _calendar_sql(path)
+        # A deleted id is never reused: its memory's subject was calendar:<id>.
+        assert CalendarStore(path).save_entry("New", "2027-02-01").id == 10
+
+    def test_v22_rebuild_keeps_the_date_index(self, tmp_path):
+        path = tmp_path / "v22.db"
+        _make_v22(path)
+        MemoryManager(db_path=path)
+        conn = sqlite3.connect(str(path))
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        conn.close()
+        assert "idx_calendar_date" in names
+
+    def test_migration_moves_a_ticked_yearly_entry_to_its_latest_day(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(calendar_store, "today", lambda: date(2026, 12, 23))
+        path = tmp_path / "v22.db"
+        _make_v22(
+            path,
+            rows=[(1, "Sam's birthday", "2020-03-04", "yearly", 1, 11),
+                  (2, "Anniversary", "2020-12-30", "yearly", 1, None),
+                  (3, "Future birthday", "2027-05-01", "yearly", 1, None),
+                  (4, "Dentist", "2026-12-01", "none", 1, None)],
+            episodes=[(11, "expired", 100.0)],
+        )
+        MemoryManager(db_path=path)
+
+        assert _done_rows(path) == [(1, "2026-03-04"), (2, "2025-12-30"), (3, "2027-05-01")]
+        assert [_row(path, i)["done"] for i in (1, 2, 3)] == [0, 0, 0]
+        assert _row(path, 4)["done"] == 1          # one-off entries keep their flag
+        episode = _episode(path, 11)
+        assert (episode["status"], episode["expires_at"]) == ("active", None)
+
+    def test_migration_leaves_other_expired_memories_alone(self, tmp_path):
+        path = tmp_path / "v22.db"
+        _make_v22(path, rows=[(1, "Dentist", "2026-12-01", "none", 1, 11)],
+                  episodes=[(11, "expired", 100.0)])
+        MemoryManager(db_path=path)
+        assert _episode(path, 11)["status"] == "expired"
+
+    def test_v23_db_missing_calendar_done_self_heals(self, tmp_path):
+        path = tmp_path / "drift.db"
+        MemoryManager(db_path=path)
+        conn = sqlite3.connect(str(path))
+        conn.execute("DROP TABLE calendar_done")
+        conn.commit()
+        conn.close()
+        MemoryManager(db_path=path)
+        assert "calendar_done" in _tables(path)
+
+    def test_reopening_a_v23_db_changes_nothing(self, tmp_path):
+        path = tmp_path / "twice.db"
+        MemoryManager(db_path=path)
+        store = CalendarStore(path)
+        birthday = store.save_entry("Sam's birthday", "2020-03-04", repeat="yearly")
+        store.update_entry(birthday.id, done=True, occurs_on="2026-03-04")
+        MemoryManager(db_path=path)
+        assert _done_rows(path) == [(birthday.id, "2026-03-04")]
+
+
+def _calendar_sql(path):
+    conn = sqlite3.connect(str(path))
+    try:
+        return conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'calendar_entries'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+
+class TestOccurrenceHelpers:
+
+    @pytest.mark.parametrize("first, repeat, day, expected", [
+        (date(2020, 3, 4), "yearly", date(2026, 12, 23), date(2026, 3, 4)),
+        (date(2020, 12, 30), "yearly", date(2026, 12, 23), date(2025, 12, 30)),
+        (date(2020, 3, 4), "yearly", date(2026, 3, 4), date(2026, 3, 4)),
+        (date(2020, 2, 29), "yearly", date(2027, 3, 1), date(2027, 2, 28)),
+        (date(2027, 5, 1), "yearly", date(2026, 12, 23), date(2027, 5, 1)),
+        (date(2026, 12, 1), "none", date(2026, 12, 23), date(2026, 12, 1)),
+    ])
+    def test_last_occurrence_on_or_before(self, first, repeat, day, expected):
+        assert last_occurrence_on_or_before(first, repeat, day) == expected
+
+    @pytest.mark.parametrize("first, repeat, on, expected", [
+        (date(2020, 3, 4), "yearly", date(2027, 3, 4), True),
+        (date(2020, 3, 4), "yearly", date(2027, 3, 5), False),
+        (date(2020, 3, 4), "yearly", date(2019, 3, 4), False),
+        (date(2020, 2, 29), "yearly", date(2027, 2, 28), True),
+        (date(2020, 2, 29), "yearly", date(2028, 2, 29), True),
+        (date(2027, 1, 8), "none", date(2027, 1, 8), True),
+        (date(2027, 1, 8), "none", date(2028, 1, 8), False),
+    ])
+    def test_is_occurrence(self, first, repeat, on, expected):
+        assert is_occurrence(first, repeat, on) is expected
+
+
+class TestDonePerOccurrence:
+
+    def _birthday(self, store):
+        return store.save_entry("Sam's birthday", "2020-03-04", kind="date", repeat="yearly")
+
+    def _occurrence(self, store, year):
+        [occurrence] = store.month(year, 3)
+        return occurrence
+
+    def test_ticking_this_year_leaves_next_year_open(self, linked):
+        """The v22 bug: one done flag covered every year."""
+        birthday = self._birthday(linked)
+        linked.update_entry(birthday.id, done=True, occurs_on="2026-03-04")
+        assert self._occurrence(linked, 2026).done is True
+        assert self._occurrence(linked, 2027).done is False
+        assert linked.get_entry(birthday.id).done is False
+
+    def test_ticking_an_occurrence_keeps_the_series_memory(self, linked, mm):
+        birthday = self._birthday(linked)
+        linked.update_entry(birthday.id, done=True, occurs_on="2026-03-04")
+        episode = _episode(mm._db_path, birthday.episode_id)
+        assert (episode["status"], episode["expires_at"]) == ("active", None)
+        assert linked.get_entry(birthday.id).episode_id == birthday.episode_id
+
+    def test_upcoming_skips_only_the_ticked_occurrence(self, store):
+        birthday = self._birthday(store)
+        store.update_entry(birthday.id, done=True, occurs_on="2027-03-04")
+        upcoming = store.upcoming(date(2027, 3, 1), 366 * 2)
+        assert [o.occurs_on for o in upcoming] == ["2028-03-04"]
+
+    def test_unticking_reopens_it(self, store):
+        birthday = self._birthday(store)
+        store.update_entry(birthday.id, done=True, occurs_on="2026-03-04")
+        store.update_entry(birthday.id, done=False, occurs_on="2026-03-04")
+        assert self._occurrence(store, 2026).done is False
+        assert _done_rows(store._db_path) == []
+
+    def test_ticking_twice_is_harmless(self, store):
+        birthday = self._birthday(store)
+        store.update_entry(birthday.id, done=True, occurs_on="2026-03-04")
+        store.update_entry(birthday.id, done=True, occurs_on="2026-03-04")
+        assert _done_rows(store._db_path) == [(birthday.id, "2026-03-04")]
+
+    def test_repeating_tick_needs_occurs_on(self, store):
+        birthday = self._birthday(store)
+        with pytest.raises(ValueError, match="occurs_on is required"):
+            store.update_entry(birthday.id, done=True)
+
+    @pytest.mark.parametrize("day", ["2026-03-05", "2019-03-04", "not a date"])
+    def test_repeating_tick_on_a_day_it_does_not_fall_on(self, store, day):
+        birthday = self._birthday(store)
+        with pytest.raises(ValueError):
+            store.update_entry(birthday.id, done=True, occurs_on=day)
+        assert _done_rows(store._db_path) == []
+
+    def test_one_off_accepts_its_own_date(self, store):
+        entry = store.save_entry("Dentist", "2027-01-08")
+        assert store.update_entry(entry.id, done=True, occurs_on="2027-01-08").done is True
+
+    def test_one_off_refuses_another_date(self, store):
+        entry = store.save_entry("Dentist", "2027-01-08")
+        with pytest.raises(ValueError, match="must be the entry's date"):
+            store.update_entry(entry.id, done=True, occurs_on="2027-01-09")
+
+    def test_one_off_done_still_expires_its_memory(self, linked, mm):
+        entry = linked.save_entry("Dentist", TOMORROW)
+        linked.update_entry(entry.id, done=True)
+        assert _episode(mm._db_path, entry.episode_id)["status"] == "expired"
+
+    def test_moving_the_date_clears_ticks(self, store):
+        birthday = self._birthday(store)
+        store.update_entry(birthday.id, done=True, occurs_on="2026-03-04")
+        store.update_entry(birthday.id, date="2020-03-05")
+        assert _done_rows(store._db_path) == []
+
+    def test_stopping_the_repeat_clears_ticks(self, store):
+        birthday = self._birthday(store)
+        store.update_entry(birthday.id, done=True, occurs_on="2026-03-04")
+        after = store.update_entry(birthday.id, repeat="none")
+        assert _done_rows(store._db_path) == [] and after.done is False
+
+    def test_title_change_keeps_ticks(self, store):
+        birthday = self._birthday(store)
+        store.update_entry(birthday.id, done=True, occurs_on="2026-03-04")
+        store.update_entry(birthday.id, title="Sam's 30th")
+        assert _done_rows(store._db_path) == [(birthday.id, "2026-03-04")]
+
+    def test_ticked_one_off_that_becomes_yearly_keeps_that_day_only(self, linked, mm):
+        entry = linked.save_entry("Anniversary", "2026-06-01")
+        linked.update_entry(entry.id, done=True)
+        after = linked.update_entry(entry.id, repeat="yearly")
+        assert after.done is False
+        assert _done_rows(mm._db_path) == [(entry.id, "2026-06-01")]
+        assert self_month_done(linked, 2027, 6) == [False]
+        episode = _episode(mm._db_path, after.episode_id)
+        assert (episode["status"], episode["expires_at"]) == ("active", None)
+
+    def test_delete_removes_its_ticks(self, store):
+        birthday = self._birthday(store)
+        store.update_entry(birthday.id, done=True, occurs_on="2026-03-04")
+        store.delete_entry(birthday.id)
+        assert _done_rows(store._db_path) == []
+
+    def test_get_occurrence(self, store):
+        birthday = self._birthday(store)
+        store.update_entry(birthday.id, done=True, occurs_on="2026-03-04")
+        assert store.get_occurrence(birthday.id, "2026-03-04").done is True
+        assert store.get_occurrence(birthday.id, "2027-03-04").done is False
+        assert store.get_occurrence(birthday.id, "2027-03-05") is None
+        assert store.get_occurrence(999) is None
+
+    def test_occurrence_dict_carries_its_own_done(self, store):
+        birthday = self._birthday(store)
+        store.update_entry(birthday.id, done=True, occurs_on="2026-03-04")
+        data = self._occurrence(store, 2026).to_dict()
+        assert (data["done"], data["occurs_on"], data["date"]) == (True, "2026-03-04", "2020-03-04")
+
+
+def self_month_done(store, year, month):
+    return [o.done for o in store.month(year, month)]
+
+
+# ---------------------------------------------------------------------------
+# Part 2, Phase R2: weekly and monthly repeats
+# ---------------------------------------------------------------------------
+
+def _d(text):
+    return date.fromisoformat(text)
+
+
+class TestWeeklyMonthlyExpansion:
+
+    @pytest.mark.parametrize("first, repeat, start, end, expected", [
+        # weekly: the same weekday, never before the first date
+        ("2026-12-28", "weekly", "2026-12-01", "2027-01-31",
+         ["2026-12-28", "2027-01-04", "2027-01-11", "2027-01-18", "2027-01-25"]),
+        ("2026-12-28", "weekly", "2027-01-05", "2027-01-11", ["2027-01-11"]),
+        ("2026-12-28", "weekly", "2027-01-05", "2027-01-10", []),
+        ("2026-12-28", "weekly", "2026-12-28", "2026-12-28", ["2026-12-28"]),
+        ("2026-12-28", "weekly", "2026-12-01", "2026-12-27", []),
+        # monthly: the same day, or the month's last day for the 29th-31st
+        ("2026-01-31", "monthly", "2026-01-01", "2026-05-31",
+         ["2026-01-31", "2026-02-28", "2026-03-31", "2026-04-30", "2026-05-31"]),
+        ("2028-01-30", "monthly", "2028-02-01", "2028-03-31", ["2028-02-29", "2028-03-30"]),
+        ("2026-12-23", "monthly", "2026-12-01", "2027-03-31",
+         ["2026-12-23", "2027-01-23", "2027-02-23", "2027-03-23"]),
+        ("2026-12-23", "monthly", "2027-01-24", "2027-02-22", []),
+        ("2026-12-23", "monthly", "2026-01-01", "2026-12-22", []),
+    ])
+    def test_occurrences_between(self, first, repeat, start, end, expected):
+        found = occurrences_between(_d(first), repeat, _d(start), _d(end))
+        assert [d.isoformat() for d in found] == expected
+
+    @pytest.mark.parametrize("first, repeat, on, expected", [
+        ("2026-12-28", "weekly", "2027-03-01", True),
+        ("2026-12-28", "weekly", "2027-03-02", False),
+        ("2026-12-28", "weekly", "2026-12-21", False),
+        ("2026-01-31", "monthly", "2026-02-28", True),
+        ("2026-01-31", "monthly", "2026-02-27", False),
+        ("2026-01-15", "monthly", "2026-02-28", False),
+    ])
+    def test_is_occurrence(self, first, repeat, on, expected):
+        assert is_occurrence(_d(first), repeat, _d(on)) is expected
+
+    @pytest.mark.parametrize("first, repeat, day, expected", [
+        ("2026-12-28", "weekly", "2027-01-10", "2027-01-04"),
+        ("2026-12-28", "weekly", "2027-01-11", "2027-01-11"),
+        ("2026-12-28", "weekly", "2026-12-20", "2026-12-28"),
+        ("2026-01-31", "monthly", "2026-03-15", "2026-02-28"),
+        ("2026-01-31", "monthly", "2026-02-28", "2026-02-28"),
+        ("2026-12-23", "monthly", "2027-01-01", "2026-12-23"),
+    ])
+    def test_last_occurrence_on_or_before(self, first, repeat, day, expected):
+        assert last_occurrence_on_or_before(_d(first), repeat, _d(day)).isoformat() == expected
+
+
+class TestWeeklyMonthlyStore:
+
+    def test_month_shows_every_weekly_occurrence(self, store):
+        post = store.save_entry("Write a LinkedIn post", "2026-12-28", "09:00", repeat="weekly")
+        found = store.month(2027, 1)
+        assert [o.occurs_on for o in found] == ["2027-01-04", "2027-01-11", "2027-01-18", "2027-01-25"]
+        assert {o.entry.id for o in found} == {post.id}
+
+    def test_month_end_monthly_entry(self, store):
+        store.save_entry("Pay rent", "2026-01-31", repeat="monthly")
+        assert [o.occurs_on for o in store.month(2026, 2)] == ["2026-02-28"]
+        assert [o.occurs_on for o in store.month(2026, 4)] == ["2026-04-30"]
+
+    def test_ticking_one_week_leaves_the_next_open(self, store):
+        post = store.save_entry("Write a LinkedIn post", "2026-12-28", repeat="weekly")
+        store.update_entry(post.id, done=True, occurs_on="2027-01-04")
+        assert [(o.occurs_on, o.done) for o in store.month(2027, 1)][:2] == [
+            ("2027-01-04", True), ("2027-01-11", False)]
+        assert [o.occurs_on for o in store.upcoming(_d("2027-01-01"), 10)] == ["2027-01-11"]
+
+    def test_monthly_tick_on_a_clamped_day(self, store):
+        rent = store.save_entry("Pay rent", "2026-01-31", repeat="monthly")
+        store.update_entry(rent.id, done=True, occurs_on="2026-02-28")
+        assert store.get_occurrence(rent.id, "2026-02-28").done is True
+        with pytest.raises(ValueError):
+            store.update_entry(rent.id, done=True, occurs_on="2026-02-27")
+
+    def test_weekly_tick_needs_a_matching_weekday(self, store):
+        post = store.save_entry("Write a LinkedIn post", "2026-12-28", repeat="weekly")
+        with pytest.raises(ValueError):
+            store.update_entry(post.id, done=True, occurs_on="2027-01-05")
+
+    def test_switching_weekly_to_monthly_clears_ticks(self, store):
+        post = store.save_entry("Review budget", "2026-12-28", repeat="weekly")
+        store.update_entry(post.id, done=True, occurs_on="2027-01-04")
+        store.update_entry(post.id, repeat="monthly")
+        assert _done_rows(store._db_path) == []
+        assert [o.occurs_on for o in store.month(2027, 1)] == ["2027-01-28"]
+
+
+class TestWeeklyMonthlyMemory:
+
+    def _entry(self, store, **kw):
+        return store.save_entry(**{"title": "Write a LinkedIn post", "date": "2026-12-28", **kw})
+
+    def test_weekly_text(self, store):
+        entry = self._entry(store, time="09:00", repeat="weekly")
+        assert memory_content(entry) == "Reminder: Write a LinkedIn post, every Monday at 9:00 AM."
+
+    def test_monthly_text(self, store):
+        entry = store.save_entry("Pay my Claude Code subscription", "2026-12-23", repeat="monthly")
+        assert memory_content(entry) == "Reminder: Pay my Claude Code subscription, monthly on the 23rd."
+
+    def test_monthly_important_date_text(self, store):
+        entry = store.save_entry("Rent due", "2026-12-01", kind="date", repeat="monthly")
+        assert memory_content(entry) == "Important date: Rent due, monthly on the 1st."
+
+    @pytest.mark.parametrize("repeat", ["weekly", "monthly", "yearly"])
+    def test_repeating_memories_never_expire(self, store, repeat):
+        assert memory_expires_at(self._entry(store, repeat=repeat)) is None
+
+    def test_weekly_entry_writes_a_lasting_memory(self, linked, mm):
+        entry = self._entry(linked, repeat="weekly")
+        episode = _episode(mm._db_path, entry.episode_id)
+        assert (episode["status"], episode["expires_at"], episode["episode_type"]) == (
+            "active", None, "reminder")
+        assert episode["content"] == "Reminder: Write a LinkedIn post, every Monday."
+
+    def test_one_off_to_weekly_supersedes_and_stops_expiring(self, linked, mm):
+        entry = self._entry(linked)
+        assert _episode(mm._db_path, entry.episode_id)["expires_at"] is not None
+        after = linked.update_entry(entry.id, repeat="weekly")
+        assert after.episode_id != entry.episode_id
+        assert _episode(mm._db_path, entry.episode_id)["status"] == "superseded"
+        new = _episode(mm._db_path, after.episode_id)
+        assert (new["status"], new["expires_at"]) == ("active", None)
+
+    def test_ticking_a_week_keeps_the_memory(self, linked, mm):
+        entry = self._entry(linked, repeat="weekly")
+        linked.update_entry(entry.id, done=True, occurs_on="2027-01-04")
+        assert _episode(mm._db_path, entry.episode_id)["status"] == "active"
+
+    def test_delete_retracts_the_series_memory(self, linked, mm):
+        entry = self._entry(linked, repeat="monthly")
+        linked.delete_entry(entry.id)
+        assert _episode(mm._db_path, entry.episode_id)["status"] == "retracted"
+
+    @pytest.mark.parametrize("first, repeat, phrase", [
+        ("2026-12-28", "weekly", "every Monday"),
+        ("2027-01-02", "weekly", "every Saturday"),
+        ("2026-12-23", "monthly", "monthly on the 23rd"),
+        ("2026-12-11", "monthly", "monthly on the 11th"),
+        ("2020-03-04", "yearly", "every year on March 4"),
+    ])
+    def test_repeat_phrase(self, first, repeat, phrase):
+        assert repeat_phrase(_d(first), repeat) == phrase
+
+    @pytest.mark.parametrize("n, text", [(1, "1st"), (2, "2nd"), (3, "3rd"), (4, "4th"), (11, "11th"),
+                                         (12, "12th"), (13, "13th"), (21, "21st"), (22, "22nd"),
+                                         (23, "23rd"), (30, "30th"), (31, "31st")])
+    def test_ordinal(self, n, text):
+        assert ordinal(n) == text

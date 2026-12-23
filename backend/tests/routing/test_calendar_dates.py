@@ -1,14 +1,14 @@
 """
 Tests for calendar_dates.parse_when / parse_time / format_when / strip_spans
-(PLAN_calendar.md, Phase 1). "Today" is fixed at Wednesday 23 December 2026,
-so dates with no year roll over into 2027.
+(PLAN_calendar.md, Phase 1), and parse_repeat (Part 2, Phase R3). "Today" is
+fixed at Wednesday 23 December 2026, so dates with no year roll over into 2027.
 """
 
 from datetime import date, time
 
 import pytest
 
-from localist.calendar_dates import format_when, parse_time, parse_when, strip_spans
+from localist.calendar_dates import format_when, parse_repeat, parse_time, parse_when, strip_spans
 
 WED = date(2026, 12, 23)
 
@@ -185,3 +185,105 @@ class TestFormatWhen:
 def test_strip_spans_tidies_spacing_and_punctuation():
     assert strip_spans("remind me, on Friday, to call", ((10, 20),)) == "remind me, to call"
     assert strip_spans("  x  ", ()) == "x"
+
+
+# ---------------------------------------------------------------------------
+# parse_repeat (Part 2, Phase R3)
+# ---------------------------------------------------------------------------
+
+# (text, repeat, first date, time, what's left for the title)
+REPEATS = [
+    # The user's examples (2026-12-23), verbatim.
+    ("remind me to pay my Claude Code subscription every month",
+     "monthly", date(2026, 12, 23), None, "remind me to pay my Claude Code subscription"),
+    ("remind me to pay my Claude Code subscription on the 5th of every month",
+     "monthly", date(2027, 1, 5), None, "remind me to pay my Claude Code subscription"),
+    ("remind me every Monday to write a LinkedIn post",
+     "weekly", date(2026, 12, 28), None, "remind me to write a LinkedIn post"),
+    ("remind me to write a LinkedIn post every week",
+     "weekly", date(2026, 12, 23), None, "remind me to write a LinkedIn post"),
+    # weekly
+    ("remind me every Monday at 9am to write a LinkedIn post",
+     "weekly", date(2026, 12, 28), time(9, 0), "remind me to write a LinkedIn post"),
+    ("remind me each Wednesday to water the plants",
+     "weekly", date(2026, 12, 23), None, "remind me to water the plants"),
+    ("remind me on Mondays to take out the bins",
+     "weekly", date(2026, 12, 28), None, "remind me to take out the bins"),
+    ("set a weekly reminder to call mom on Sunday at 6pm",
+     "weekly", date(2026, 12, 27), time(18, 0), "set a reminder to call mom"),
+    ("remind me to water plants weekly on Saturday",
+     "weekly", date(2026, 12, 26), None, "remind me to water plants"),
+    ("remind me to back up every week from Friday",
+     "weekly", date(2026, 12, 25), None, "remind me to back up"),
+    ("remind me every week starting January 5 to back up",
+     "weekly", date(2027, 1, 5), None, "remind me to back up"),
+    ("remind me to call mom every week beginning on Friday at 6pm",
+     "weekly", date(2026, 12, 25), time(18, 0), "remind me to call mom"),
+    ("remind me once a week to clean the fridge",
+     "weekly", date(2026, 12, 23), None, "remind me to clean the fridge"),
+    # monthly
+    ("remind me monthly to pay rent",
+     "monthly", date(2026, 12, 23), None, "remind me to pay rent"),
+    ("remind me every month on the 1st to check the budget",
+     "monthly", date(2027, 1, 1), None, "remind me to check the budget"),
+    ("remind me to pay rent on the 31st of each month",
+     "monthly", date(2026, 12, 31), None, "remind me to pay rent"),
+    ("remind me to pay rent on the 23rd of every month",
+     "monthly", date(2026, 12, 23), None, "remind me to pay rent"),
+    ("remind me to renew the pass every month at 8am",
+     "monthly", date(2026, 12, 23), time(8, 0), "remind me to renew the pass"),
+    ("remind me to send the invoice, monthly.",
+     "monthly", date(2026, 12, 23), None, "remind me to send the invoice"),
+]
+
+
+@pytest.mark.parametrize("text, repeat, first, at, rest", REPEATS)
+def test_parse_repeat(text, repeat, first, at, rest):
+    found = parse_repeat(text, WED)
+    assert (found.repeat, found.first, found.time, found.title_text) == (repeat, first, at, rest)
+
+
+@pytest.mark.parametrize("text", [
+    "remind me to water the plants every day at 8am",
+    "remind me every morning to stretch",
+    "remind me each night to lock the door",
+    "remind me every weekday to stand up",
+    "remind me daily to take my vitamins",
+    "set a daily reminder to journal",
+    "remind me once a day to drink water",
+])
+def test_daily_is_recognised_and_not_kept(text):
+    found = parse_repeat(text, WED)
+    assert (found.repeat, found.first) == ("daily", None)
+
+
+@pytest.mark.parametrize("text", [
+    "remind me every other Friday to submit timesheets",
+    "remind me every 2 weeks to change the filter",
+    "remind me every three months to see the dentist",
+    "remind me biweekly to water the cactus",
+    "remind me fortnightly to call grandma",
+    "remind me twice a month to back up",
+    "remind me on the first Monday of every month to review goals",
+    "remind me every Monday and Thursday to run",
+])
+def test_other_patterns_are_recognised_and_not_kept(text):
+    found = parse_repeat(text, WED)
+    assert (found.repeat, found.first) == ("interval", None)
+
+
+@pytest.mark.parametrize("text", [
+    "remind me to do the monthly budget review on Friday",
+    "remind me to prep the daily standup on Friday",
+    "remind me to send the weekly report tomorrow",
+    "remind me to call mom tomorrow",
+    "save the date: Sam's birthday is March 4",
+    "remind me to renew my passport every year on March 4",
+])
+def test_no_weekly_or_monthly_repeat(text):
+    assert parse_repeat(text, WED) is None
+
+
+def test_monthly_31st_starts_in_a_month_that_has_it():
+    found = parse_repeat("remind me to pay rent on the 31st of every month", date(2027, 2, 1))
+    assert found.first == date(2027, 3, 31)

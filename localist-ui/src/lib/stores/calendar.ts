@@ -25,13 +25,16 @@ import { writable, get, type Writable } from 'svelte/store';
 import { browser } from '$app/environment';
 import { apiUrl } from '$lib/api';
 
+// Weekly and monthly from PLAN_calendar.md Part 2 (no daily, Decision R1).
+export type Repeat = 'none' | 'weekly' | 'monthly' | 'yearly';
+
 export interface CalendarEntry {
   id:         number;
   title:      string;
   date:       string;
   time:       string | null;
   kind:       'reminder' | 'date';
-  repeat:     'none' | 'yearly';
+  repeat:     Repeat;
   notes:      string | null;
   done:       boolean;
   source:     'manual' | 'chat';
@@ -39,14 +42,15 @@ export interface CalendarEntry {
   episode_id: number | null;
   created_at: number;
   updated_at: number;
-  // The day this occurrence falls on (a yearly entry in a later year).
+  // The day this occurrence falls on (a repeating entry on a later day).
+  // From the month/upcoming lists, `done` is this occurrence's own state.
   occurs_on?: string | null;
 }
 
 // metadata.calendar on a chat reply routed to the calendar (backend
 // calendar_chat.CalendarReply.metadata, Phase 3).
 export interface CalendarChatMeta {
-  action:     'saved' | 'listed' | 'need_date' | 'need_title';
+  action:     'saved' | 'listed' | 'need_date' | 'need_title' | 'unsupported_repeat';
   changed:    boolean;
   entry:      CalendarEntry | null;
   entries:    CalendarEntry[];
@@ -66,7 +70,7 @@ export interface NewCalendarEntry {
   date:    string;
   time?:   string | null;
   kind?:   'reminder' | 'date';
-  repeat?: 'none' | 'yearly';
+  repeat?: Repeat;
   notes?:  string | null;
 }
 
@@ -96,6 +100,28 @@ export function addMonths(month: string, delta: number): string {
 export function formatTime(hhmm: string): string {
   const [h, m] = hhmm.split(':').map(Number);
   return new Date(2000, 0, 1, h, m).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+/** 1st, 2nd, 3rd, 4th, 11th, 12th, 13th, 21st… */
+export function ordinal(n: number): string {
+  const teen = n % 100 >= 11 && n % 100 <= 13;
+  const suffix = teen ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[n % 10] ?? 'th';
+  return `${n}${suffix}`;
+}
+
+/** "every Monday", "monthly on the 23rd", "every year on March 4": the same
+ *  wording as the backend's memory text (calendar_store.repeat_phrase). */
+export function repeatPhrase(firstIso: string, repeat: Repeat): string {
+  const first = parseIsoDate(firstIso);
+  if (repeat === 'weekly') return `every ${first.toLocaleDateString([], { weekday: 'long' })}`;
+  if (repeat === 'monthly') return `monthly on the ${ordinal(first.getDate())}`;
+  if (repeat === 'yearly') return `every year on ${first.toLocaleDateString([], { month: 'long', day: 'numeric' })}`;
+  return '';
+}
+
+/** The short tag in lists: "every week", "every month", "every year". */
+export function repeatTag(repeat: Repeat): string {
+  return { none: '', weekly: 'every week', monthly: 'every month', yearly: 'every year' }[repeat];
 }
 
 /** "Fri, Dec 25" (+ " · 3:00 PM"). */
@@ -202,7 +228,7 @@ export async function addEntry(entry: NewCalendarEntry): Promise<CalendarEntry> 
 }
 
 export async function updateEntry(
-  id: number, changes: Partial<NewCalendarEntry> & { done?: boolean },
+  id: number, changes: Partial<NewCalendarEntry> & { done?: boolean; occurs_on?: string },
 ): Promise<CalendarEntry> {
   const res = await fetch(apiUrl(`/api/calendar/${id}`), {
     method: 'PATCH',
@@ -276,7 +302,8 @@ export function dismissReminder(entry: CalendarEntry): void {
 }
 
 export async function markReminderDone(entry: CalendarEntry): Promise<void> {
-  await updateEntry(entry.id, { done: true });
+  // Done is per occurrence for a repeating entry (PLAN_calendar.md Part 2).
+  await updateEntry(entry.id, { done: true, occurs_on: entry.occurs_on ?? entry.date });
   checkDue();
 }
 

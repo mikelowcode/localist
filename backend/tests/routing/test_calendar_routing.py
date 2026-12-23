@@ -7,6 +7,8 @@ Tests for the calendar in chat (PLAN_calendar.md, Phase 3):
     memory commands and web search
   - ControllerAgent: a calendar plan saves the entry and its memory, replies
     without inference, runs no memory hooks, and reports what changed
+  - Part 2, Phase R3: weekly and monthly repeats from chat, NO_DAILY /
+    NO_INTERVAL, repeat tags in lists
 """
 
 import json
@@ -18,7 +20,7 @@ import pytest
 
 from localist import calendar_store
 from localist.calendar_chat import (
-    NEED_DATE, NEED_TITLE, CalendarIntent, clean_title, detect, draft_from_model,
+    NEED_DATE, NEED_TITLE, NO_DAILY, NO_INTERVAL, CalendarIntent, clean_title, detect, draft_from_model,
     draft_from_text, handle, list_range,
 )
 from localist.calendar_store import CalendarStore
@@ -321,6 +323,15 @@ def test_handle_list(store):
     assert len(reply.metadata()["entries"]) == 3
 
 
+def test_handle_list_marks_only_the_ticked_year_done(store):
+    """Part 2, Phase R1: done is per occurrence for a yearly entry."""
+    birthday = store.save_entry("Sam's birthday", "2020-12-24", kind="date", repeat="yearly")
+    store.update_entry(birthday.id, done=True, occurs_on="2025-12-24")
+    reply = handle("what's on my calendar this week", CalendarIntent("list", "week"), store, WED)
+    assert "- **Thu, Dec 24**: Sam's birthday (every year)" in reply.answer
+    assert "(done)" not in reply.answer
+
+
 def test_handle_list_empty(store):
     reply = handle("/calendar today", CalendarIntent("list", "today"), store, WED)
     assert reply.answer == "Nothing on your calendar for today (Wednesday, December 23, 2026)."
@@ -496,3 +507,139 @@ def test_controller_lists(controller):
     assert result["metadata"]["priority"] == 0
     assert "Call the dentist" in result["answer"]
     runtime.infer.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Part 2, Phase R3: repeats from chat
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, title, on, at, repeat", [
+    # The user's examples (2026-12-23), verbatim. Before R3 these saved one
+    # day, titled "…every month" / "…of every month" / "Every to write a
+    # LinkedIn post", or asked for a date.
+    ("remind me to pay my Claude Code subscription every month",
+     "Pay my Claude Code subscription", date(2026, 12, 23), None, "monthly"),
+    ("remind me to pay my Claude Code subscription on the 5th of every month",
+     "Pay my Claude Code subscription", date(2027, 1, 5), None, "monthly"),
+    ("remind me every Monday to write a LinkedIn post",
+     "Write a LinkedIn post", date(2026, 12, 28), None, "weekly"),
+    ("remind me to write a LinkedIn post every week",
+     "Write a LinkedIn post", date(2026, 12, 23), None, "weekly"),
+    ("set a weekly reminder to call mom on Sunday at 6pm",
+     "Call mom", date(2026, 12, 27), time(18, 0), "weekly"),
+    ("Can you remind me monthly to pay rent?", "Pay rent", date(2026, 12, 23), None, "monthly"),
+    # Adjectives stay one-off.
+    ("remind me to do the monthly budget review on Friday",
+     "Do the monthly budget review", date(2026, 12, 25), None, "none"),
+    ("remind me to send the weekly report tomorrow",
+     "Send the weekly report", date(2026, 12, 24), None, "none"),
+])
+def test_draft_with_repeats(text, title, on, at, repeat):
+    draft = draft_from_text(text, WED)
+    assert (draft.title, draft.date, draft.time, draft.repeat, draft.unsupported) == (
+        title, on, at, repeat, None)
+
+
+@pytest.mark.parametrize("text", [
+    "set a weekly reminder to call mom",
+    "create a monthly reminder to pay rent",
+    "set a daily reminder to journal",
+    "make a recurring reminder to stretch every Monday",
+])
+def test_repeat_word_before_reminder_is_a_save(text):
+    assert detect(text.lower(), WED) == CalendarIntent("save", None)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("remember that i pay rent on the 1st of every month", "save"),
+    ("remember that i write a linkedin post every monday", "save"),
+    ("remember that i run every day", None),               # daily: left to P2
+    ("remember that we met every monday last year", None),  # past tense
+])
+def test_memory_phrase_with_a_repeat(text, expected):
+    intent = detect(text, WED, memory_signal=True)
+    assert (intent.action if intent else None) == expected
+
+
+def test_handle_weekly_save(store):
+    infer = _infer("should not be called")
+    reply = handle("remind me every Monday at 9am to write a LinkedIn post",
+                   CalendarIntent("save", None), store, WED, infer=infer)
+    assert infer.calls == []
+    assert reply.answer == ("Saved to your calendar: **Write a LinkedIn post**, every Monday at "
+                            "9:00 AM, starting Monday, December 28, 2026.")
+    assert (reply.entry.repeat, reply.entry.date) == ("weekly", "2026-12-28")
+    assert reply.metadata()["entry"]["repeat"] == "weekly"
+
+
+def test_handle_monthly_save_starting_today(store):
+    reply = handle("remind me to pay my Claude Code subscription every month",
+                   CalendarIntent("save", None), store, WED)
+    assert reply.answer == ("Saved to your calendar: **Pay my Claude Code subscription**, "
+                            "monthly on the 23rd, starting today.")
+
+
+def test_handle_monthly_memory_never_expires(store):
+    reply = handle("remind me to pay rent on the 1st of every month", CalendarIntent("save", None), store, WED)
+    episode = _episode_row(store._db_path, reply.entry.episode_id)
+    assert (episode["content"], episode["expires_at"]) == ("Reminder: Pay rent, monthly on the 1st.", None)
+
+
+@pytest.mark.parametrize("text, answer", [
+    ("remind me to water the plants every day at 8am", NO_DAILY),
+    ("set a daily reminder to journal", NO_DAILY),
+    ("remind me every other Friday to submit timesheets", NO_INTERVAL),
+    ("remind me on the first Monday of every month to review goals", NO_INTERVAL),
+])
+def test_handle_unsupported_repeat_saves_nothing_and_skips_the_model(store, text, answer):
+    infer = _infer('{"title": "x", "date": "2026-12-24", "time": null}')
+    reply = handle(text, CalendarIntent("save", None), store, WED, infer=infer)
+    assert (reply.action, reply.answer, reply.changed, reply.entry) == (
+        "unsupported_repeat", answer, False, None)
+    assert infer.calls == []
+    assert store.entries_in_range(date(2026, 1, 1), date(2030, 1, 1)) == []
+
+
+def test_handle_list_tags_repeats(store):
+    store.save_entry("Write a LinkedIn post", "2026-12-21", "09:00", repeat="weekly")
+    store.save_entry("Pay rent", "2026-11-24", repeat="monthly")
+    reply = handle("what's on my calendar this week", CalendarIntent("list", "week"), store, WED)
+    assert reply.answer == (
+        "Your calendar for this week (Wednesday, December 23, 2026 to Saturday, December 26, 2026):\n\n"
+        "- **Thu, Dec 24**: Pay rent (every month)"
+    )
+    reply = handle("what's on my calendar next week", CalendarIntent("list", "next_week"), store, WED)
+    assert "- **Mon, Dec 28** · 9:00 AM: Write a LinkedIn post (every week)" in reply.answer
+
+
+def test_handle_list_marks_only_the_ticked_week_done(store):
+    post = store.save_entry("Write a LinkedIn post", "2026-12-21", repeat="weekly")
+    store.update_entry(post.id, done=True, occurs_on="2026-12-28")
+    reply = handle("what's on my calendar", CalendarIntent("list", "default"), store,
+                   date(2026, 12, 27))
+    lines = [line for line in reply.answer.splitlines() if line.startswith("- ")]
+    assert lines == [
+        "- **Mon, Dec 28**: Write a LinkedIn post (every week) (done)",
+    ]
+    reply = handle("/calendar month", CalendarIntent("list", "month"), store, date(2027, 1, 1))
+    assert reply.answer.count("(done)") == 0 and reply.answer.count("(every week)") == 4
+
+
+@pytest.mark.parametrize("text", [
+    "remind me to pay my Claude Code subscription every month",
+    "remind me every Monday to write a LinkedIn post",
+    "remind me to water the plants every day at 8am",
+    "set a weekly reminder to call mom",
+])
+def test_planner_routes_repeats_to_the_calendar(planner, text):
+    plan = planner.route(text, context={})
+    assert (plan.calendar_action, plan.priority) == ("save", 2)
+
+
+def _episode_row(db_path, episode_id):
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        return conn.execute("SELECT * FROM episodes WHERE id = ?", (episode_id,)).fetchone()
+    finally:
+        conn.close()

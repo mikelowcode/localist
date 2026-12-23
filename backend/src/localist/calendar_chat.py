@@ -29,6 +29,14 @@ Wording gates:
     Jan 5" stays a memory).
   - A list needs "my calendar/schedule/agenda/reminders" with a question or
     list verb, or "what/any (upcoming) reminders".
+
+Repeats (PLAN_calendar.md Part 2, Phase R3): calendar_dates.parse_repeat()
+reads "every Monday", "weekly", "on the 5th of every month", "monthly"…;
+the series starts on the named weekday or day, or today when none is named
+(Decision R2). Daily repeats and patterns like "every other week" are
+answered with NO_DAILY / NO_INTERVAL and nothing is saved (Decision R1); the
+model isn't asked. A weekly or monthly repeat counts as a date for the
+memory-phrase gate ("remember that I pay rent on the 1st of every month").
 """
 
 from __future__ import annotations
@@ -40,8 +48,10 @@ from dataclasses import dataclass, field
 from datetime import date, time, timedelta
 from typing import Any, Callable
 
-from .calendar_dates import format_when, parse_when, strip_spans
-from .calendar_store import CalendarEntry, CalendarOccurrence, CalendarStore, TITLE_MAX
+from .calendar_dates import format_when, parse_repeat, parse_when, strip_spans
+from .calendar_store import (
+    CalendarEntry, CalendarOccurrence, CalendarStore, TITLE_MAX, repeat_phrase,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +74,8 @@ _RECALL_AFTER_REMIND = (
 )
 _STRONG_SAVE_RE = re.compile(
     rf"\bremind\s+me\b(?!\s+{_RECALL_AFTER_REMIND})"
-    r"|\b(?:set|create|add|make|save|schedule)\s+(?:me\s+)?(?:a\s+|an\s+|up\s+a\s+)?reminder\b"
+    r"|\b(?:set|create|add|make|save|schedule)\s+(?:me\s+)?(?:a\s+|an\s+|up\s+a\s+)?"
+    r"(?:(?:weekly|monthly|yearly|annual|daily|recurring|repeating|regular)\s+)?reminder\b"
     r"|\badd\b[^.?!]{0,100}?\b(?:to|on|in)\s+(?:my|the)\s+calendar\b"
     r"|\bput\b[^.?!]{0,100}?\b(?:on|in)\s+(?:my|the)\s+calendar\b"
     r"|\bmark\b[^.?!]{0,60}?\bon\s+(?:my|the)\s+calendar\b"
@@ -100,7 +111,9 @@ _LEAD_ASK_RE = re.compile(
 )
 _SAVE_PHRASE_RES: tuple[re.Pattern[str], ...] = tuple(re.compile(p, re.IGNORECASE) for p in (
     r"^remind\s+me\b\s*(?:(?:to|about|of|that)\b)?\s*",
-    r"^(?:set|create|add|make|save|schedule)\s+(?:me\s+)?(?:a\s+|an\s+|up\s+a\s+)?reminder\s*(?:to|for|about|that|:)?\s*",
+    r"^(?:set|create|add|make|save|schedule)\s+(?:me\s+)?(?:a\s+|an\s+|up\s+a\s+)?"
+    r"(?:(?:weekly|monthly|yearly|annual|daily|recurring|repeating|regular)\s+)?"
+    r"reminder\s*(?:to|for|about|that|:)?\s*",
     r"^save\s+the\s+date\s*[:,\-–—]?\s*(?:for\s+)?",
     rf"^(?:don{_APOS}?t|do\s+not)\s+let\s+me\s+forget\s+(?:to|about|that)?\s*",
     rf"^(?:don{_APOS}?t|do\s+not|never)\s+forget\s+(?:to|about|that)?\s*",
@@ -135,9 +148,12 @@ def detect(lowered: str, today: date, memory_signal: bool = False) -> CalendarIn
     if _STRONG_SAVE_RE.search(text) and not _HOW_TO_RE.search(text):
         return CalendarIntent("save", None)
 
-    if memory_signal:
+    if memory_signal and not _PAST_TENSE_RE.search(text):
         when = parse_when(text, today)
-        if when is not None and when.date >= today and not _PAST_TENSE_RE.search(text):
+        if when is not None and when.date >= today:
+            return CalendarIntent("save", None)
+        repeat = parse_repeat(text, today)
+        if repeat is not None and repeat.first is not None:
             return CalendarIntent("save", None)
 
     if _LIST_RE.search(text):
@@ -201,14 +217,28 @@ class CalendarDraft:
     time:   time | None = None
     kind:   str = "reminder"
     repeat: str = "none"
+    # "daily" / "interval": a repeat the calendar doesn't keep (Part 2, R1);
+    # nothing is saved.
+    unsupported: str | None = None
 
 
 def draft_from_text(instruction: str, today: date) -> CalendarDraft:
     """Title, date and time read from the words. `date` is None when no date
     phrase was found; `title` may be "" when nothing is left."""
+    kind = "date" if _DATE_KIND_RE.search(instruction) else "reminder"
+    repeated = parse_repeat(instruction, today)
+    if repeated is not None and repeated.first is None:
+        return CalendarDraft(title="", date=None, kind=kind, unsupported=repeated.repeat)
+    if repeated is not None:
+        return CalendarDraft(
+            title  = clean_title(repeated.title_text),
+            date   = repeated.first,
+            time   = repeated.time,
+            kind   = kind,
+            repeat = repeated.repeat,
+        )
     when = parse_when(instruction, today)
     rest = strip_spans(instruction, when.spans) if when else instruction
-    kind = "date" if _DATE_KIND_RE.search(instruction) else "reminder"
     repeat = "yearly" if (_REPEAT_RE.search(instruction) or _YEARLY_WORDS_RE.search(instruction)) else "none"
     return CalendarDraft(
         title  = clean_title(rest),
@@ -341,7 +371,7 @@ def _checked_time(value: Any) -> time | None:
 @dataclass
 class CalendarReply:
     answer:   str
-    action:   str                        # "saved" | "listed" | "need_date" | "need_title"
+    action:   str                        # "saved" | "listed" | "need_date" | "need_title" | "unsupported_repeat"
     changed:  bool = False
     entry:    CalendarEntry | None = None
     entries:  list[CalendarOccurrence] = field(default_factory=list)
@@ -363,6 +393,16 @@ NEED_DATE = (
     "I couldn't tell which date you meant, so nothing was saved. Try it with a date, "
     "like \"remind me to call the dentist on Friday at 3pm\", or add it from the "
     "calendar in the sidebar."
+)
+NO_DAILY = (
+    "Daily repeats aren't supported yet, so nothing was saved. A reminder can repeat "
+    "every week, every month or every year. For a few days, ask for each one, or add "
+    "them in the sidebar calendar."
+)
+NO_INTERVAL = (
+    "I can repeat a reminder every week, every month or every year, but not on a "
+    "pattern like that yet, so nothing was saved. Try \"every Monday\" or \"on the "
+    "5th of every month\"."
 )
 NEED_TITLE = (
     "What should the reminder say? Nothing was saved. Try something like "
@@ -389,6 +429,9 @@ def _save(
     task_id: str | None, infer: Callable[..., str] | None,
 ) -> CalendarReply:
     draft = draft_from_text(instruction, today)
+    if draft.unsupported is not None:
+        answer = NO_DAILY if draft.unsupported == "daily" else NO_INTERVAL
+        return CalendarReply(answer, "unsupported_repeat")
     used_model = False
     if draft.date is None and infer is not None:
         modelled = draft_from_model(instruction, today, infer)
@@ -423,6 +466,12 @@ def _save(
 def _saved_text(entry: CalendarEntry, today: date) -> str:
     on = date.fromisoformat(entry.date)
     at = _hhmm(entry.time)
+    if entry.repeat in ("weekly", "monthly"):
+        when = repeat_phrase(on, entry.repeat)
+        if at is not None:
+            when += " at " + format_when(on, at).split(" at ", 1)[1]
+        starting = "today" if on == today else format_when(on)
+        return f"Saved to your calendar: **{entry.title}**, {when}, starting {starting}."
     text = f"Saved to your calendar: **{entry.title}**, {format_when(on, at)}"
     if entry.repeat == "yearly":
         text += ", repeating every year"
@@ -447,13 +496,17 @@ def _list(instruction: str, store: CalendarStore, today: date) -> CalendarReply:
             if at is not None:
                 line += f" · {format_when(on, at).split(' at ', 1)[1]}"
             line += f": {o.entry.title}"
-            if o.entry.repeat == "yearly":
-                line += " (every year)"
-            if o.entry.done:
+            tag = _REPEAT_TAGS.get(o.entry.repeat)
+            if tag:
+                line += f" ({tag})"
+            if o.done:
                 line += " (done)"
             lines.append(line)
         answer = "\n".join(lines)
     return CalendarReply(answer, "listed", entries=occurrences, range=(start, end))
+
+
+_REPEAT_TAGS = {"weekly": "every week", "monthly": "every month", "yearly": "every year"}
 
 
 def _span_text(start: date, end: date) -> str:

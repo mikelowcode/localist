@@ -25,6 +25,25 @@ What it reads:
 A date with no year that has already passed this year means next year.
 Weekday abbreviations ("sat", "sun", "wed") are left out on purpose:
 they're ordinary words too.
+
+parse_repeat() reads weekly and monthly wording (PLAN_calendar.md Part 2,
+Phase R3), and recognises the repeats the calendar doesn't keep (daily,
+every other week…) so the chat route can say so instead of saving one day:
+
+    weekly    "every Monday", "each Monday", "on Mondays", "weekly on
+              Monday", "every week", "once a week", "weekly"
+    monthly   "every month", "each month", "once a month", "monthly",
+              "on the 5th of every month", "every month on the 5th"
+    daily     "every day", "each morning", "every weekday", "daily",
+              "nightly" -> repeat "daily" (not kept)
+    interval  "every other week", "every 2 months", "biweekly",
+              "fortnightly", "twice a month" -> repeat "interval" (not kept)
+
+Bare "weekly"/"monthly"/"daily" count only where they say how often ("remind
+me monthly to pay rent", "a weekly reminder", "…, weekly."), not as an
+adjective ("the monthly budget review"). With no weekday or day named, the
+series starts today (Decision R2), or on a date the text also gives
+("every week starting Jan 5").
 """
 
 from __future__ import annotations
@@ -34,7 +53,10 @@ import re
 from dataclasses import dataclass
 from datetime import date, time, timedelta
 
-__all__ = ["When", "parse_when", "parse_time", "format_when", "strip_spans"]
+__all__ = [
+    "When", "parse_when", "parse_time", "format_when", "strip_spans",
+    "Repeat", "parse_repeat",
+]
 
 
 @dataclass(frozen=True)
@@ -111,6 +133,67 @@ _PART_TIMES: dict[str, time] = {
 _TONIGHT_TIME = time(20, 0)
 
 
+# Repeats (Part 2, Phase R3). "Used as a repeat": end of the text or
+# clause, or followed by a word that goes with how often, not a noun.
+_HOW_OFTEN_AFTER = (
+    r"(?=\s*(?:$|[,.;:!?)]|(?:on|at|from|starting|beginning|to|about|that|for|"
+    r"until|reminder|reminders|please)\b))"
+)
+_WD_PLURAL = "|".join(f"{w}s" for w in _WEEKDAYS)
+_INTERVAL_RE = re.compile(
+    r"\bevery\s+(?:other|second|third|fourth|2nd|3rd|4th|\d+|two|three|four|five|six)\s+"
+    rf"(?:days?|weeks?|months?|years?|{_WEEKDAY_ALT})\b"
+    r"|\bbi-?weekly\b|\bbi-?monthly\b|\bfortnightly\b"
+    r"|\b(?:twice|two\s+times|three\s+times)\s+(?:a|per|each|every)\s+(?:week|month)\b"
+    # "the first Monday of every month"
+    rf"|\b(?:first|second|third|fourth|last|1st|2nd|3rd|4th)\s+(?:{_WEEKDAY_ALT})\s+"
+    r"(?:of\s+)?(?:every|each|the|a)\s+month\b"
+    # "every Monday and Thursday", "on Mondays and Fridays"
+    rf"|\b(?:every|each|on)\s+(?:{_WEEKDAY_ALT})s?\s*(?:,|and|&|or)\s*(?:{_WEEKDAY_ALT})",
+    re.I,
+)
+# "starting/beginning/from Jan 5": the lead-in goes with the date.
+_START_LEAD_RE = re.compile(r"(?:\b(?:starting|beginning|from|as\s+of)\s+(?:on\s+)?)$", re.I)
+_DAILY_RE = re.compile(
+    r"\b(?:every|each)\s+(?:single\s+)?(?:day|morning|afternoon|evening|night|weekday|weeknight)\b"
+    r"|\bonce\s+a\s+day\b"
+    rf"|\b(?:daily|nightly){_HOW_OFTEN_AFTER}",
+    re.I,
+)
+_EVERY_WEEKDAY_RE = re.compile(
+    rf"\b(?:on\s+)?(?:every|each)\s+(?P<wd>{_WEEKDAY_ALT})s?\b"
+    rf"|\b(?:on\s+)?(?P<wdp>{_WD_PLURAL})\b",
+    re.I,
+)
+_WEEKLY_RE = re.compile(
+    r"\b(?:every|each|once\s+a|once\s+per|per)\s+week\b"
+    rf"|\bweekly{_HOW_OFTEN_AFTER}",
+    re.I,
+)
+_WEEKDAY_ON_RE = re.compile(rf"\b(?:on\s+)?(?P<wd>{_WEEKDAY_ALT})\b", re.I)
+_MONTHLY_RE = re.compile(
+    r"\b(?:every|each|once\s+a|once\s+per|per)\s+month\b"
+    rf"|\bmonthly{_HOW_OFTEN_AFTER}",
+    re.I,
+)
+_DAY_OF_MONTH_RE = re.compile(
+    r"\b(?:on\s+)?the\s+(?P<d>\d{1,2})(?:st|nd|rd|th)\b(?:\s+(?:day\s+)?of\b)?"
+    rf"(?!\s+(?:{_MONTH_ALT})\b)",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class Repeat:
+    """A repeat read from the text. `repeat` is "weekly" or "monthly" (kept),
+    or "daily" / "interval" (not kept: `first` is None). `title_text` is the
+    text with the repeat, date and time words removed."""
+    repeat:     str
+    first:      date | None
+    time:       time | None
+    title_text: str
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -133,6 +216,89 @@ def parse_when(text: str, today: date) -> When | None:
     elif is_tonight:
         the_time = _TONIGHT_TIME
     return When(date=the_date, time=the_time, spans=tuple(sorted(spans)))
+
+
+def parse_repeat(text: str, today: date) -> Repeat | None:
+    """A weekly or monthly repeat in `text`, with its first date, time and
+    what's left for the title; a Repeat with repeat "daily" or "interval"
+    for repeats the calendar doesn't keep; None when there's no repeat
+    wording (yearly is read by the chat route as before)."""
+    for kind, pattern in (("interval", _INTERVAL_RE), ("daily", _DAILY_RE)):
+        if pattern.search(text):
+            return Repeat(kind, None, None, text)
+
+    weekday_m = _EVERY_WEEKDAY_RE.search(text)
+    weekly_m = _WEEKLY_RE.search(text)
+    monthly_m = _MONTHLY_RE.search(text)
+    if weekday_m is None and weekly_m is None and monthly_m is None:
+        return None
+
+    spans: list[tuple[int, int]] = []
+    weekday: int | None = None
+    day_of_month: int | None = None
+    if monthly_m is not None and weekday_m is None:
+        repeat = "monthly"
+        spans.append(monthly_m.span())
+        day_m = _DAY_OF_MONTH_RE.search(text)
+        if day_m is not None and 1 <= int(day_m.group("d")) <= 31:
+            day_of_month = int(day_m.group("d"))
+            spans.append(day_m.span())
+    else:
+        repeat = "weekly"
+        if weekday_m is not None:
+            spans.append(weekday_m.span())
+            weekday = _WEEKDAYS[(weekday_m.group("wd") or weekday_m.group("wdp")[:-1]).lower()]
+        if weekly_m is not None:
+            spans.append(weekly_m.span())
+            if weekday is None:
+                rest = strip_spans(text, tuple(spans))
+                on_m = _WEEKDAY_ON_RE.search(rest)
+                if on_m is not None:
+                    weekday = _WEEKDAYS[on_m.group("wd").lower()]
+                    text, spans = rest, [_with_lead(rest, on_m.span())]
+
+    rest = strip_spans(text, tuple(spans))
+    when = parse_when(rest, today)
+    start = today
+    the_time: time | None = None
+    if when is not None:
+        start, the_time = when.date, when.time
+        date_spans = list(when.spans)
+        date_spans[0] = _with_lead(rest, date_spans[0])
+        rest = strip_spans(rest, tuple(date_spans))
+    else:
+        timed = parse_time(rest)
+        if timed is not None:
+            the_time = timed[0]
+            rest = strip_spans(rest, (timed[1],))
+
+    if repeat == "weekly":
+        first = start if weekday is None else start + timedelta(days=(weekday - start.weekday()) % 7)
+    elif day_of_month is None:
+        first = start
+    else:
+        first = _next_day_of_month(start, day_of_month)
+    return Repeat(repeat, first, the_time, rest)
+
+
+def _with_lead(text: str, span: tuple[int, int]) -> tuple[int, int]:
+    """`span` widened to take in a "starting"/"beginning"/"from" before it."""
+    lead = _START_LEAD_RE.search(text[:span[0]])
+    return (lead.start(), span[1]) if lead is not None else span
+
+
+def _next_day_of_month(start: date, day: int) -> date:
+    """The first date on or after `start` whose day of the month is `day`
+    (a month without that day is skipped, so the 31st stays the 31st)."""
+    year, month = start.year, start.month
+    for _ in range(13):
+        candidate = _safe_date(year, month, day)
+        if candidate is not None and candidate >= start:
+            return candidate
+        month += 1
+        if month > 12:
+            year, month = year + 1, 1
+    raise ValueError(f"no day {day} in the next year")
 
 
 def parse_time(

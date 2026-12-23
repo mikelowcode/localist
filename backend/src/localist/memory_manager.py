@@ -153,7 +153,7 @@ logger = logging.getLogger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 
-_SCHEMA_VERSION   = 22         # increment when schema changes require migration
+_SCHEMA_VERSION   = 23         # increment when schema changes require migration
 
 # An episode whose expires_at (schema v22, PLAN_calendar.md) has passed is
 # no longer live memory, even before the startup sweep sets its status to
@@ -480,19 +480,7 @@ def _ensure_rag_floor_column(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE embedding_model_thresholds ADD COLUMN rag_source_floor REAL")
 
 
-def _ensure_calendar_schema(conn: sqlite3.Connection) -> None:
-    """Create calendar_entries and add episodes.expires_at (schema v22,
-    PLAN_calendar.md). Idempotent; doesn't commit.
-
-    calendar_entries holds the sidebar calendar's reminders and important
-    dates. `date` is a local wall-clock YYYY-MM-DD and `time` an optional
-    HH:MM, with no time zone conversion. `episode_id` links the entry to the
-    episodic memory written for it (Phase 2). episodes.expires_at (epoch
-    seconds, NULL = never) lets a reminder's memory expire at the end of its
-    day without waiting for the startup retention sweep.
-    """
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS calendar_entries (
+_CALENDAR_ENTRIES_COLUMNS = """
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             title       TEXT    NOT NULL,
             date        TEXT    NOT NULL,
@@ -500,7 +488,7 @@ def _ensure_calendar_schema(conn: sqlite3.Connection) -> None:
             kind        TEXT    NOT NULL DEFAULT 'reminder'
                                 CHECK (kind IN ('reminder', 'date')),
             repeat      TEXT    NOT NULL DEFAULT 'none'
-                                CHECK (repeat IN ('none', 'yearly')),
+                                CHECK (repeat IN ('none', 'weekly', 'monthly', 'yearly')),
             notes       TEXT,
             done        INTEGER NOT NULL DEFAULT 0,
             source      TEXT    NOT NULL DEFAULT 'manual'
@@ -509,11 +497,45 @@ def _ensure_calendar_schema(conn: sqlite3.Connection) -> None:
             episode_id  INTEGER,
             created_at  REAL    NOT NULL,
             updated_at  REAL    NOT NULL
-        )
-    """)
+"""
+_CALENDAR_ENTRY_FIELDS = (
+    "id, title, date, time, kind, repeat, notes, done, source, task_id, "
+    "episode_id, created_at, updated_at"
+)
+
+
+def _ensure_calendar_schema(conn: sqlite3.Connection) -> None:
+    """Create the calendar tables and add episodes.expires_at (schema v22,
+    widened in v23; PLAN_calendar.md). Idempotent; doesn't commit.
+
+    calendar_entries holds the sidebar calendar's reminders and important
+    dates. `date` is a local wall-clock YYYY-MM-DD and `time` an optional
+    HH:MM, with no time zone conversion. `episode_id` links the entry to the
+    episodic memory written for it. episodes.expires_at (epoch seconds, NULL
+    = never) lets a reminder's memory expire at the end of its day without
+    waiting for the startup retention sweep.
+
+    v23 (PLAN_calendar.md Part 2, Phase R1): calendar_done keeps done per
+    occurrence for repeating entries, and `repeat` also allows weekly and
+    monthly. SQLite can't change a CHECK, so a v22 table is rebuilt.
+    calendar_done has no foreign key on purpose: the rebuild drops
+    calendar_entries, which would cascade into it; CalendarStore deletes an
+    entry's rows itself.
+    """
+    conn.execute(f"CREATE TABLE IF NOT EXISTS calendar_entries ({_CALENDAR_ENTRIES_COLUMNS})")
+    _widen_calendar_repeat(conn)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_calendar_date ON calendar_entries (date)"
     )
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS calendar_done (
+            entry_id    INTEGER NOT NULL,
+            occurs_on   TEXT    NOT NULL,
+            done_at     REAL    NOT NULL,
+            PRIMARY KEY (entry_id, occurs_on)
+        )
+    """)
+    _move_repeating_done(conn)
     tables = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'"
     ).fetchall()}
@@ -521,6 +543,78 @@ def _ensure_calendar_schema(conn: sqlite3.Connection) -> None:
         cols = {c[1] for c in conn.execute("PRAGMA table_info(episodes)").fetchall()}
         if "expires_at" not in cols:
             conn.execute("ALTER TABLE episodes ADD COLUMN expires_at REAL")
+
+
+def _widen_calendar_repeat(conn: sqlite3.Connection) -> None:
+    """Rebuild a v22 calendar_entries, whose CHECK allows only none/yearly,
+    with the v23 CHECK. Keeps every row, its id and the AUTOINCREMENT
+    counter, so new entries never reuse an old id (an old id's memory has
+    the subject "calendar:<id>"). A no-op once widened."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'calendar_entries'"
+    ).fetchone()
+    if row is None or "'weekly'" in (row[0] or ""):
+        return
+    seq_row = conn.execute(
+        "SELECT seq FROM sqlite_sequence WHERE name = 'calendar_entries'"
+    ).fetchone()
+    conn.execute("DROP TABLE IF EXISTS calendar_entries_v23")
+    conn.execute(f"CREATE TABLE calendar_entries_v23 ({_CALENDAR_ENTRIES_COLUMNS})")
+    conn.execute(
+        f"INSERT INTO calendar_entries_v23 ({_CALENDAR_ENTRY_FIELDS}) "
+        f"SELECT {_CALENDAR_ENTRY_FIELDS} FROM calendar_entries"
+    )
+    conn.execute("DROP TABLE calendar_entries")
+    conn.execute("ALTER TABLE calendar_entries_v23 RENAME TO calendar_entries")
+    if seq_row is not None:
+        conn.execute(
+            "UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'calendar_entries'",
+            (seq_row[0],),
+        )
+        if conn.execute(
+            "SELECT 1 FROM sqlite_sequence WHERE name = 'calendar_entries'"
+        ).fetchone() is None:
+            conn.execute(
+                "INSERT INTO sqlite_sequence (name, seq) VALUES ('calendar_entries', ?)",
+                (seq_row[0],),
+            )
+    logger.info("calendar_entries rebuilt with the v23 repeat CHECK (weekly, monthly).")
+
+
+def _move_repeating_done(conn: sqlite3.Connection) -> None:
+    """Before v23 a repeating entry's single done flag covered every
+    occurrence. Keep that tick on its latest day up to today only, in
+    calendar_done, clear the flag, and bring back the memory the tick had
+    expired (a series' memory never expires). A no-op when no repeating
+    entry has done = 1."""
+    rows = conn.execute(
+        "SELECT id, date, repeat, episode_id FROM calendar_entries "
+        "WHERE repeat != 'none' AND done = 1"
+    ).fetchall()
+    if not rows:
+        return
+    from datetime import date as _date
+    from .calendar_store import last_occurrence_on_or_before, today
+    now = time.time()
+    for entry_id, first, repeat, episode_id in rows:
+        on = last_occurrence_on_or_before(_date.fromisoformat(first), repeat, today())
+        conn.execute(
+            "INSERT OR IGNORE INTO calendar_done (entry_id, occurs_on, done_at) VALUES (?, ?, ?)",
+            (entry_id, on.isoformat(), now),
+        )
+        conn.execute("UPDATE calendar_entries SET done = 0 WHERE id = ?", (entry_id,))
+        if episode_id is not None:
+            conn.execute(
+                "UPDATE episodes SET status = 'active', expires_at = NULL "
+                "WHERE id = ? AND status = 'expired'",
+                (episode_id,),
+            )
+        logger.info(
+            "calendar: repeating entry %d's done flag moved to its %s occurrence.",
+            entry_id, on.isoformat(),
+        )
+
+
 def _status_condition(status: str) -> str:
     """WHERE fragment for list_episodes()/count_episodes()'s status filter.
     "active" leaves out active rows past their expires_at; "expired" takes
@@ -1444,6 +1538,15 @@ class MemoryManager:
                 "calendar, PLAN_calendar.md) and episodes.expires_at (reminder "
                 "memories that expire). expires_at is NULL for existing "
                 "episodes, which keeps them exactly as before."
+            )
+            _ensure_calendar_schema(conn)
+
+        if from_version < 23:
+            logger.info(
+                "Applying migration v22→v23: calendar_done (done per occurrence "
+                "for repeating calendar entries) and weekly/monthly repeats "
+                "(PLAN_calendar.md Part 2). calendar_entries is rebuilt to widen "
+                "its repeat CHECK; rows and ids are kept."
             )
             _ensure_calendar_schema(conn)
 

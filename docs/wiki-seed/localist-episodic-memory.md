@@ -23,7 +23,7 @@ confidence and its source.
   shaped like API keys, are refused.
 
 - **From the calendar:** every reminder or important date is also a memory, until the end of its
-  day (yearly dates never expire). Then it's listed as **Expired** and no longer recalled. See
+  day (weekly, monthly and yearly ones never expire). Then it's listed as **Expired** and no longer recalled. See
   [[localist-calendar]].
 
 ## How they're used

@@ -8,7 +8,8 @@ updated: 2026-12-23
 ---
 
 - **v0.2.1:** a **calendar** in the sidebar. Save reminders and important dates there, or in chat
-  ("remind me to call the dentist on Friday at 3pm"), with Undo; `/calendar` lists what's coming.
+  ("remind me to call the dentist on Friday at 3pm"), with Undo. They can repeat weekly, monthly or
+  yearly ("every Monday"), and `/calendar` lists what's coming.
   Each one is also remembered until its day has passed. A timed reminder shows a bar when it's due.
 - **v0.2.0:** ask for the **daily news brief** in chat: about 16 stories from several sources at
   once (US, world, your state, your saved topics and Hacker News), each with its age, using the

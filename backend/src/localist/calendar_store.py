@@ -8,15 +8,23 @@ Phase 3) goes through save_entry() / update_entry() / delete_entry().
 Each entry is also an episodic memory (Phase 2, PLAN_calendar.md §5), when
 the store is given an EpisodicMemoryWriter: type "reminder", subject
 "calendar:<entry id>", a readable sentence as content, and expires_at at the
-end of the entry's day (yearly entries never expire). The calendar is the
+end of the entry's day (repeating entries never expire). The calendar is the
 source of truth and changes flow one way, calendar to memory:
 
     save                      -> insert a memory, keep its id in episode_id
     change title/date/time/   -> insert again; the same subject supersedes
       kind/repeat (not done)     the old memory
-    tick done                 -> expire the memory now
-    untick done               -> insert a fresh memory
+    tick done                 -> expire the memory now (one-off entries)
+    untick done               -> insert a fresh memory (one-off entries)
     delete                    -> retract the memory
+
+Done is kept per occurrence for repeating entries (schema v23,
+PLAN_calendar.md Part 2, Phase R1): ticking this year's birthday records
+(entry, day) in calendar_done and leaves next year open; the series' memory,
+which never expires, is left alone. calendar_entries.done is used for one-off
+entries only and stays 0 on repeating ones. Before v23 a single done flag
+covered every year of a yearly entry, so ticking one birthday hid all later
+ones and expired a memory that was meant never to expire.
 
 A memory the content-safety scan rejects leaves episode_id NULL; the entry
 is still saved. Retracting the memory in the Episodes tab leaves the entry.
@@ -25,9 +33,17 @@ Dates are local wall-clock dates ("YYYY-MM-DD") and times "HH:MM" (24-hour),
 with no time zone conversion: a reminder for 3 PM on 9 January is shown and
 due at 3 PM on 9 January wherever the Mac is.
 
-Yearly entries (birthdays, anniversaries) are stored once, on their first
-date, and expanded into each year from then on by entries_in_range(). A
-29 February entry falls on 28 February in other years.
+Repeating entries are stored once, on their first date, and expanded by
+entries_in_range() from then on (PLAN_calendar.md Part 2, Phase R2):
+
+    weekly    every 7 days, the same weekday
+    monthly   the same day of the month; a 29th-31st falls on the last day
+              of a shorter month (Jan 31 -> Feb 28 -> Mar 31)
+    yearly    the same day each year; 29 February falls on 28 February in
+              other years
+
+A repeating entry's memory never expires: the series stays true until the
+entry is deleted.
 """
 
 from __future__ import annotations
@@ -55,11 +71,12 @@ __all__ = [
     "CalendarEntry", "CalendarOccurrence", "CalendarStore",
     "VALID_KINDS", "VALID_REPEATS", "VALID_SOURCES", "TITLE_MAX", "NOTES_MAX",
     "MEMORY_EPISODE_TYPE", "memory_subject", "memory_content", "memory_expires_at",
-    "today",
+    "today", "occurrences_between", "is_occurrence", "last_occurrence_on_or_before",
+    "repeat_phrase", "ordinal",
 ]
 
 VALID_KINDS:   frozenset[str] = frozenset({"reminder", "date"})
-VALID_REPEATS: frozenset[str] = frozenset({"none", "yearly"})
+VALID_REPEATS: frozenset[str] = frozenset({"none", "weekly", "monthly", "yearly"})
 VALID_SOURCES: frozenset[str] = frozenset({"manual", "chat"})
 TITLE_MAX = 200
 NOTES_MAX = 2000
@@ -100,12 +117,15 @@ class CalendarEntry:
 @dataclass(frozen=True)
 class CalendarOccurrence:
     """One entry on one day. `occurs_on` differs from `entry.date` only for a
-    yearly entry shown in a later year."""
+    repeating entry shown on a later day. `done` is this occurrence's own
+    state: the row's flag for a one-off entry, calendar_done for a repeating
+    one."""
     entry:     CalendarEntry
     occurs_on: str
+    done:      bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return {**self.entry.to_dict(), "occurs_on": self.occurs_on}
+        return {**self.entry.to_dict(), "occurs_on": self.occurs_on, "done": self.done}
 
 
 class CalendarStore:
@@ -174,10 +194,18 @@ class CalendarStore:
         assert entry is not None
         return self._remember(entry)
 
-    def update_entry(self, entry_id: int, **changes: Any) -> CalendarEntry | None:
+    def update_entry(
+        self, entry_id: int, occurs_on: str | date | None = None, **changes: Any,
+    ) -> CalendarEntry | None:
         """Change some of title/date/time/kind/repeat/notes/done. Returns the
         updated entry, or None if there is no such entry. Raises ValueError
-        on bad input or an unknown field. `time=None` clears the time."""
+        on bad input or an unknown field. `time=None` clears the time.
+
+        `done` on a repeating entry ticks one occurrence, so it needs
+        `occurs_on`, a day the entry falls on (ValueError otherwise); the
+        entry's memory is left alone. On a one-off entry `occurs_on` may be
+        given but must be the entry's date. Moving a repeating entry's date
+        or repeat clears its ticked occurrences, which no longer line up."""
         unknown = set(changes) - set(_EDITABLE)
         if unknown:
             raise ValueError(f"cannot change {sorted(unknown)}; editable: {list(_EDITABLE)}")
@@ -188,8 +216,32 @@ class CalendarStore:
             return None
         done = changes.pop("done", None)
         fields = _clean(changes, partial=True)
-        if done is not None:
+        repeat_after = fields.get("repeat", before.repeat)
+        date_after = date.fromisoformat(fields.get("date", before.date))
+        tick_on: date | None = None
+        if done is not None and repeat_after != "none":
+            if occurs_on is None:
+                raise ValueError(
+                    "occurs_on is required to tick a repeating entry: done is kept "
+                    "per occurrence"
+                )
+            tick_on = date.fromisoformat(_clean_date(occurs_on))
+            if not is_occurrence(date_after, repeat_after, tick_on):
+                raise ValueError(
+                    f"{tick_on.isoformat()} is not a day this entry falls on"
+                )
+        elif done is not None:
+            if occurs_on is not None and _clean_date(occurs_on) != date_after.isoformat():
+                raise ValueError(
+                    f"occurs_on must be the entry's date ({date_after.isoformat()}) "
+                    "for an entry that doesn't repeat"
+                )
             fields["done"] = 1 if bool(done) else 0
+        moved = repeat_after != before.repeat or date_after.isoformat() != before.date
+        if repeat_after != "none" and before.done and "done" not in fields:
+            # A ticked one-off entry that now repeats: keep the tick on that
+            # one day, in calendar_done, and open the rest of the series.
+            fields["done"] = 0
         fields["updated_at"] = _time.time()
         assignments = ", ".join(f"{name} = ?" for name in fields)
         with self._lock:
@@ -199,6 +251,27 @@ class CalendarStore:
                     f"UPDATE calendar_entries SET {assignments} WHERE id = ?",
                     (*fields.values(), entry_id),
                 ).rowcount
+                if count and moved:
+                    conn.execute("DELETE FROM calendar_done WHERE entry_id = ?", (entry_id,))
+                if (count and repeat_after != "none" and before.done
+                        and before.repeat == "none" and date_after.isoformat() == before.date):
+                    conn.execute(
+                        "INSERT OR IGNORE INTO calendar_done (entry_id, occurs_on, done_at) "
+                        "VALUES (?, ?, ?)",
+                        (entry_id, before.date, _time.time()),
+                    )
+                if count and tick_on is not None:
+                    if done:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO calendar_done (entry_id, occurs_on, done_at) "
+                            "VALUES (?, ?, ?)",
+                            (entry_id, tick_on.isoformat(), _time.time()),
+                        )
+                    else:
+                        conn.execute(
+                            "DELETE FROM calendar_done WHERE entry_id = ? AND occurs_on = ?",
+                            (entry_id, tick_on.isoformat()),
+                        )
                 conn.commit()
             finally:
                 conn.close()
@@ -219,6 +292,7 @@ class CalendarStore:
                 if row is None:
                     return None
                 conn.execute("DELETE FROM calendar_entries WHERE id = ?", (entry_id,))
+                conn.execute("DELETE FROM calendar_done WHERE entry_id = ?", (entry_id,))
                 conn.commit()
             finally:
                 conn.close()
@@ -233,7 +307,9 @@ class CalendarStore:
         """Bring the entry's memory in line after an update."""
         if self._memory is None:
             return after
-        if after.done and not before.done:
+        # Only one-off entries use the row's done flag (a repeating entry's
+        # ticks are per occurrence and leave its memory alone).
+        if after.done and not before.done and after.repeat == "none":
             if after.episode_id is not None:
                 self._call_memory("expire_by_id", after.episode_id)
             return after
@@ -310,8 +386,9 @@ class CalendarStore:
         self, start: date, end: date, include_done: bool = True,
     ) -> list[CalendarOccurrence]:
         """Every occurrence from `start` to `end`, both included, in date
-        order (all-day entries before timed ones on the same day). Yearly
-        entries appear in each year from their own year on."""
+        order (all-day entries before timed ones on the same day). Repeating
+        entries appear on each of their days from their own date on, each
+        with its own done state."""
         if end < start:
             return []
         done_clause = "" if include_done else " AND done = 0"
@@ -322,24 +399,57 @@ class CalendarStore:
                 f"AND date BETWEEN ? AND ?{done_clause}",
                 (start.isoformat(), end.isoformat()),
             ).fetchall()
-            yearly = conn.execute(
-                f"SELECT * FROM calendar_entries WHERE repeat = 'yearly' "
-                f"AND date <= ?{done_clause}",
+            repeating = conn.execute(
+                "SELECT * FROM calendar_entries WHERE repeat != 'none' AND date <= ?",
                 (end.isoformat(),),
             ).fetchall()
+            ticked: set[tuple[int, str]] = set()
+            if repeating:
+                ticked = {
+                    (r["entry_id"], r["occurs_on"]) for r in conn.execute(
+                        "SELECT entry_id, occurs_on FROM calendar_done "
+                        "WHERE occurs_on BETWEEN ? AND ?",
+                        (start.isoformat(), end.isoformat()),
+                    ).fetchall()
+                }
         finally:
             conn.close()
 
-        occurrences = [CalendarOccurrence(_entry(r), r["date"]) for r in one_off]
-        for row in yearly:
+        occurrences = [
+            CalendarOccurrence(_entry(r), r["date"], bool(r["done"])) for r in one_off
+        ]
+        for row in repeating:
             entry = _entry(row)
-            first = date.fromisoformat(entry.date)
-            for year in range(max(start.year, first.year), end.year + 1):
-                on = _in_year(first, year)
-                if start <= on <= end and on >= first:
-                    occurrences.append(CalendarOccurrence(entry, on.isoformat()))
+            for on in occurrences_between(date.fromisoformat(entry.date), entry.repeat, start, end):
+                done = (entry.id, on.isoformat()) in ticked
+                if done and not include_done:
+                    continue
+                occurrences.append(CalendarOccurrence(entry, on.isoformat(), done))
         occurrences.sort(key=lambda o: (o.occurs_on, o.entry.time or "", o.entry.id))
         return occurrences
+
+    def get_occurrence(self, entry_id: int, occurs_on: str | date | None = None) -> CalendarOccurrence | None:
+        """The entry on one of its days, with that day's done state; its
+        own date when `occurs_on` is None. None if there's no such entry or
+        it doesn't fall on that day."""
+        entry = self.get_entry(entry_id)
+        if entry is None:
+            return None
+        on = date.fromisoformat(_clean_date(occurs_on)) if occurs_on is not None \
+            else date.fromisoformat(entry.date)
+        if not is_occurrence(date.fromisoformat(entry.date), entry.repeat, on):
+            return None
+        if entry.repeat == "none":
+            return CalendarOccurrence(entry, on.isoformat(), entry.done)
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM calendar_done WHERE entry_id = ? AND occurs_on = ?",
+                (entry_id, on.isoformat()),
+            ).fetchone()
+        finally:
+            conn.close()
+        return CalendarOccurrence(entry, on.isoformat(), row is not None)
 
     def month(self, year: int, month: int) -> list[CalendarOccurrence]:
         last = calendar.monthrange(year, month)[1]
@@ -369,18 +479,36 @@ def memory_content(entry: CalendarEntry) -> str:
     label = "Important date" if entry.kind == "date" else "Reminder"
     on = date.fromisoformat(entry.date)
     at = _parse_hhmm(entry.time)
-    if entry.repeat == "yearly":
-        when = f"every year on {calendar.month_name[on.month]} {on.day}"
+    if entry.repeat != "none":
+        when = repeat_phrase(on, entry.repeat)
         if at is not None:
             when += " at " + format_when(on, at).split(" at ", 1)[1]
         return f"{label}: {entry.title}, {when}."
     return f"{label}: {entry.title} on {format_when(on, at)}."
 
 
+def repeat_phrase(first: date, repeat: str) -> str:
+    """"every Monday", "monthly on the 23rd", "every year on March 4"."""
+    if repeat == "weekly":
+        return f"every {calendar.day_name[first.weekday()]}"
+    if repeat == "monthly":
+        return f"monthly on the {ordinal(first.day)}"
+    if repeat == "yearly":
+        return f"every year on {calendar.month_name[first.month]} {first.day}"
+    raise ValueError(f"not a repeat: {repeat!r}")
+
+
+def ordinal(n: int) -> str:
+    """1st, 2nd, 3rd, 4th, 11th, 12th, 13th, 21st, 22nd, 23rd, 31st."""
+    suffix = "th" if 11 <= n % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
 def memory_expires_at(entry: CalendarEntry) -> float | None:
     """End of the entry's day, local time (Decision 7), as epoch seconds.
-    None for yearly entries, which stay true (Decision 8)."""
-    if entry.repeat == "yearly":
+    None for repeating entries, which stay true (Decision 8; weekly and
+    monthly, Part 2)."""
+    if entry.repeat != "none":
         return None
     on = date.fromisoformat(entry.date)
     return datetime.combine(on, dtime(23, 59, 59)).timestamp()
@@ -406,6 +534,65 @@ def _entry(row: sqlite3.Row) -> CalendarEntry:
 def _in_year(first: date, year: int) -> date:
     day = min(first.day, calendar.monthrange(year, first.month)[1])
     return date(year, first.month, day)
+
+
+def _in_month(first: date, year: int, month: int) -> date:
+    """`first`'s day of the month in year/month, or that month's last day."""
+    day = min(first.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
+def _month_index(d: date) -> int:
+    return d.year * 12 + d.month - 1
+
+
+def occurrences_between(first: date, repeat: str, start: date, end: date) -> list[date]:
+    """The days from `start` to `end` (both included) an entry starting on
+    `first` falls on, never before `first`."""
+    if end < start or end < first:
+        return []
+    if repeat == "none":
+        return [first] if start <= first <= end else []
+    if repeat == "weekly":
+        begin = max(start, first)
+        on = begin + timedelta(days=(first.weekday() - begin.weekday()) % 7)
+        days: list[date] = []
+        while on <= end:
+            days.append(on)
+            on += timedelta(days=7)
+        return days
+    if repeat == "monthly":
+        months = range(_month_index(max(start, first)), _month_index(end) + 1)
+        found = (_in_month(first, i // 12, i % 12 + 1) for i in months)
+        return [d for d in found if start <= d <= end and d >= first]
+    if repeat == "yearly":
+        found = (_in_year(first, year) for year in range(max(start.year, first.year), end.year + 1))
+        return [d for d in found if start <= d <= end and d >= first]
+    raise ValueError(f"unknown repeat {repeat!r}")
+
+
+def is_occurrence(first: date, repeat: str, on: date) -> bool:
+    """Whether an entry starting on `first` falls on `on`."""
+    return on in occurrences_between(first, repeat, on, on)
+
+
+def last_occurrence_on_or_before(first: date, repeat: str, day: date) -> date:
+    """The entry's latest day on or before `day`; its first date when that
+    is still to come."""
+    if repeat == "none" or day <= first:
+        return first
+    if repeat == "weekly":
+        return first + timedelta(days=(day - first).days // 7 * 7)
+    if repeat == "monthly":
+        this_month = _in_month(first, day.year, day.month)
+        if this_month <= day:
+            return this_month
+        prev = _month_index(day) - 1
+        return _in_month(first, prev // 12, prev % 12 + 1)
+    if repeat == "yearly":
+        this_year = _in_year(first, day.year)
+        return this_year if this_year <= day else _in_year(first, day.year - 1)
+    raise ValueError(f"unknown repeat {repeat!r}")
 
 
 def _clean(fields: dict[str, Any], partial: bool = False) -> dict[str, Any]:

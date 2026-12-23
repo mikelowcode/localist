@@ -4957,7 +4957,7 @@ class CalendarEntryCreateRequest(BaseModel):
     date:   str                              = Field(description="YYYY-MM-DD, local date")
     time:   str | None                       = Field(default=None, description="HH:MM, 24-hour; omit for all day")
     kind:   Literal["reminder", "date"]      = "reminder"
-    repeat: Literal["none", "yearly"]        = "none"
+    repeat: Literal["none", "weekly", "monthly", "yearly"] = "none"
     notes:  str | None                       = Field(default=None, max_length=calendar_store.NOTES_MAX)
 
 
@@ -4968,9 +4968,16 @@ class CalendarEntryUpdateRequest(BaseModel):
     date:   str | None                       = None
     time:   str | None                       = None
     kind:   Literal["reminder", "date"] | None = None
-    repeat: Literal["none", "yearly"] | None   = None
+    repeat: Literal["none", "weekly", "monthly", "yearly"] | None = None
     notes:  str | None                       = Field(default=None, max_length=calendar_store.NOTES_MAX)
     done:   StrictBool | None                = None
+    occurs_on: str | None                    = Field(
+        default=None,
+        description="YYYY-MM-DD: the occurrence `done` ticks. Required with "
+                    "`done` on a repeating entry (done is kept per occurrence, "
+                    "PLAN_calendar.md Part 2); on a one-off entry it must be "
+                    "the entry's date if given.",
+    )
 
 
 class CalendarEntryResponse(BaseModel):
@@ -4990,7 +4997,8 @@ class CalendarEntryResponse(BaseModel):
     occurs_on:  str | None = Field(
         default=None,
         description="The day this occurrence falls on; differs from date only "
-                    "for a yearly entry shown in a later year.",
+                    "for a repeating entry shown on a later day. With it, "
+                    "`done` is that occurrence's own state.",
     )
 
 
@@ -5095,12 +5103,21 @@ async def patch_calendar_entry(
     changes = request.model_dump(exclude_unset=True)
     if changes.get("done", True) is None:
         changes.pop("done")
+    occurs_on = changes.pop("occurs_on", None)
     try:
-        entry = await asyncio.to_thread(store.update_entry, entry_id, **changes)
+        entry = await asyncio.to_thread(
+            store.update_entry, entry_id, occurs_on=occurs_on, **changes,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
     if entry is None:
         raise HTTPException(status_code=404, detail=f"No calendar entry {entry_id}.")
+    # A ticked occurrence answers with that occurrence's done state; the
+    # row's own flag stays 0 on a repeating entry.
+    if occurs_on is not None:
+        occurrence = await asyncio.to_thread(store.get_occurrence, entry_id, occurs_on)
+        if occurrence is not None:
+            return CalendarEntryResponse(**occurrence.to_dict())
     return CalendarEntryResponse(**entry.to_dict())
 
 

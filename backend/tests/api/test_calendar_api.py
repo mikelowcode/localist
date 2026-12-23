@@ -93,7 +93,7 @@ class TestCalendarWrites:
         {"title": "x", "date": "tomorrow"},
         {"title": "x", "date": "2027-01-01", "time": "3pm"},
         {"title": "x", "date": "2027-01-01", "kind": "meeting"},
-        {"title": "x", "date": "2027-01-01", "repeat": "weekly"},
+        {"title": "x", "date": "2027-01-01", "repeat": "daily"},
         {"title": "x"},
     ])
     def test_post_bad_input_is_422(self, client, body):
@@ -160,3 +160,79 @@ class TestCalendarMemoryThroughApi:
         expired = client.get("/memory/episodes", params={"status": "expired"}).json()
         assert [(e["id"], e["status"]) for e in expired["episodes"]] == [(entry["episode_id"], "expired")]
         assert client.get("/memory/episodes", params={"status": "active"}).json()["episodes"] == []
+
+
+class TestDonePerOccurrenceApi:
+    """Part 2, Phase R1: ticking a repeating entry ticks one occurrence."""
+
+    def test_tick_one_year_of_a_birthday(self, client):
+        birthday = _add(client, title="Birthday", date="2020-03-04", kind="date", repeat="yearly")
+        response = client.patch(f"/calendar/{birthday['id']}",
+                                json={"done": True, "occurs_on": "2026-03-04"})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert (body["done"], body["occurs_on"]) == (True, "2026-03-04")
+
+        this_year = client.get("/calendar", params={"month": "2026-03"}).json()["entries"]
+        next_year = client.get("/calendar", params={"month": "2027-03"}).json()["entries"]
+        assert [e["done"] for e in this_year] == [True]
+        assert [e["done"] for e in next_year] == [False]
+
+    def test_repeating_tick_without_occurs_on_is_422(self, client):
+        birthday = _add(client, title="Birthday", date="2020-03-04", repeat="yearly")
+        response = client.patch(f"/calendar/{birthday['id']}", json={"done": True})
+        assert response.status_code == 422
+        assert "occurs_on" in response.json()["detail"]
+
+    def test_repeating_tick_on_a_wrong_day_is_422(self, client):
+        birthday = _add(client, title="Birthday", date="2020-03-04", repeat="yearly")
+        response = client.patch(f"/calendar/{birthday['id']}",
+                                json={"done": True, "occurs_on": "2026-03-05"})
+        assert response.status_code == 422
+
+    def test_one_off_with_its_own_date(self, client):
+        entry = _add(client)
+        response = client.patch(f"/calendar/{entry['id']}",
+                                json={"done": True, "occurs_on": entry["date"]})
+        assert response.status_code == 200 and response.json()["done"] is True
+
+    def test_one_off_with_another_date_is_422(self, client):
+        entry = _add(client)
+        response = client.patch(f"/calendar/{entry['id']}",
+                                json={"done": True, "occurs_on": "2027-01-01"})
+        assert response.status_code == 422
+
+    def test_upcoming_drops_only_the_ticked_occurrence(self, client):
+        birthday = _add(client, title="Birthday", date="2020-12-24", repeat="yearly")
+        client.patch(f"/calendar/{birthday['id']}", json={"done": True, "occurs_on": "2026-12-24"})
+        upcoming = client.get("/calendar/upcoming", params={"days": 366}).json()["entries"]
+        assert [e["occurs_on"] for e in upcoming] == ["2027-12-24"]
+
+
+class TestWeeklyMonthlyApi:
+    """Part 2, Phase R2."""
+
+    def test_weekly_entry_marks_each_week(self, client):
+        post = _add(client, title="Write a LinkedIn post", date="2026-12-28", time="09:00", repeat="weekly")
+        assert post["repeat"] == "weekly"
+        data = client.get("/calendar", params={"month": "2027-01"}).json()
+        assert data["marked_days"] == ["2027-01-04", "2027-01-11", "2027-01-18", "2027-01-25"]
+
+    def test_monthly_entry_on_a_month_end(self, client):
+        _add(client, title="Pay rent", date="2027-01-31", repeat="monthly")
+        data = client.get("/calendar", params={"month": "2027-02"}).json()
+        assert data["marked_days"] == ["2027-02-28"]
+
+    def test_change_repeat_to_monthly(self, client):
+        entry = _add(client, title="Pay my Claude Code subscription", date="2026-12-23")
+        response = client.patch(f"/calendar/{entry['id']}", json={"repeat": "monthly"})
+        assert response.status_code == 200 and response.json()["repeat"] == "monthly"
+        upcoming = client.get("/calendar/upcoming", params={"days": 62}).json()["entries"]
+        assert [e["occurs_on"] for e in upcoming] == ["2026-12-23", "2027-01-23", "2027-02-23"]
+
+    def test_tick_one_week(self, client):
+        post = _add(client, title="Write a LinkedIn post", date="2026-12-28", repeat="weekly")
+        response = client.patch(f"/calendar/{post['id']}", json={"done": True, "occurs_on": "2027-01-04"})
+        assert response.status_code == 200 and response.json()["done"] is True
+        entries = client.get("/calendar", params={"month": "2027-01"}).json()["entries"]
+        assert [e["done"] for e in entries] == [True, False, False, False]

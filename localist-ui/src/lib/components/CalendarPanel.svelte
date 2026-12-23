@@ -16,8 +16,8 @@
   import {
     viewMonth, monthData, todayEntries, calendarError, calendarCollapsed, weekStart,
     refreshCalendar, showMonth, goToToday, addMonths, addEntry, updateEntry, deleteEntry,
-    isoDate, parseIsoDate, formatTime,
-    type CalendarEntry,
+    isoDate, parseIsoDate, formatTime, ordinal, repeatTag,
+    type CalendarEntry, type Repeat,
   } from '$lib/stores/calendar';
 
   // ── Grid ───────────────────────────────────────────────────────────
@@ -69,6 +69,13 @@
   // ── Selected day ───────────────────────────────────────────────────
   let selected: string | null = null;
   $: selectedEntries = selected ? byDay.get(selected) ?? [] : [];
+  // The Repeats menu names the day the series falls on (PLAN_calendar.md
+  // Part 2, R4), kept short for a 180 px sidebar: "Weekly · Mon",
+  // "Monthly · 23rd", "Yearly · Dec 23".
+  $: selectedDate = selected ? parseIsoDate(selected) : null;
+  $: repeatWeekday = selectedDate ? selectedDate.toLocaleDateString([], { weekday: 'short' }) : '';
+  $: repeatDay = selectedDate ? ordinal(selectedDate.getDate()) : '';
+  $: repeatYearDay = selectedDate ? selectedDate.toLocaleDateString([], { month: 'short', day: 'numeric' }) : '';
   $: selectedLabel = selected
     ? parseIsoDate(selected).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })
     : '';
@@ -106,7 +113,9 @@
     busyId = entry.id;
     actionError = null;
     try {
-      await updateEntry(entry.id, { done: !entry.done });
+      // Ticks this occurrence only: next year's birthday (or next week's
+      // reminder) stays open.
+      await updateEntry(entry.id, { done: !entry.done, occurs_on: entry.occurs_on ?? entry.date });
     } catch (err) {
       actionError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -132,7 +141,7 @@
   let newTitle = '';
   let newTime = '';
   let newKind: 'reminder' | 'date' = 'reminder';
-  let newYearly = false;
+  let newRepeat: Repeat = 'none';
   let titleInput: HTMLInputElement | undefined;
 
   async function openAdd(): Promise<void> {
@@ -140,7 +149,7 @@
     newTitle = '';
     newTime = '';
     newKind = 'reminder';
-    newYearly = false;
+    newRepeat = 'none';
     actionError = null;
     await tick();
     titleInput?.focus();
@@ -156,7 +165,7 @@
         date:   selected,
         time:   newTime || null,
         kind:   newKind,
-        repeat: newYearly ? 'yearly' : 'none',
+        repeat: newRepeat,
       });
       adding = false;
     } catch (err) {
@@ -267,8 +276,10 @@
                 <span class="cal-entry-text">
                   {#if entry.time}<span class="cal-entry-time">{formatTime(entry.time)}</span>{/if}
                   <span class="cal-entry-title">{entry.title}</span>
-                  {#if entry.kind === 'date' || entry.repeat === 'yearly'}
-                    <span class="cal-entry-tag">{entry.repeat === 'yearly' ? 'every year' : 'date'}</span>
+                  {#if entry.repeat !== 'none'}
+                    <span class="cal-entry-tag">{repeatTag(entry.repeat)}</span>
+                  {:else if entry.kind === 'date'}
+                    <span class="cal-entry-tag">date</span>
                   {/if}
                 </span>
                 <button
@@ -302,10 +313,12 @@
                 <option value="date">Important date</option>
               </select>
             </div>
-            <label class="cal-check">
-              <input type="checkbox" bind:checked={newYearly} />
-              Repeats every year
-            </label>
+            <select bind:value={newRepeat} class="cal-input" aria-label="Repeats">
+              <option value="none">Doesn't repeat</option>
+              <option value="weekly">Weekly · {repeatWeekday}</option>
+              <option value="monthly">Monthly · {repeatDay}</option>
+              <option value="yearly">Yearly · {repeatYearDay}</option>
+            </select>
             <div class="cal-add-row">
               <button type="submit" class="cal-btn cal-btn-primary" disabled={!newTitle.trim() || saving}>
                 {saving ? 'Saving…' : 'Save'}
@@ -527,14 +540,6 @@
   .cal-input:focus { outline: none; border-color: var(--border-focus); }
   .cal-time { flex: 0 0 76px; }
   .cal-kind { flex: 1; }
-
-  .cal-check {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    color: var(--text-secondary);
-  }
-  .cal-check input { margin: 0; accent-color: var(--accent); }
 
   .cal-btn {
     padding: 3px 8px;
