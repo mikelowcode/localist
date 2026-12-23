@@ -28,6 +28,8 @@
   import { OCR_EXTENSIONS, extOf } from '$lib/utils/ocr';
   import { tipIndex, tipsDismissed, cycleTip, dismissTips } from '$lib/stores/tips';
   import { tips, type Tip } from '$lib/data/tips';
+  import CalendarPanel from './CalendarPanel.svelte';
+  import { calendarVisible } from '$lib/stores/calendar';
 
   $: currentTip = tips[$tipIndex];
 
@@ -642,6 +644,10 @@
       </li>
     </ul>
   </nav>
+
+  {#if $calendarVisible}
+    <CalendarPanel />
+  {/if}
 
   {#if !$tipsDismissed}
     <div class="tips-panel">

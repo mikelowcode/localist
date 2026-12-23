@@ -20,6 +20,9 @@ export interface EpisodeItem {
   status:          string;
   created_at:      number;
   last_accessed:   number | null;
+  // Unix seconds; set on calendar reminders, which stop being recalled once
+  // their day has passed (PLAN_calendar.md §5). Null = never expires.
+  expires_at?:     number | null;
 }
 
 export interface EpisodesState {
@@ -54,6 +57,7 @@ export const EPISODE_TYPES = [
   'fact',
   'relationship',
   'context',
+  'reminder',
 ] as const;
 
 // Human-readable labels for episode types
@@ -65,6 +69,7 @@ export const TYPE_LABELS: Record<string, string> = {
   fact:         'Fact',
   relationship: 'Relationship',
   context:      'Context',
+  reminder:     'Reminder',
 };
 
 // Colour tokens per episode type — preference/decision/workflow/correction
@@ -80,6 +85,9 @@ export const TYPE_COLORS: Record<string, { bg: string; color: string; border: st
   fact:         { bg: '#2a1a2e', color: '#b07ecf', border: '#4a2d5a' },
   relationship: { bg: '#1e2a2a', color: '#7ecfcf', border: '#2d4a4a' },
   context:      { bg: '#1e1e1e', color: '#9a9a9a', border: '#2a2a2a' },
+  // Calendar reminders/dates (PLAN_calendar.md §5): same accent as the
+  // sidebar calendar's marked days.
+  reminder:     { bg: 'var(--accent-dim)',  color: 'var(--text-accent)', border: 'var(--accent-mid)' },
 };
 
 export async function loadEpisodes(opts: {

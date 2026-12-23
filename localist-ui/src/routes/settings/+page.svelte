@@ -30,6 +30,7 @@
   import BackendWaitingNote from '$lib/components/BackendWaitingNote.svelte';
   import { theme } from '$lib/stores/theme';
   import { fontSize, FONT_SIZES } from '$lib/stores/fontSize';
+  import { calendarVisible, weekStart } from '$lib/stores/calendar';
   import { browser } from '$app/environment';
   import { page } from '$app/stores';
   import {
@@ -1798,6 +1799,44 @@
           {/each}
         </div>
       </section>
+
+      <!-- Calendar (PLAN_calendar.md §3) — kept in this browser's storage, like the theme -->
+      <section class="settings-card">
+        <div class="card-title">Calendar</div>
+        <p class="card-desc">
+          The month calendar in the sidebar. Reminders and dates you save there, or by
+          asking in chat, are kept either way; a timed reminder still shows a banner when
+          it's due.
+        </p>
+        <div class="calendar-setting">
+          <span>Show calendar in sidebar</span>
+          <button
+            type="button"
+            class="switch"
+            class:on={$calendarVisible}
+            aria-label="Show calendar in sidebar"
+            aria-pressed={$calendarVisible}
+            on:click={() => calendarVisible.update((v) => !v)}
+          ><span class="switch-knob" /></button>
+        </div>
+        <div class="calendar-setting">
+          <span>Week starts on</span>
+          <div class="segmented">
+            <button
+              type="button"
+              class="seg-btn"
+              class:active={$weekStart === 'sunday'}
+              on:click={() => weekStart.set('sunday')}
+            >Sunday</button>
+            <button
+              type="button"
+              class="seg-btn"
+              class:active={$weekStart === 'monday'}
+              on:click={() => weekStart.set('monday')}
+            >Monday</button>
+          </div>
+        </div>
+      </section>
     {:else}
       <!-- Optional API keys (BRAVE/LANGSEARCH/NEWSAPI/GITHUB — .env-backed, used by localist-mcp;
            OPENROUTER — read by the backend only) -->
@@ -2273,6 +2312,15 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-4);
+  }
+
+  .calendar-setting {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4);
+    font-size: 12.5px;
+    color: var(--text-secondary);
   }
 
   .card-title {

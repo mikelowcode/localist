@@ -116,7 +116,12 @@ class TestPlannerPriorities:
         plan = p.route("keep in mind I'm allergic to peanuts", context={})
         assert plan.write_episode is True
 
-    def test_p2_make_a_note_keyword(self):
+    def test_p2_make_a_note_keyword(self, monkeypatch):
+        # The sentence names a future date, so with the calendar on it is a
+        # calendar save (which also writes the memory; see
+        # tests/routing/test_calendar_routing.py). Off here to test P2's own
+        # memory-command gate.
+        monkeypatch.setenv("LOCALIST_CALENDAR_ENABLED", "false")
         p = Planner(runtime=make_runtime())
         plan = p.route("make a note that my flight is on the 10th", context={})
         assert plan.write_episode is True
@@ -245,7 +250,12 @@ class TestExplicitRememberPattern:
     def test_no_remember_word_does_not_fire(self):
         assert _has_explicit_remember_signal("what is the capital of france?") is False
 
-    def test_route_writes_episode_for_live_bug_instruction(self):
+    def test_route_writes_episode_for_live_bug_instruction(self, monkeypatch):
+        # The sentence names a future date, so with the calendar on it is a
+        # calendar save (which also writes the memory; see
+        # tests/routing/test_calendar_routing.py). Off here to test P2's own
+        # memory-command gate.
+        monkeypatch.setenv("LOCALIST_CALENDAR_ENABLED", "false")
         p = Planner(runtime=make_runtime())
         plan = p.route(
             "I want you to remember I'm participating in a Claude Impact "
@@ -294,7 +304,12 @@ class TestNegatedForgetPattern:
         # untouched by this fix.
         assert _has_explicit_remember_signal("forget that preference about formatting.") is False
 
-    def test_route_writes_episode_for_dont_forget(self):
+    def test_route_writes_episode_for_dont_forget(self, monkeypatch):
+        # The sentence names a future date, so with the calendar on it is a
+        # calendar save (which also writes the memory; see
+        # tests/routing/test_calendar_routing.py). Off here to test P2's own
+        # memory-command gate.
+        monkeypatch.setenv("LOCALIST_CALENDAR_ENABLED", "false")
         p = Planner(runtime=make_runtime())
         plan = p.route(
             "Don't forget I have a dentist appointment next Tuesday.", context={},

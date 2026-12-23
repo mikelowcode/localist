@@ -4,7 +4,7 @@ title: What stays on your Mac and what leaves it when you use Localist
 description: Localist's privacy model. Your data stays on your Mac. Only searches, fetched links and requests to online services go out, plus your conversation when you choose a cloud chat model.
 tags: [localist, privacy, data, local-first, cloud-models]
 created: 2026-12-09
-updated: 2026-12-11
+updated: 2026-12-23
 ---
 
 ## Always on your Mac
@@ -41,6 +41,8 @@ Images are analysed on your Mac by Apple Vision. Descriptions use a local model 
 ## Deleting
 
 Deleting a conversation deletes its messages and attachments. Data Retention can expire chat
-history after 7, 30 or 90 days, and memories on a separate schedule. By default nothing expires.
+history after 7, 30 or 90 days, and memories on a separate schedule. By default nothing expires,
+except that a calendar reminder's memory expires at the end of its day. Calendar entries are
+stored in the same database on your Mac.
 
 Related: [[localist-desktop-app]], [[localist-runtime-backends]], [[localist-design-philosophy]].

@@ -6,6 +6,7 @@
   import StatusBar from '$lib/components/StatusBar.svelte';
   import PreviewsPanel from '$lib/components/PreviewsPanel.svelte';
   import ComposeDocumentPanel from '$lib/components/ComposeDocumentPanel.svelte';
+  import ReminderBanner from '$lib/components/ReminderBanner.svelte';
   import { startHealthPolling, stopHealthPolling, backendReady } from '$lib/stores/server';
   import { theme } from '$lib/stores/theme';
   import { fontSize } from '$lib/stores/fontSize';
@@ -13,6 +14,7 @@
   import { previewsPanelCollapsed } from '$lib/stores/previewsPanel';
   import { composeDocument, composePanelWidth } from '$lib/stores/composeDocument';
   import { loadAssistantName } from '$lib/stores/assistantName';
+  import { loadToday, startReminderWatch, stopReminderWatch } from '$lib/stores/calendar';
 
   // #app-shell is the CSS grid container that sizes the sidebar/previews/
   // compose-document columns; it lives in app.html outside this component's
@@ -41,10 +43,17 @@
     // Fetches once — wait for the backend sidecar, or the sidebar keeps the
     // default name until a reload (§7).
     void backendReady().then(loadAssistantName);
+    // Timed reminders show a banner once due, even with the sidebar
+    // calendar hidden (PLAN_calendar.md §6).
+    void backendReady().then(() => {
+      void loadToday();
+      startReminderWatch();
+    });
   });
 
   onDestroy(() => {
     stopHealthPolling();
+    stopReminderWatch();
   });
 </script>
 
@@ -52,6 +61,7 @@
 
 <div class="main-column">
   <StatusBar />
+  <ReminderBanner />
   <main class="page-area">
     <slot />
   </main>

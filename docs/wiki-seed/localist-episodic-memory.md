@@ -4,12 +4,12 @@ title: How Localist remembers you between conversations (episodic memory)
 description: How Localist remembers things about you across conversations. Short typed facts (episodic memories) are taken from your chats, stored on your Mac, recalled when relevant, and listed in the Memory tab.
 tags: [localist, episodic-memory, memory, remember, user-profile]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-23
 ---
 
 An episodic memory is one short fact, not a transcript. Its type is a preference, correction,
-decision, workflow, project fact, completed task or naming rule, and it carries a confidence and
-its source.
+decision, workflow, project fact, completed task, naming rule or reminder, and it carries a
+confidence and its source.
 
 ## How memories are made
 
@@ -21,6 +21,10 @@ its source.
 - A new fact on the same subject **supersedes** the old one rather than duplicating it, and
   "forget that" retracts it. Writes that look like prompt injection, or that contain strings
   shaped like API keys, are refused.
+
+- **From the calendar:** every reminder or important date is also a memory, until the end of its
+  day (yearly dates never expire). Then it's listed as **Expired** and no longer recalled. See
+  [[localist-calendar]].
 
 ## How they're used
 

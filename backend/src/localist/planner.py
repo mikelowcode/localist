@@ -57,6 +57,8 @@ from . import session_files as _session_files
 from . import bm25 as _bm25
 from .builtin_docs import BUILTIN_DOC_TYPES
 from .setup_help import SETUP_CUE_RE, is_doc_command
+from . import calendar_chat as _calendar_chat
+from . import calendar_store as _calendar_store
 
 if TYPE_CHECKING:
     from .memory_manager import MemoryManager
@@ -174,6 +176,15 @@ class RoutingPlan:
         "generated"; empty means all three. Set only by Priority 2b and
         "/files"; ControllerAgent passes it to the dispatcher as
         context["list_files_kinds"].
+    calendar_action :
+        "save" or "list" for a calendar request (Priority 2-calendar, and
+        "/calendar" at Priority 0; PLAN_calendar.md Phase 3). ControllerAgent
+        answers it in code (calendar_chat.handle) with no inference, unless
+        a save names no date the code can read.
+    calendar_range :
+        For a list: "today" / "tomorrow" / "week" / "next_week" / "month" /
+        "day" / "default" (the next 7 days). Informational; the controller
+        works the dates out again from the instruction.
     """
     agent:          str
     fetch_episodic: bool
@@ -194,6 +205,10 @@ class RoutingPlan:
     # 2026-12-09 (PLAN_self_docs_wiki.md Phase 5): "/help" — answered from
     # the setup guide by setup_help.py, with no inference at all.
     setup_help:       bool       = False
+    # 2026-12-23 (PLAN_calendar.md Phase 3): a calendar save or list,
+    # answered in code by calendar_chat.
+    calendar_action:  str | None = None
+    calendar_range:   str | None = None
     # Corpus document types the RAG fetch is limited to; empty = all. Set
     # by the "questions about Localist" rule to the built-in docs.
     rag_doc_types:    tuple[str, ...] = ()
@@ -502,6 +517,9 @@ _GITHUB_RELEASE_KEYWORDS: frozenset[str] = frozenset({
 # what the files say (that stays with P3c/P4: "what pages link to X", "what
 # does my wiki say about Y").
 _LIST_FILES_ENV_VAR: str = "LOCALIST_LIST_FILES_ENABLED"
+# Priority 2-calendar (PLAN_calendar.md Phase 3): on unless set false.
+# "/calendar" ignores it.
+_CALENDAR_ENV_VAR: str = "LOCALIST_CALENDAR_ENABLED"
 
 _APOS = r"(?:'|’)"
 _LIST_FILES_NOUNS = r"(?:files?|pages?|documents?|docs|notes)"
@@ -1945,6 +1963,24 @@ class Planner:
         Returns a RoutingPlan or None if no match.
         """
         lowered_stripped = lowered.strip()
+        if (
+            lowered_stripped == _calendar_chat.SLASH_COMMAND
+            or lowered_stripped.startswith(_calendar_chat.SLASH_COMMAND + " ")
+        ):
+            # "/calendar [today|tomorrow|week|next week|month|<date>]" lists
+            # entries (PLAN_calendar.md). Ignores LOCALIST_CALENDAR_ENABLED,
+            # like "/files" ignores its flag.
+            intent = _calendar_chat.detect(lowered_stripped, _calendar_store.today())
+            logger.debug("Planner: Priority 0 matched — /calendar (range=%s).", intent.range)
+            return RoutingPlan(
+                agent              = "conversational_agent",
+                fetch_episodic     = False,
+                fetch_rag          = False,
+                priority           = 0,
+                tool_signal_source = "slash_command",
+                calendar_action    = "list",
+                calendar_range     = intent.range,
+            )
         if is_doc_command(lowered_stripped):
             logger.debug("Planner: Priority 0 matched — /help or /docs (built-in docs, no inference).")
             return RoutingPlan(
@@ -2099,6 +2135,15 @@ class Planner:
         # deterministic and ahead of memory commands; only reached when
         # Priority 1 did not already match)
         plan = self._priority1b_diff(instruction, lowered)
+        if plan is not None:
+            return plan
+
+        # Priority 2-calendar — save a reminder or list the calendar
+        # (PLAN_calendar.md Phase 3, 2026-12-23). Before P2 so "remember
+        # that my dentist appointment is Jan 5" becomes a calendar entry
+        # (which is also saved as a memory that expires); P2 keeps every
+        # memory command with no future date in it.
+        plan = self._priority2_calendar(lowered)
         if plan is not None:
             return plan
 
@@ -2407,6 +2452,44 @@ class Planner:
     # -----------------------------------------------------------------------
     # Priority 2 — Explicit memory command  (§4.2, Priority 2)
     # -----------------------------------------------------------------------
+
+    @staticmethod
+    def _calendar_enabled() -> bool:
+        """LOCALIST_CALENDAR_ENABLED, read at call time. Default ON."""
+        raw = os.environ.get(_CALENDAR_ENV_VAR, "true").strip().lower()
+        return raw not in ("false", "0", "no", "off")
+
+    def _priority2_calendar(self, lowered: str) -> RoutingPlan | None:
+        """
+        Priority 2-calendar — a request to save a reminder or important
+        date, or to see the calendar (calendar_chat.detect() holds the
+        wording rules). A memory command ("remember that…") counts as a save
+        only with a date that is today or later and no past-tense wording;
+        otherwise it is left to P2.
+
+        Returns None if LOCALIST_CALENDAR_ENABLED is off or nothing matches.
+        """
+        if not self._calendar_enabled():
+            return None
+        memory_signal = (
+            any(kw in lowered for kw in _MEMORY_KEYWORDS)
+            or _has_explicit_remember_signal(lowered)
+        )
+        intent = _calendar_chat.detect(lowered, _calendar_store.today(), memory_signal=memory_signal)
+        if intent is None:
+            return None
+        logger.debug(
+            "Planner: Priority 2-calendar matched (action=%s range=%s memory_signal=%s).",
+            intent.action, intent.range, memory_signal,
+        )
+        return RoutingPlan(
+            agent           = "conversational_agent",
+            fetch_episodic  = False,
+            fetch_rag       = False,
+            priority        = 2,
+            calendar_action = intent.action,
+            calendar_range  = intent.range,
+        )
 
     def _priority2_memory(self, lowered: str) -> RoutingPlan | None:
         """

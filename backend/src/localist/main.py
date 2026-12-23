@@ -146,7 +146,7 @@ from dataclasses import asdict
 from typing import Any, AsyncIterator, Literal
 
 import httpx
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool
@@ -162,6 +162,7 @@ from .builtin_docs import sync_builtin_docs
 from .context_profile import check_local_ram_headroom, profile_for
 from .controller_agent import ControllerAgent, TaskStatus, _MEMORY_MD_PATH
 from .conversational_agent import ConversationalAgent
+from . import calendar_store
 from . import github_watch
 from . import hacker_news
 from . import log_file
@@ -1124,10 +1125,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         sweep_result = await asyncio.to_thread(memory_manager.sweep_expired_memory)
         logger.info(
-            "Retention sweep at startup — chat_turns_deleted=%d episodes_retracted=%d",
+            "Retention sweep at startup — chat_turns_deleted=%d episodes_retracted=%d "
+            "episodes_expired=%d",
             sweep_result["chat_turns_deleted"], sweep_result["episodes_retracted"],
+            sweep_result["episodes_expired"],
         )
-        if sweep_result["episodes_retracted"] > 0:
+        if sweep_result["episodes_retracted"] > 0 or sweep_result["episodes_expired"] > 0:
             writer = EpisodicMemoryWriter(
                 db_path=memory_manager._db_path, memory_md_path=_memory_md_path(),
             )
@@ -1651,6 +1654,9 @@ class EpisodeItem(BaseModel):
     status:          str
     created_at:      float
     last_accessed:   float | None = None
+    # Schema v22 (PLAN_calendar.md §5): when a reminder's memory stops being
+    # live. None = never expires.
+    expires_at:      float | None = None
 
 class EpisodesResponse(BaseModel):
     """Response body for GET /memory/episodes."""
@@ -3118,9 +3124,12 @@ async def get_memory_episodes(
     Query parameters
     ----------------
     status          : "active" (default) | "pending" | "superseded" |
-                      "retracted" | "all". "pending" surfaces episodes
+                      "retracted" | "expired" | "all". "pending" surfaces episodes
                       staged by the episodic_write_approval gate awaiting
                       POST /memory/episodes/{id}/approve or .../reject.
+                      "expired" is reminder memories past their expires_at
+                      (PLAN_calendar.md §5), including active rows the
+                      startup sweep hasn't marked yet.
     project_context : filter by project context string
     episode_type    : filter by episode type
     task_id         : filter by originating task_id — the Episode Browsing
@@ -4928,6 +4937,184 @@ async def put_pinned_github_repos(
     await asyncio.to_thread(mm.set_pinned_github_repos, request.repos)
     repos = await asyncio.to_thread(mm.get_pinned_github_repos)
     return PinnedGithubReposResponse(repos=repos)
+
+
+# ---------------------------------------------------------------------------
+# Calendar (PLAN_calendar.md, Phase 1, 2026-12-23)
+#
+# The sidebar calendar's reminders and important dates. These endpoints are
+# the non-AI way in: the sidebar calls them directly, with no planner and no
+# model. Dates are local YYYY-MM-DD, times HH:MM (24-hour). Shape checks are
+# here; CalendarStore re-checks everything and its ValueErrors become 422s.
+# ---------------------------------------------------------------------------
+
+_CALENDAR_MONTH_RE = r"^\d{4}-(0[1-9]|1[0-2])$"
+
+
+class CalendarEntryCreateRequest(BaseModel):
+    """Body for POST /calendar."""
+    title:  str                              = Field(min_length=1, max_length=calendar_store.TITLE_MAX)
+    date:   str                              = Field(description="YYYY-MM-DD, local date")
+    time:   str | None                       = Field(default=None, description="HH:MM, 24-hour; omit for all day")
+    kind:   Literal["reminder", "date"]      = "reminder"
+    repeat: Literal["none", "yearly"]        = "none"
+    notes:  str | None                       = Field(default=None, max_length=calendar_store.NOTES_MAX)
+
+
+class CalendarEntryUpdateRequest(BaseModel):
+    """Body for PATCH /calendar/{id}. Only the fields sent change; "time":
+    null clears the time (all day)."""
+    title:  str | None                       = Field(default=None, min_length=1, max_length=calendar_store.TITLE_MAX)
+    date:   str | None                       = None
+    time:   str | None                       = None
+    kind:   Literal["reminder", "date"] | None = None
+    repeat: Literal["none", "yearly"] | None   = None
+    notes:  str | None                       = Field(default=None, max_length=calendar_store.NOTES_MAX)
+    done:   StrictBool | None                = None
+
+
+class CalendarEntryResponse(BaseModel):
+    id:         int
+    title:      str
+    date:       str
+    time:       str | None
+    kind:       str
+    repeat:     str
+    notes:      str | None
+    done:       bool
+    source:     str
+    task_id:    str | None
+    episode_id: int | None
+    created_at: float
+    updated_at: float
+    occurs_on:  str | None = Field(
+        default=None,
+        description="The day this occurrence falls on; differs from date only "
+                    "for a yearly entry shown in a later year.",
+    )
+
+
+class CalendarMonthResponse(BaseModel):
+    month:       str
+    today:       str
+    entries:     list[CalendarEntryResponse]
+    marked_days: list[str] = Field(description="Days in the month with at least one entry, for shading.")
+
+
+class CalendarUpcomingResponse(BaseModel):
+    start:   str
+    end:     str
+    entries: list[CalendarEntryResponse]
+
+
+class CalendarDeleteResponse(BaseModel):
+    deleted: bool
+    id:      int
+
+
+def _calendar_store() -> calendar_store.CalendarStore:
+    """A store that also keeps each entry as an expiring episodic memory
+    (PLAN_calendar.md §5), embedded with the active embedding source like
+    any other memory write."""
+    mm = _require_memory_manager()
+    writer = EpisodicMemoryWriter(
+        db_path        = mm._db_path,
+        embed_fn       = mm.embed_fn,
+        memory_md_path = _memory_md_path(),
+    )
+    return calendar_store.CalendarStore(mm._db_path, memory_writer=writer)
+
+
+@app.get(
+    "/calendar",
+    response_model = CalendarMonthResponse,
+    summary        = "Calendar entries for one month",
+)
+async def get_calendar_month(
+    month: str | None = Query(default=None, pattern=_CALENDAR_MONTH_RE, description="YYYY-MM; default this month"),
+) -> CalendarMonthResponse:
+    store = _calendar_store()
+    today = calendar_store.today()
+    year, mon = (int(month[:4]), int(month[5:])) if month else (today.year, today.month)
+    occurrences = await asyncio.to_thread(store.month, year, mon)
+    return CalendarMonthResponse(
+        month       = f"{year:04d}-{mon:02d}",
+        today       = today.isoformat(),
+        entries     = [CalendarEntryResponse(**o.to_dict()) for o in occurrences],
+        marked_days = sorted({o.occurs_on for o in occurrences}),
+    )
+
+
+@app.get(
+    "/calendar/upcoming",
+    response_model = CalendarUpcomingResponse,
+    summary        = "Not-done calendar entries from today on",
+)
+async def get_calendar_upcoming(
+    days: int = Query(default=7, ge=0, le=366),
+) -> CalendarUpcomingResponse:
+    store = _calendar_store()
+    start = calendar_store.today()
+    occurrences = await asyncio.to_thread(store.upcoming, start, days)
+    return CalendarUpcomingResponse(
+        start   = start.isoformat(),
+        end     = (start + datetime.timedelta(days=days)).isoformat(),
+        entries = [CalendarEntryResponse(**o.to_dict()) for o in occurrences],
+    )
+
+
+@app.post(
+    "/calendar",
+    response_model = CalendarEntryResponse,
+    status_code    = 201,
+    summary        = "Add a calendar entry",
+)
+async def post_calendar_entry(request: CalendarEntryCreateRequest) -> CalendarEntryResponse:
+    store = _calendar_store()
+    try:
+        entry = await asyncio.to_thread(
+            store.save_entry,
+            title=request.title, date=request.date, time=request.time,
+            kind=request.kind, repeat=request.repeat, notes=request.notes,
+            source="manual",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    return CalendarEntryResponse(**entry.to_dict())
+
+
+@app.patch(
+    "/calendar/{entry_id}",
+    response_model = CalendarEntryResponse,
+    summary        = "Change a calendar entry",
+)
+async def patch_calendar_entry(
+    entry_id: int, request: CalendarEntryUpdateRequest,
+) -> CalendarEntryResponse:
+    store = _calendar_store()
+    changes = request.model_dump(exclude_unset=True)
+    if changes.get("done", True) is None:
+        changes.pop("done")
+    try:
+        entry = await asyncio.to_thread(store.update_entry, entry_id, **changes)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    if entry is None:
+        raise HTTPException(status_code=404, detail=f"No calendar entry {entry_id}.")
+    return CalendarEntryResponse(**entry.to_dict())
+
+
+@app.delete(
+    "/calendar/{entry_id}",
+    response_model = CalendarDeleteResponse,
+    summary        = "Delete a calendar entry",
+)
+async def delete_calendar_entry(entry_id: int) -> CalendarDeleteResponse:
+    store = _calendar_store()
+    deleted = await asyncio.to_thread(store.delete_entry, entry_id)
+    if deleted is None:
+        raise HTTPException(status_code=404, detail=f"No calendar entry {entry_id}.")
+    return CalendarDeleteResponse(deleted=True, id=entry_id)
 
 
 @app.get(

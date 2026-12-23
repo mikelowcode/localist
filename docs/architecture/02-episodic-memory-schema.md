@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS episodes (
     status          TEXT    NOT NULL DEFAULT 'active',
     created_at      REAL    NOT NULL,
     last_accessed   REAL,
-    embedding       BLOB
+    embedding       BLOB,
+    expires_at      REAL            -- added in schema v22 (2026-12-23, §27.4)
 );
 
 CREATE INDEX IF NOT EXISTS idx_episodes_type_status
@@ -54,8 +55,9 @@ CREATE INDEX IF NOT EXISTS idx_episodes_project
 | `task_id` | TEXT | The `task_id` of the originating request. Nullable. |
 | `conversation_id` | TEXT | The originating conversation identifier. Nullable. |
 | `project_context` | TEXT | Scopes retrieval. e.g. `"localist"`, `"general"`. Nullable defaults to `"general"`. |
-| `status` | TEXT | `"active"` \| `"superseded"` \| `"retracted"`. See §2.5. |
+| `status` | TEXT | `"active"` \| `"pending"` \| `"superseded"` \| `"retracted"` \| `"expired"`. See §2.5. |
 | `created_at` | REAL | Unix timestamp (from `time.time()`). |
+| `expires_at` | REAL | Unix timestamp after which the row is no longer recalled, or NULL (never expires, every type but `reminder`). Set by the calendar (§27.4): the end of the entry's day; NULL for yearly entries. Added in schema v22. |
 | `last_accessed` | REAL | Updated on every retrieval. Enables LRU decay. Nullable until first access. |
 | `embedding` | BLOB | Optional 768-dim float vector, same encoding as `document_index`. Populated by `EpisodicMemoryWriter.insert()` whenever it holds an `embed_fn` (embeds `"{subject}. {content}"`). Nullable — rows written before embedding support existed, or written with no `embed_fn` available, fall back to keyword scoring in Mode 3 (§2.6) on a per-row basis. |
 
@@ -73,6 +75,7 @@ deliberate architectural decision, not an ad-hoc extraction choice.
 | `project_fact` | A durable fact about an ongoing project or its components. | `"oMLX 0.4.2 is the current inference runtime running Gemma 4B quantized"` |
 | `task_completion` | A task or milestone that has been reached. | `"File ingestion pipeline is functional end-to-end"` |
 | `naming_convention` | A naming or terminology rule that must be respected. | `"The local inference server is called oMLX, not OMLX or omlx"` |
+| `reminder` | A calendar entry, written only by `CalendarStore` (never by extraction), with `subject = "calendar:<entry id>"` and usually an `expires_at` (§2.14, §27.4). Added 2026-12-23. | `"Reminder: Call the dentist on Friday, January 8, 2027 at 3:00 PM."` |
 
 ### 2.5 Lifecycle Rules
 
@@ -84,6 +87,7 @@ Episodes are **never deleted**. The `status` field manages their lifecycle.
 | `pending` | Staged, unreviewed. **Not** eligible for injection, retrieval, or `MEMORY.md` — invisible to every retrieval mode in §2.6 until resolved. | Set on creation only when the write-approval gate is active for that write (§2.11); never a transition target. |
 | `superseded` | Replaced by a newer episode with the same `subject` and `episode_type`. | Set on the old record when a conflicting new **`active`** record is inserted, or when `reactivate()` restores an older retracted record for the same `(subject, episode_type)` over a currently-active one — a `pending` write does not supersede or get superseded by anything until it is approved (§2.11). |
 | `retracted` | Explicitly invalidated by user command, a `pending` write that was rejected, or expired by the global retention TTL sweep (`docs/architecture/20-episode-browsing-ui.md` §20.10). | Set directly; no new record required. Reversible via `reactivate()`, below. |
+| `expired` | A `reminder` whose day has passed, or that was ticked done in the calendar (§27.4). **Not** eligible for injection, retrieval, `MEMORY.md` or the graph. No Reactivate: unticking or re-dating the calendar entry writes a fresh `active` row instead. Added 2026-12-23. | `EpisodicMemoryWriter.expire_by_id()` when ticked done; `sweep_expired_memory()` at startup for any `active` row past `expires_at`. An `active` row past `expires_at` is already treated as expired by every read (the expiry rule below), so the stored status only has to catch up. |
 
 **Supersession rule:** When a new episode is inserted with `initial_status =
 'active'` and an `active` record with the same `subject` and `episode_type`
@@ -114,6 +118,14 @@ upsert). Frontend: `EpisodesPanel.svelte`'s new "Retracted" filter chip and
 a "Reactivate" button per card (`/memory` route only — the separate
 read-only `/episodes` browsing route, §20, only ever surfaces
 `status='active'` rows by design and is unaffected).
+
+**Expiry rule (2026-12-23).** Every read that returns only active rows also requires
+`_NOT_EXPIRED_SQL`: `(expires_at IS NULL OR expires_at > now)`. That covers `by_subject`,
+`by_recency`, `_score_all_active` (Mode 3, `best_match`), `get_by_ids` (Mode 4),
+`_write_memory_md`, `list_active_episode_texts` and `prune_inactive_episode_nodes`. So a reminder
+leaves the prompt the moment its day ends, mid-session, without waiting for the sweep.
+`list_episodes`/`count_episodes` (`_status_condition()`) list an active-but-past row under
+`expired`, not `active`. The global retention TTL (§20.10) still applies on top.
 
 **Retraction rule:** Explicit user commands (`"forget that"`,
 `"that's no longer true"`) trigger a retraction write. The record is marked
@@ -535,3 +547,14 @@ path by design, see §2.5's retraction note). `query_corpus()`'s retrieval
 cache persists `scored_by_embedding` per cached result so a cache hit
 doesn't silently lose the distinction.
 
+### 2.14 Expiring Reminder Memories (2026-12-23)
+
+Calendar entries (§27) are copied into episodic memory so ordinary chat can recall upcoming
+plans. Schema v22 adds `episodes.expires_at` (`_ensure_calendar_schema()`, also on the fresh-install
+and self-heal paths). It also adds the `reminder` type (`VALID_EPISODE_TYPES`; priority 7 in
+`_EPISODE_TYPE_PRIORITY`), the `expired` status (`VALID_STATUSES`),
+`insert(..., expires_at=None)`, and `EpisodicMemoryWriter.expire_by_id()`. That last one moves
+`active → expired` and sets `expires_at = min(existing, now)`. `sweep_expired_memory()` reports
+`episodes_expired`, and startup regenerates `MEMORY.md` when it or `episodes_retracted` is above
+0. `EpisodeItem` (`GET /memory/episodes`) carries `expires_at`, and `?status=expired` is accepted
+(§20.13). Pinned by `tests/memory/test_memory_manager.py::TestEpisodeExpiry`.

@@ -4,7 +4,7 @@ title: A tour of the Localist app and its Settings page
 description: What's where in the Localist app, and what's in the Settings page (General and Advanced tabs). Also Chat with the Live Feed, the Memory, Episodes and Files tabs, and Compose Mode.
 tags: [localist, user-interface, settings, compose-mode, sidebar]
 created: 2026-12-09
-updated: 2026-12-21
+updated: 2026-12-23
 ---
 
 ## Sidebar
@@ -15,6 +15,8 @@ updated: 2026-12-21
 - **Episodes:** search past conversations by meaning, and see which tools each turn used.
 - **Files:** your Wiki, Raw and Generated folders. Upload, view, ingest and delete files.
 - **Settings.**
+- **Calendar:** the month, with days that have a reminder or important date in bold blue. Click a
+  day to add, tick off or delete entries. See [[localist-calendar]].
 
 ## Chat view
 
@@ -33,7 +35,8 @@ skips it). A new chat starts with buttons too, "Daily news brief" first. Setting
 
 Runtime Backend, Chat Model (including Keep model loaded), Hybrid Inference — Ollama, Image
 Understanding, Assistant Name, Embedding & Memory (with Re-embed Memory), Data Retention,
-Suggested follow-ups, Streaming responses, Episodic write-approval, Theme, Font Size.
+Suggested follow-ups, Streaming responses, Episodic write-approval, Theme, Font Size, Calendar
+(show it in the sidebar; week starts on Sunday or Monday).
 
 ## Settings → Advanced
 
@@ -42,7 +45,7 @@ Daily News Brief, Backend Connection, Logs (Show logs), Version.
 
 ## Slash commands
 
-`/research`, `/wikipedia`, `/files`, `/chart` (source version only), `/help` (the setup
+`/research`, `/wikipedia`, `/files`, `/calendar`, `/chart` (source version only), `/help` (the setup
 guide) and `/docs` (how Localist works). `/help` and `/docs` work even with no model running.
 Every `/help` and `/docs` command in a reply is a link, and so is a link to a built-in page: click
 it to open that page. See [[localist-planner-routing]].

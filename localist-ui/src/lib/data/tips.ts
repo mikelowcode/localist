@@ -39,6 +39,13 @@ export const tips: Tip[] = [
 		description: 'Lists the files in your wiki, raw and generated folders (names, titles and dates). Add wiki, raw or generated to list one folder.'
 	},
 	{
+		id: 'slash-calendar',
+		category: 'slash-command',
+		trigger: '/calendar',
+		example: '/calendar week',
+		description: 'Lists your reminders and important dates for the next 7 days, with no model. Add today, tomorrow, week, next week or month for another range.'
+	},
+	{
 		id: 'slash-help',
 		category: 'slash-command',
 		trigger: '/help',
@@ -53,6 +60,14 @@ export const tips: Tip[] = [
 		description: 'Shows the built-in pages on how Localist works (routing, memory, documents, tools). Works even when no AI model is running. On its own, lists every page.'
 	},
 
+	// Calendar (PLAN_calendar.md, v0.2.1)
+	{
+		id: 'calendar-remind',
+		category: 'keyword',
+		trigger: 'remind me to … on Friday / save the date',
+		example: 'remind me to call the dentist on Friday at 3pm',
+		description: 'Saves it to the sidebar calendar straight away, with Undo. It is also remembered until its day has passed.'
+	},
 	// List files
 	{
 		id: 'list-files',

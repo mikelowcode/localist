@@ -2125,3 +2125,150 @@ class TestWikiMaintenanceLog:
 
         # Must not raise.
         wiki_maintenance_log.log_snapshot_pruned("some-page.v1.md", "/tmp/some-page.v1.md")
+
+
+# ---------------------------------------------------------------------------
+# Episode expiry (schema v22, PLAN_calendar.md §5, Phase 2)
+# ---------------------------------------------------------------------------
+
+class TestEpisodeExpiry:
+    """Episodes with an expires_at in the past stop being live memory at
+    once, in every active-only read, before any sweep runs."""
+
+    PAST = -60.0
+    FUTURE = 3600.0
+
+    def _insert(self, writer, subject, offset, episode_type="preference", content=None):
+        expires_at = None if offset is None else time.time() + offset
+        return writer.insert(
+            episode_type, subject, content or f"Dentist appointment note {subject}.",
+            "explicit", expires_at=expires_at,
+        )
+
+    def test_reminder_type_and_expired_status_exist(self):
+        from localist.memory_manager import VALID_STATUSES
+        assert "reminder" in VALID_EPISODE_TYPES
+        assert "expired" in VALID_STATUSES
+
+    def test_extractor_never_infers_reminder(self):
+        from localist.episodic_extractor import _infer_type_from_content
+        assert _infer_type_from_content("Reminder: call the dentist on Friday.") != "reminder"
+
+    def test_insert_stores_expires_at(self, writer, db_path):
+        expires = time.time() + 100
+        episode_id = writer.insert("reminder", "calendar:1", "Reminder: x.", "explicit", expires_at=expires)
+        assert _row(db_path, episode_id)["expires_at"] == pytest.approx(expires)
+
+    def test_insert_without_expires_at_is_null(self, writer, db_path):
+        episode_id = writer.insert("preference", "tea", "Prefers tea.", "explicit")
+        assert _row(db_path, episode_id)["expires_at"] is None
+
+    def test_by_subject_hides_expired(self, writer, reader):
+        self._insert(writer, "old", self.PAST)
+        self._insert(writer, "new", self.FUTURE)
+        self._insert(writer, "forever", None)
+        assert reader.by_subject("old") == []
+        assert [r.subject for r in reader.by_subject("new")] == ["new"]
+        assert [r.subject for r in reader.by_subject("forever")] == ["forever"]
+
+    def test_by_recency_hides_expired(self, writer, reader):
+        self._insert(writer, "old", self.PAST)
+        self._insert(writer, "new", self.FUTURE)
+        assert [r.subject for r in reader.by_recency()] == ["new"]
+
+    def test_similarity_and_best_match_hide_expired(self, writer, reader):
+        self._insert(writer, "old", self.PAST, content="Dentist appointment on Friday.")
+        assert reader.by_similarity("dentist appointment Friday") == []
+        assert reader.best_match("dentist appointment Friday", min_score=0.0) is None
+        self._insert(writer, "new", self.FUTURE, content="Dentist appointment on Monday.")
+        assert [r.subject for r in reader.by_similarity("dentist appointment")] == ["new"]
+
+    def test_get_by_ids_hides_expired(self, writer, reader):
+        old = self._insert(writer, "old", self.PAST)
+        new = self._insert(writer, "new", self.FUTURE)
+        assert [r.id for r in reader.get_by_ids([old, new])] == [new]
+
+    def test_list_and_count_treat_past_active_rows_as_expired(self, writer, mm):
+        old = self._insert(writer, "old", self.PAST)
+        new = self._insert(writer, "new", self.FUTURE)
+
+        active = mm.list_episodes(status="active")
+        assert [r["id"] for r in active] == [new]
+        assert active[0]["expires_at"] is not None
+        assert mm.count_episodes(status="active") == 1
+
+        expired = mm.list_episodes(status="expired")
+        assert [(r["id"], r["status"]) for r in expired] == [(old, "expired")]
+        assert mm.count_episodes(status="expired") == 1
+
+        everything = {r["id"]: r["status"] for r in mm.list_episodes(status="all")}
+        assert everything == {old: "expired", new: "active"}
+
+    def test_list_active_episode_texts_hides_expired(self, writer, mm):
+        self._insert(writer, "old", self.PAST)
+        new = self._insert(writer, "new", self.FUTURE)
+        assert [row[0] for row in mm.list_active_episode_texts()] == [new]
+
+    def test_prune_removes_graph_node_of_expired_episode(self, writer, mm):
+        old = self._insert(writer, "old", self.PAST)
+        new = self._insert(writer, "new", self.FUTURE)
+        mm.upsert_graph_node_for_episode(old, "old")
+        mm.upsert_graph_node_for_episode(new, "new")
+        assert mm.prune_inactive_episode_nodes() == [old]
+
+    def test_memory_md_leaves_out_expired(self, db_path, tmp_path):
+        md_path = tmp_path / "MEMORY.md"
+        writer = EpisodicMemoryWriter(db_path=db_path, memory_md_path=md_path)
+        self._insert(writer, "old", self.PAST, content="Gone already.")
+        self._insert(writer, "new", self.FUTURE, content="Still coming up.")
+        text = md_path.read_text()
+        assert "Still coming up." in text
+        assert "Gone already." not in text
+
+    def test_sweep_marks_passed_rows_expired_only(self, writer, mm, db_path):
+        old = self._insert(writer, "old", self.PAST)
+        new = self._insert(writer, "new", self.FUTURE)
+        forever = self._insert(writer, "forever", None)
+
+        result = mm.sweep_expired_memory()
+
+        assert result["episodes_expired"] == 1
+        assert _row(db_path, old)["status"] == "expired"
+        assert _row(db_path, new)["status"] == "active"
+        assert _row(db_path, forever)["status"] == "active"
+        assert mm.sweep_expired_memory()["episodes_expired"] == 0
+
+    def test_expire_by_id(self, writer, db_path):
+        episode_id = self._insert(writer, "new", self.FUTURE)
+        before = time.time()
+        assert writer.expire_by_id(episode_id) == 1
+        row = _row(db_path, episode_id)
+        assert row["status"] == "expired"
+        assert before - 1 <= row["expires_at"] <= time.time() + 1
+        assert writer.expire_by_id(episode_id) == 0
+
+    def test_expire_by_id_keeps_an_earlier_expiry(self, writer, db_path):
+        episode_id = self._insert(writer, "old", self.PAST)
+        earlier = _row(db_path, episode_id)["expires_at"]
+        assert writer.expire_by_id(episode_id) == 1
+        assert _row(db_path, episode_id)["expires_at"] == earlier
+
+    def test_expire_by_id_ignores_missing_and_retracted(self, writer):
+        episode_id = self._insert(writer, "x", None)
+        writer.retract_by_id(episode_id)
+        assert writer.expire_by_id(episode_id) == 0
+        assert writer.expire_by_id(99999) == 0
+
+    def test_expired_rows_cannot_be_reactivated(self, writer, db_path):
+        episode_id = self._insert(writer, "x", self.FUTURE)
+        writer.expire_by_id(episode_id)
+        assert writer.reactivate(episode_id) == 0
+        assert _row(db_path, episode_id)["status"] == "expired"
+
+    def test_same_subject_insert_supersedes_expired_by_time_row(self, writer, db_path):
+        # An entry moved from a past date to a future one: the old memory,
+        # still stored as active but already past, is superseded.
+        old = writer.insert("reminder", "calendar:7", "Old.", "explicit", expires_at=time.time() - 60)
+        new = writer.insert("reminder", "calendar:7", "New.", "explicit", expires_at=time.time() + 60)
+        assert _row(db_path, old)["status"] == "superseded"
+        assert _row(db_path, new)["status"] == "active"

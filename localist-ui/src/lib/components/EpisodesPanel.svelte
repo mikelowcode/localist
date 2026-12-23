@@ -53,6 +53,18 @@
     loadEpisodes({ typeFilter: '', statusFilter: 'superseded', offset: 0 });
   }
 
+  // Calendar reminders whose day has passed (PLAN_calendar.md §5). No
+  // Reactivate here: change the date in the calendar instead.
+  function applyExpiredFilter() {
+    typeFilter = '';
+    statusFilter = 'expired';
+    loadEpisodes({ typeFilter: '', statusFilter: 'expired', offset: 0 });
+  }
+
+  function formatExpiry(ts: number): string {
+    return new Date(ts * 1000).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+
   // Distinct from the type-chip row's "All" button above (which means "all
   // *types*, active status only") — this is the one view that actually
   // shows every episode regardless of status, matching the allEpisodesTotal
@@ -192,6 +204,12 @@
       on:click={applySupersededFilter}
     >Superseded</button>
     <button
+      class="filter-chip filter-chip-expired"
+      class:active={statusFilter === 'expired'}
+      on:click={applyExpiredFilter}
+      title="Calendar reminders whose day has passed"
+    >Expired</button>
+    <button
       class="filter-chip filter-chip-everything"
       class:active={statusFilter === 'all'}
       on:click={applyEverythingFilter}
@@ -247,6 +265,11 @@
             <span class="meta-item meta-source" title={ep.source}>
               via {ep.source}
             </span>
+            {#if ep.status === 'expired'}
+              <span class="meta-item" title="Its day has passed; no longer recalled">expired</span>
+            {:else if ep.expires_at}
+              <span class="meta-item" title="Recalled until the end of this day">expires {formatExpiry(ep.expires_at)}</span>
+            {/if}
           </div>
           {#if ep.status === 'pending'}
             <div class="episode-actions">

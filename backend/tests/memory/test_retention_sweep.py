@@ -74,7 +74,7 @@ class TestSweepNoPreset:
 
         result = mm.sweep_expired_memory()
 
-        assert result == {"chat_turns_deleted": 0, "episodes_retracted": 0}
+        assert result == {"chat_turns_deleted": 0, "episodes_retracted": 0, "episodes_expired": 0}
         assert mm.count_episodes(status="active") == 1
         conn = sqlite3.connect(str(mm._db_path))
         assert conn.execute("SELECT COUNT(*) FROM chat_turns").fetchone()[0] == 1
@@ -89,7 +89,7 @@ class TestSweepNoPreset:
 
         result = mm.sweep_expired_memory()
 
-        assert result == {"chat_turns_deleted": 0, "episodes_retracted": 0}
+        assert result == {"chat_turns_deleted": 0, "episodes_retracted": 0, "episodes_expired": 0}
         assert mm.count_episodes(status="active") == 1
 
 
@@ -111,7 +111,7 @@ class TestSweepEnforcement:
         mm.set_episode_retention_preset("7d")
         result = mm.sweep_expired_memory()
 
-        assert result == {"chat_turns_deleted": 1, "episodes_retracted": 1}
+        assert result == {"chat_turns_deleted": 1, "episodes_retracted": 1, "episodes_expired": 0}
 
         conn = sqlite3.connect(str(mm._db_path))
         remaining_turn_ids = {
@@ -134,7 +134,7 @@ class TestSweepEnforcement:
         mm.set_episode_retention_preset("7d")
         result = mm.sweep_expired_memory()
 
-        assert result == {"chat_turns_deleted": 0, "episodes_retracted": 0}
+        assert result == {"chat_turns_deleted": 0, "episodes_retracted": 0, "episodes_expired": 0}
 
     def test_sweep_is_idempotent(self, mm):
         old = time.time() - 8 * 86400
@@ -146,8 +146,8 @@ class TestSweepEnforcement:
         first  = mm.sweep_expired_memory()
         second = mm.sweep_expired_memory()
 
-        assert first  == {"chat_turns_deleted": 1, "episodes_retracted": 1}
-        assert second == {"chat_turns_deleted": 0, "episodes_retracted": 0}
+        assert first  == {"chat_turns_deleted": 1, "episodes_retracted": 1, "episodes_expired": 0}
+        assert second == {"chat_turns_deleted": 0, "episodes_retracted": 0, "episodes_expired": 0}
 
 
 class TestPresetsAreIndependent:
@@ -166,7 +166,7 @@ class TestPresetsAreIndependent:
         mm.set_retention_preset("7d")  # episode preset left at its "forever" default
         result = mm.sweep_expired_memory()
 
-        assert result == {"chat_turns_deleted": 1, "episodes_retracted": 0}
+        assert result == {"chat_turns_deleted": 1, "episodes_retracted": 0, "episodes_expired": 0}
         assert mm.count_episodes(status="active") == 1
         active_ids = {row["id"] for row in mm.list_episodes(status="active")}
         assert active_ids == {old_ep_id}
@@ -179,7 +179,7 @@ class TestPresetsAreIndependent:
         mm.set_episode_retention_preset("7d")  # chat preset left unset ("forever" behavior)
         result = mm.sweep_expired_memory()
 
-        assert result == {"chat_turns_deleted": 0, "episodes_retracted": 1}
+        assert result == {"chat_turns_deleted": 0, "episodes_retracted": 1, "episodes_expired": 0}
         conn = sqlite3.connect(str(mm._db_path))
         remaining_turn_ids = {
             r[0] for r in conn.execute("SELECT id FROM chat_turns").fetchall()
@@ -198,7 +198,7 @@ class TestPresetsAreIndependent:
         mm.set_episode_retention_preset("90d")
         result = mm.sweep_expired_memory()
 
-        assert result == {"chat_turns_deleted": 1, "episodes_retracted": 0}
+        assert result == {"chat_turns_deleted": 1, "episodes_retracted": 0, "episodes_expired": 0}
         assert mm.count_episodes(status="active") == 1
         assert {row["id"] for row in mm.list_episodes(status="active")} == {old_ep_id}
 

@@ -153,7 +153,16 @@ logger = logging.getLogger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 
-_SCHEMA_VERSION   = 21         # increment when schema changes require migration
+_SCHEMA_VERSION   = 22         # increment when schema changes require migration
+
+# An episode whose expires_at (schema v22, PLAN_calendar.md) has passed is
+# no longer live memory, even before the startup sweep sets its status to
+# 'expired'. Every active-only read adds this, so a reminder's memory stops
+# reaching prompts, MEMORY.md and the graph the moment its day ends. Uses
+# SQLite's own clock so no caller has to pass "now". Whole seconds are fine
+# here: expiry is end-of-day.
+_NOT_EXPIRED_SQL = "(expires_at IS NULL OR expires_at > CAST(strftime('%s', 'now') AS REAL))"
+_IS_EXPIRED_SQL  = "(expires_at IS NOT NULL AND expires_at <= CAST(strftime('%s', 'now') AS REAL))"
 _EMBEDDING_DIM    = 768        # EmbeddingGemma-300M-4bit output dimension
 _EMBEDDING_FORMAT = ">768f"    # big-endian float32 × 768
 
@@ -469,6 +478,60 @@ def _ensure_rag_floor_column(conn: sqlite3.Connection) -> None:
     cols = {c[1] for c in conn.execute("PRAGMA table_info(embedding_model_thresholds)").fetchall()}
     if "rag_source_floor" not in cols:
         conn.execute("ALTER TABLE embedding_model_thresholds ADD COLUMN rag_source_floor REAL")
+
+
+def _ensure_calendar_schema(conn: sqlite3.Connection) -> None:
+    """Create calendar_entries and add episodes.expires_at (schema v22,
+    PLAN_calendar.md). Idempotent; doesn't commit.
+
+    calendar_entries holds the sidebar calendar's reminders and important
+    dates. `date` is a local wall-clock YYYY-MM-DD and `time` an optional
+    HH:MM, with no time zone conversion. `episode_id` links the entry to the
+    episodic memory written for it (Phase 2). episodes.expires_at (epoch
+    seconds, NULL = never) lets a reminder's memory expire at the end of its
+    day without waiting for the startup retention sweep.
+    """
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS calendar_entries (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            title       TEXT    NOT NULL,
+            date        TEXT    NOT NULL,
+            time        TEXT,
+            kind        TEXT    NOT NULL DEFAULT 'reminder'
+                                CHECK (kind IN ('reminder', 'date')),
+            repeat      TEXT    NOT NULL DEFAULT 'none'
+                                CHECK (repeat IN ('none', 'yearly')),
+            notes       TEXT,
+            done        INTEGER NOT NULL DEFAULT 0,
+            source      TEXT    NOT NULL DEFAULT 'manual'
+                                CHECK (source IN ('manual', 'chat')),
+            task_id     TEXT,
+            episode_id  INTEGER,
+            created_at  REAL    NOT NULL,
+            updated_at  REAL    NOT NULL
+        )
+    """)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_calendar_date ON calendar_entries (date)"
+    )
+    tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'"
+    ).fetchall()}
+    if "episodes" in tables:
+        cols = {c[1] for c in conn.execute("PRAGMA table_info(episodes)").fetchall()}
+        if "expires_at" not in cols:
+            conn.execute("ALTER TABLE episodes ADD COLUMN expires_at REAL")
+def _status_condition(status: str) -> str:
+    """WHERE fragment for list_episodes()/count_episodes()'s status filter.
+    "active" leaves out active rows past their expires_at; "expired" takes
+    them in. Any other status binds one "?" parameter."""
+    if status == "active":
+        return f"(status = 'active' AND {_NOT_EXPIRED_SQL})"
+    if status == "expired":
+        return f"(status = 'expired' OR (status = 'active' AND {_IS_EXPIRED_SQL}))"
+    return "status = ?"
+
+
 class MemoryManager:
     """
     SQLite-backed persistent memory for Localist.
@@ -843,6 +906,7 @@ class MemoryManager:
                     """)
 
                     _ensure_embedding_archive_schema(conn)
+                    _ensure_calendar_schema(conn)
                     conn.execute(
                         "INSERT INTO schema_version (version) VALUES (?)",
                         (_SCHEMA_VERSION,),
@@ -1013,6 +1077,11 @@ class MemoryManager:
                 # Same self-heal, same rationale, for
                 # embedding_model_thresholds.rag_source_floor (schema v21).
                 _ensure_rag_floor_column(conn)
+                conn.commit()
+
+                # Same self-heal, same rationale, for calendar_entries and
+                # episodes.expires_at (schema v22, PLAN_calendar.md).
+                _ensure_calendar_schema(conn)
                 conn.commit()
             finally:
                 conn.close()
@@ -1368,6 +1437,15 @@ class MemoryManager:
                 "time it becomes active."
             )
             _ensure_rag_floor_column(conn)
+
+        if from_version < 22:
+            logger.info(
+                "Applying migration v21→v22: adding calendar_entries (sidebar "
+                "calendar, PLAN_calendar.md) and episodes.expires_at (reminder "
+                "memories that expire). expires_at is NULL for existing "
+                "episodes, which keeps them exactly as before."
+            )
+            _ensure_calendar_schema(conn)
 
         conn.execute(
             "UPDATE schema_version SET version = ?", (_SCHEMA_VERSION,)
@@ -3069,14 +3147,21 @@ class MemoryManager:
         EpisodicMemoryWriter (a separate class; see approve()/reject() in
         main.py for the same split), which this method has no reference to.
         Callers should invoke EpisodicMemoryWriter(...).regenerate_memory_md()
-        afterward when episodes_retracted > 0 (main.py's lifespan() does this
-        for the startup sweep).
+        afterward when episodes_retracted or episodes_expired > 0 (main.py's
+        lifespan() does this for the startup sweep).
+
+        First, independently of either preset, active episodes past their
+        own expires_at (schema v22: calendar reminders, PLAN_calendar.md §5)
+        are set to status='expired' and counted in episodes_expired. Reads
+        already leave those rows out before this runs; this only makes the
+        stored status agree.
         """
         chat_preset    = self.get_retention_preset()
         episode_preset = self.get_episode_retention_preset()
 
         chat_turns_deleted = 0
         episodes_retracted = 0
+        episodes_expired = 0
         expired_attachment_ids: list[str] = []
 
         with self._lock:
@@ -3090,6 +3175,19 @@ class MemoryManager:
                     chat_turns_deleted = conn.execute(
                         "DELETE FROM chat_turns WHERE created_at < ?", (chat_cutoff,)
                     ).rowcount
+
+                # Reminder memories past their expires_at (schema v22,
+                # PLAN_calendar.md §5). Reads already leave them out; this
+                # makes the stored status say so. Before the retention step,
+                # which only touches 'active' rows.
+                episodes_expired = conn.execute(
+                    f"""
+                    UPDATE episodes
+                    SET    status = 'expired'
+                    WHERE  status = 'active'
+                      AND  {_IS_EXPIRED_SQL}
+                    """
+                ).rowcount
 
                 if episode_preset != "forever":
                     episode_cutoff = time.time() - _RETENTION_PRESET_SECONDS[episode_preset]
@@ -3106,8 +3204,9 @@ class MemoryManager:
                 conn.commit()
                 logger.info(
                     "sweep_expired_memory: chat_preset=%r episode_preset=%r "
-                    "chat_turns_deleted=%d episodes_retracted=%d.",
+                    "chat_turns_deleted=%d episodes_retracted=%d episodes_expired=%d.",
                     chat_preset, episode_preset, chat_turns_deleted, episodes_retracted,
+                    episodes_expired,
                 )
             finally:
                 conn.close()
@@ -3117,6 +3216,7 @@ class MemoryManager:
         return {
             "chat_turns_deleted": chat_turns_deleted,
             "episodes_retracted": episodes_retracted,
+            "episodes_expired":   episodes_expired,
         }
 
     # -----------------------------------------------------------------------
@@ -3962,7 +4062,7 @@ class MemoryManager:
                 ).fetchall()
                 active = {
                     row["id"] for row in conn.execute(
-                        "SELECT id FROM episodes WHERE status = 'active'"
+                        f"SELECT id FROM episodes WHERE status = 'active' AND {_NOT_EXPIRED_SQL}"
                     ).fetchall()
                 }
                 gone: list[tuple[int, int | None]] = []
@@ -3992,7 +4092,7 @@ class MemoryManager:
             try:
                 rows = conn.execute(
                     "SELECT id, subject, content FROM episodes WHERE status = 'active' "
-                    "ORDER BY id"
+                    f"AND {_NOT_EXPIRED_SQL} ORDER BY id"
                 ).fetchall()
             finally:
                 conn.close()
@@ -4669,8 +4769,11 @@ class MemoryManager:
         Parameters
         ----------
         status :
-            Filter by status column. "active" | "retracted" | "all".
-            "all" returns every status.
+            Filter by status column. "active" | "pending" | "superseded" |
+            "retracted" | "expired" | "all". "all" returns every status.
+            An active row whose expires_at has passed counts (and is
+            returned) as "expired", even before the startup sweep has set
+            its stored status (PLAN_calendar.md §5).
         project_context :
             Optional filter by project_context column.
         episode_type :
@@ -4692,8 +4795,9 @@ class MemoryManager:
         params: list = []
 
         if status != "all":
-            conditions.append("status = ?")
-            params.append(status)
+            conditions.append(_status_condition(status))
+            if status not in ("active", "expired"):
+                params.append(status)
         if project_context is not None:
             conditions.append("project_context = ?")
             params.append(project_context)
@@ -4707,8 +4811,10 @@ class MemoryManager:
         where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
         sql = f"""
             SELECT id, episode_type, subject, content, confidence,
-                   source, task_id, project_context, status,
-                   created_at, last_accessed
+                   source, task_id, project_context,
+                   CASE WHEN status = 'active' AND {_IS_EXPIRED_SQL}
+                        THEN 'expired' ELSE status END AS status,
+                   created_at, last_accessed, expires_at
             FROM episodes
             {where}
             ORDER BY created_at DESC
@@ -4755,8 +4861,9 @@ class MemoryManager:
         params: list = []
 
         if status != "all":
-            conditions.append("status = ?")
-            params.append(status)
+            conditions.append(_status_condition(status))
+            if status not in ("active", "expired"):
+                params.append(status)
         if project_context is not None:
             conditions.append("project_context = ?")
             params.append(project_context)
@@ -4796,6 +4903,11 @@ VALID_EPISODE_TYPES: frozenset[str] = frozenset({
     "project_fact",
     "task_completion",
     "naming_convention",
+    # A calendar entry's memory (PLAN_calendar.md §5). Written only by
+    # calendar_store.CalendarStore, never inferred by the extractor
+    # (_infer_type_from_content() has no path to it), with subject
+    # "calendar:<entry id>" and, for one-off entries, an expires_at.
+    "reminder",
 })
 
 VALID_SOURCES: frozenset[str] = frozenset({
@@ -4808,6 +4920,10 @@ VALID_SOURCES: frozenset[str] = frozenset({
 #   pending   -> retracted  (EpisodicMemoryWriter.reject())
 #   active    -> superseded (insert() superseding an older same-subject row)
 #   active    -> retracted  (retract() / retract_by_id())
+#   active    -> expired    (expires_at passed: sweep_expired_memory(), or
+#                            expire_by_id() when a calendar entry is ticked
+#                            done; PLAN_calendar.md). Never reactivated: a
+#                            reminder ticked undone gets a new episode.
 # "pending" is a staged, not-yet-real episode written when a caller (e.g.
 # process_implicit_extraction() under episodic_write_approval) wants a
 # model-inferred write to wait for manual review before it becomes live
@@ -4820,6 +4936,7 @@ VALID_STATUSES: frozenset[str] = frozenset({
     "pending",
     "superseded",
     "retracted",
+    "expired",
 })
 
 
@@ -4931,9 +5048,16 @@ class EpisodicMemoryWriter:
         conversation_id: str | None = None,
         project_context: str | None = "general",
         initial_status:  str        = "active",
+        expires_at:      float | None = None,
     ) -> int | None:
         """
         Insert a new episode, active by default.
+
+        `expires_at` (epoch seconds, schema v22) makes the episode stop
+        being live memory at that moment: every active-only read filters it
+        out (_NOT_EXPIRED_SQL) and the next startup sweep marks it
+        'expired'. None (the default) never expires. Used for calendar
+        reminders (PLAN_calendar.md §5).
 
         If an active record with the same (subject, episode_type) already
         exists, it is marked 'superseded' before the new record is inserted.
@@ -5061,12 +5185,12 @@ class EpisodicMemoryWriter:
                     INSERT INTO episodes
                         (episode_type, subject, content, confidence, source,
                          task_id, conversation_id, project_context,
-                         status, created_at, embedding)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         status, created_at, embedding, expires_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (episode_type, subject, content, confidence, source,
                      task_id, conversation_id, project_context, initial_status,
-                     now, embedding_blob),
+                     now, embedding_blob, expires_at),
                 )
                 row_id = cursor.lastrowid
                 conn.commit()
@@ -5172,6 +5296,38 @@ class EpisodicMemoryWriter:
                     "retract_by_id: retracted %d episode(s) for id=%d.",
                     count, episode_id,
                 )
+                if count:
+                    self._write_memory_md(conn)
+                return count
+            finally:
+                conn.close()
+
+    def expire_by_id(self, episode_id: int) -> int:
+        """
+        Mark an active episode 'expired' now, and stamp expires_at with the
+        current time if it was later or unset. Used when a calendar entry is
+        ticked done (PLAN_calendar.md §5): the reminder has served its
+        purpose. Returns 1 if a row changed, 0 if the id doesn't exist or
+        isn't active.
+        """
+        now = time.time()
+        with self._lock:
+            conn = self._connect()
+            try:
+                count = conn.execute(
+                    """
+                    UPDATE episodes
+                    SET    status     = 'expired',
+                           expires_at = CASE
+                               WHEN expires_at IS NULL OR expires_at > ? THEN ?
+                               ELSE expires_at END
+                    WHERE  id     = ?
+                      AND  status = 'active'
+                    """,
+                    (now, now, episode_id),
+                ).rowcount
+                conn.commit()
+                logger.info("expire_by_id: expired %d episode(s) for id=%d.", count, episode_id)
                 if count:
                     self._write_memory_md(conn)
                 return count
@@ -5406,9 +5562,10 @@ class EpisodicMemoryWriter:
 
         try:
             rows = conn.execute(
-                """
+                f"""
                 SELECT * FROM episodes
                 WHERE  status = 'active'
+                  AND  {_NOT_EXPIRED_SQL}
                 ORDER  BY created_at DESC
                 """
             ).fetchall()
@@ -5617,10 +5774,11 @@ class EpisodicMemoryReader:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT * FROM episodes
                     WHERE  subject = ?
                       AND  status  = 'active'
+                      AND  {_NOT_EXPIRED_SQL}
                     ORDER  BY confidence DESC, created_at DESC
                     LIMIT  5
                     """,
@@ -5668,6 +5826,7 @@ class EpisodicMemoryReader:
                     SELECT * FROM episodes
                     WHERE  episode_type IN ({placeholders})
                       AND  status          = 'active'
+                      AND  {_NOT_EXPIRED_SQL}
                       AND  project_context = ?
                     ORDER  BY last_accessed DESC, confidence DESC
                     LIMIT  5
@@ -5745,9 +5904,10 @@ class EpisodicMemoryReader:
             conn = self._connect()
             try:
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT * FROM episodes
                     WHERE  status = 'active'
+                      AND  {_NOT_EXPIRED_SQL}
                     """
                 ).fetchall()
 
@@ -5955,6 +6115,7 @@ class EpisodicMemoryReader:
                     SELECT * FROM episodes
                     WHERE  id IN ({placeholders})
                       AND  status = 'active'
+                      AND  {_NOT_EXPIRED_SQL}
                     """,
                     ids,
                 ).fetchall()
@@ -6154,6 +6315,7 @@ _EPISODE_TYPE_PRIORITY: dict[str, int] = {
     "project_fact":      4,
     "naming_convention": 5,
     "task_completion":   6,
+    "reminder":          7,
 }
 
 # Approximation: one token ≈ 4 characters (conservative for English prose).

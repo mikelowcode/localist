@@ -8,6 +8,13 @@ What changed in each version of Localist, newest first. Download the app from th
 > exact tag, even under that version's heading, or it is left out of the notes. See
 > [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
+## v0.2.1
+
+- **A calendar in the sidebar** (v0.2.1): a small month calendar now sits under Settings. Days with a reminder or important date show their number in bold blue, and today has a box. Click a day to add a reminder or an important date (with an optional time, and "Repeats every year" for birthdays), tick it off, or delete it. No AI is involved. Settings → General → Calendar hides it or starts the week on Monday.
+- **Save reminders by asking** (v0.2.1): "Remind me to call the dentist on Friday at 3pm", "Save the date: Sam's birthday is March 4" or "Add the team lunch to my calendar for tomorrow" saves straight away, and a card under the reply has **Undo**. Localist reads the date itself, so it's instant. Only for a date it can't read, like "the week after Thanksgiving", does it ask the model once, and it asks you for a date rather than guess. "What's on my calendar this week?" or `/calendar` lists what's coming.
+- **Reminders are remembered until their day has passed** (v0.2.1): every calendar entry is also a memory, so "what am I doing on Friday?" works in any conversation. After its day, the memory is marked **Expired** in the Memory tab and is no longer recalled. Yearly dates never expire, and deleting an entry removes its memory.
+- **A reminder bar when it's due** (v0.2.1): a reminder with a time shows a bar above the chat at that time, with Done and Dismiss. It only appears while Localist is open; there are no Mac notifications and no Apple Calendar sync yet.
+
 ## v0.2.0
 
 v0.1.11 and v0.1.12 were not published on their own; their changes (below) reach users with v0.2.0, and its release notes sum them up.

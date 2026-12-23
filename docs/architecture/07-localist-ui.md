@@ -2063,3 +2063,46 @@ lines and `MarkdownRenderer.svelte` made lists only from `-`, `*` and `+`. "•"
 ends a paragraph), in every reply. New built-in pages `localist-daily-news-brief` and
 `localist-follow-up-suggestions` (§26) explain both features.
 
+
+### 7.44 Sidebar Calendar, Reminder Banner and the Chat Card (2026-12-23)
+
+PLAN_calendar.md Phase 4; full design in §27. Ships in v0.2.1.
+
+- **`CalendarPanel.svelte`** sits in `Sidebar.svelte` between `</nav>` and the Tips panel, inside
+  `{#if $calendarVisible}`. It has a header (collapse chevron, month name → today, ‹ ›), a
+  weekday row that follows `weekStart`, and a 7-column grid at 180–320 px.
+  - **Marked days:** the number in bold `--accent`, faded (0.55) when every entry that day is done.
+  - **Today:** the only day with a box (1 px `--accent` border). The open day gets `--bg-active`
+    and past days `--text-tertiary`.
+  - First built with marked days as an `--accent-mid` filled box. The user found it read as a
+    second "today", so on 2026-12-23 only today keeps a box.
+  - Below the grid: the "Today: N reminders" line, and a day panel with tick-done, delete and the
+    Add form (title, `<input type="time">`, Reminder / Important date, Repeats every year).
+  - It loads on `backendReady()`.
+- **`stores/calendar.ts`** holds:
+  - the `/api/calendar` calls, which refetch the month and today's list after every change;
+  - local-date helpers (never `toISOString()`, which is UTC);
+  - the persisted `calendarVisible`, `calendarCollapsed` and `weekStart` stores;
+  - the reminder watcher (`startReminderWatch()`): a 30 s check, a 5 min refresh, and a refresh at
+    midnight; dismissed reminders are kept per day in `localist-calendar-dismissed`.
+- **`ReminderBanner.svelte`** goes in `+layout.svelte` under `StatusBar`. The layout loads today's
+  entries and starts the watcher on `backendReady()`, so the banner works with the sidebar
+  calendar hidden.
+- **Chat.** `tasks.ts` types `metadata.calendar` (`CalendarChatMeta`) and calls `refreshCalendar()`
+  on a `done` event whose `calendar.changed` is true. `ChatPanel.svelte` labels routes
+  `calendar_save`/`calendar_list` as "P2 · Calendar", or "P0 · /calendar" at priority 0. It shows
+  `CalendarSavedCard.svelte` under a reply whose `calendar.action` is `saved`. The card's Undo
+  calls `deleteEntry()`, which returns `'missing'` on a 404 ("Already removed").
+- **Settings → General → Calendar** (after Font Size): a "Show calendar in sidebar" switch and a
+  "Week starts on" segmented control. Both are kept in localStorage.
+
+*Checked (2026-12-23).* `npm run check` clean. With the backend and the Vite dev server running,
+every call went through the `/api` proxy against the real DB:
+
+- sidebar add: the day was marked, the today line appeared, and the memory expires at 23:59:59;
+- done → the memory moved under Expired; delete 200, then 404;
+- a chat save reached the done event and `/chat/history`;
+- `/calendar` and "what's on my calendar this week?" both listed it;
+- Undo cleared the mark and retracted the memory.
+
+The user checked the screens in the dev app and approved, after the marked-day style change above.

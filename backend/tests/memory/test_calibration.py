@@ -447,7 +447,7 @@ class TestRagFloorStorage:
 
         from localist.memory_manager import _SCHEMA_VERSION
         conn = sqlite3.connect(str(path))
-        assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == _SCHEMA_VERSION == 21
+        assert conn.execute("SELECT version FROM schema_version").fetchone()[0] == _SCHEMA_VERSION
         conn.close()
         assert mm.get_calibrated_thresholds("m") == {"profile_fact_threshold": 0.7}
         assert mm.get_calibration_version("m") == 2   # stale vs CALIBRATION_VERSION 3

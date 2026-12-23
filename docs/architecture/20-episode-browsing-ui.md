@@ -344,3 +344,17 @@ against the live, real `localist_memory.db` that migration preserved the existin
 exactly, added `episode_eviction_preset='forever'` with no data loss, and that `PUT
 /settings/retention` with only one field genuinely leaves the other untouched (round-tripped
 episodes to `90d` and back to `forever` without disturbing the `30d` chat value throughout).
+
+### 20.13 Reminder Memories and the Expired Filter (2026-12-23)
+
+Calendar entries are `reminder` episodes that expire at the end of their day (§27.4, §2.5).
+`EpisodesPanel.svelte` and `stores/episodes.ts`:
+
+- `reminder` joins `EPISODE_TYPES`, `TYPE_LABELS` ("Reminder") and `TYPE_COLORS` (accent), so it
+  gets a type chip.
+- A new **Expired** status chip loads `status=expired`. Its rows include active rows already past
+  `expires_at` that the startup sweep hasn't marked yet. `list_episodes()` reports those as
+  `expired`.
+- `EpisodeItem` gained `expires_at`, and a card shows "expires <date>", or "expired".
+- Expired rows have no Reactivate button. Reactivate stays on retracted rows only (§20.11); to
+  bring a reminder back, untick it or change its date in the calendar.

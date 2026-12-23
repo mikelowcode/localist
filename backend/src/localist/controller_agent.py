@@ -59,6 +59,8 @@ from .builtin_docs import (
     builtin_chip_label, builtin_page_title, builtin_source_label, is_builtin_path,
 )
 from .setup_help import HelpAnswer, answer_command, answer_without_model, docs_query
+from . import calendar_chat
+from . import calendar_store
 from .paths import get_backend_root
 from .news_targets import is_daily_brief_request
 from .suggestions import (
@@ -1926,6 +1928,59 @@ class ControllerAgent:
             metadata = metadata,
         )
 
+    def _calendar_result(self, task: Task, plan: "RoutingPlan") -> ControllerResult:
+        """Save a calendar entry or list a range, with a reply built in code.
+        The model is called only when a save names no date the code can read
+        (calendar_chat.draft_from_model). The reply's metadata["calendar"]
+        tells the client what changed, for the saved-entry card and Undo."""
+        db_path = getattr(self._memory_manager, "_db_path", None)
+        if db_path is None:
+            return ControllerResult(
+                task_id = task.task_id,
+                status  = TaskStatus.FAILED,
+                answer  = "",
+                error   = "The calendar needs the memory database, which isn't available.",
+            )
+        writer = EpisodicMemoryWriter(
+            db_path        = db_path,
+            embed_fn       = getattr(self._memory_manager, "_embed_fn", None),
+            memory_md_path = self._memory_md_path,
+        )
+        store = calendar_store.CalendarStore(db_path, memory_writer=writer)
+        intent = calendar_chat.CalendarIntent(plan.calendar_action, plan.calendar_range)
+        reply = calendar_chat.handle(
+            instruction = task.instruction,
+            intent      = intent,
+            store       = store,
+            today       = calendar_store.today(),
+            task_id     = task.task_id,
+            infer       = getattr(self._runtime, "infer", None),
+        )
+        if reply.changed:
+            self._recency_cache.clear()
+        logger.info(
+            "_calendar_result: action=%s changed=%s entry=%s used_model=%s.",
+            reply.action, reply.changed,
+            reply.entry.id if reply.entry else None, reply.used_model,
+        )
+        return ControllerResult(
+            task_id  = task.task_id,
+            status   = TaskStatus.COMPLETE,
+            answer   = reply.answer,
+            sources  = [],
+            metadata = {
+                "agent":             "calendar",
+                "route":             f"calendar_{plan.calendar_action}",
+                "priority":          plan.priority,
+                "fetch_rag":         False,
+                "fetch_episodic":    False,
+                "episodic_recalled": 0,
+                "tools_fired":       [],
+                "grounded":          reply.action in ("saved", "listed"),
+                "calendar":          reply.metadata(),
+            },
+        )
+
     def register_agent(self, agent: AgentInterface) -> None:
         """Dynamically register a new sub-agent at runtime."""
         self._agents[agent.name] = agent
@@ -1971,6 +2026,13 @@ class ControllerAgent:
             if help_ is not None:
                 route = "docs" if docs_query(task.instruction) is not None else "setup_help"
                 return self._setup_help_result(task, plan, help_, route=route)
+
+        # A calendar save or list (planner Priority 2-calendar or
+        # "/calendar"; PLAN_calendar.md Phase 3): answered in code. Returns
+        # before dispatch, so the memory hooks below don't run: the save
+        # already wrote the entry's own expiring memory.
+        if plan.calendar_action:
+            return self._calendar_result(task, plan)
 
         db_path = getattr(self._memory_manager, "_db_path", None)
         mem_key = _memory_key(task)

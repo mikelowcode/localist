@@ -12,6 +12,7 @@
   import EditableTurnContent from '$lib/components/EditableTurnContent.svelte';
   import ChartRenderer from '$lib/components/ChartRenderer.svelte';
   import DiffBlock from '$lib/components/DiffBlock.svelte';
+  import CalendarSavedCard from '$lib/components/CalendarSavedCard.svelte';
   import ModelStatusBanner from '$lib/components/ModelStatusBanner.svelte';
   import MessageAttachments from '$lib/components/MessageAttachments.svelte';
   import { type MessageAttachment, attachmentUrl, attachmentsOf } from '$lib/utils/attachments';
@@ -526,6 +527,13 @@
     if (p.route === 'docs')                return { label: 'P0 · /docs',             cls: 'prov-tool' };
     if (p.route === 'setup_help_no_model') return { label: 'Setup guide · no model', cls: 'prov-tool' };
     if (p.route === 'localist_docs')       return { label: 'P4 · Localist docs',     cls: 'prov-rag' };
+    // Calendar replies (PLAN_calendar.md §4): "/calendar" is Priority 0,
+    // everything else the calendar gate saved or listed sits before P2.
+    if (p.route === 'calendar_save' || p.route === 'calendar_list') {
+      return p.priority === 0
+        ? { label: 'P0 · /calendar', cls: 'prov-tool' }
+        : { label: 'P2 · Calendar',  cls: 'prov-memory' };
+    }
     switch (p.priority) {
       case 0:  return p0Provenance(p);
       case 1:  return { label: 'P1 · Direct',        cls: 'prov-direct' };
@@ -727,6 +735,10 @@
 
               {#if turn.status === 'complete' && turn.metadata?.chart}
                 <ChartRenderer config={turn.metadata.chart.chart_config} />
+              {/if}
+
+              {#if turn.status === 'complete' && turn.metadata?.calendar?.action === 'saved' && turn.metadata.calendar.entry}
+                <CalendarSavedCard entry={turn.metadata.calendar.entry} />
               {/if}
 
               {#if turn.status === 'complete' && turn.metadata?.pending_diffs && turn.task_id}

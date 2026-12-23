@@ -20,7 +20,7 @@ All lower priorities are skipped.
 
 | | |
 |---|---|
-| **Condition** | Instruction, after stripping surrounding whitespace and lowercasing, either equals or begins with a leading `/chart`, `/research`, `/wikipedia` or `/files` token (`_SLASH_COMMAND_TOOL_MAP`, `Planner._priority0_slash_command()`). A mid-sentence occurrence (not a leading token) does not match. *(2026-12-08: `/files` added — see Priority 2b. Words after it pick the folders: `wiki`, `raw`, `generated`/`saved`, `vault` = wiki + raw; none = all three. They go in `RoutingPlan.list_files_kinds`. It ignores `LOCALIST_LIST_FILES_ENABLED`.)* *(2026-12-09: `/help` added. It is answered by `setup_help.py` with no model call and no tool; see §26.5.)* |
+| **Condition** | Instruction, after stripping surrounding whitespace and lowercasing, either equals or begins with a leading `/chart`, `/research`, `/wikipedia` or `/files` token (`_SLASH_COMMAND_TOOL_MAP`, `Planner._priority0_slash_command()`). *(2026-12-23: also `/calendar`, optionally followed by today/tomorrow/week/next week/month. It returns a `calendar_action = "list"` plan rather than a tool, answered in code (§27.5), whatever `LOCALIST_CALENDAR_ENABLED` says.)* A mid-sentence occurrence (not a leading token) does not match. *(2026-12-08: `/files` added — see Priority 2b. Words after it pick the folders: `wiki`, `raw`, `generated`/`saved`, `vault` = wiki + raw; none = all three. They go in `RoutingPlan.list_files_kinds`. It ignores `LOCALIST_LIST_FILES_ENABLED`.)* *(2026-12-09: `/help` added. It is answered by `setup_help.py` with no model call and no tool; see §26.5.)* |
 | **Action** | Route directly to `ConversationalAgent` with `tools_to_call = [<mapped tool>]`, `compound = True`, `priority = 0`, `tool_signal_source = "slash_command"`. Runs before `_detect_compound()` and every other priority — nothing below Priority 0 is evaluated once it matches. |
 | **Rationale** | An explicit, user-invoked escape hatch to force a specific tool regardless of what the normal detection paths would otherwise decide. `/chart` bypasses `_CHART_KEYWORDS` keyword matching entirely (fires even on a bare `/chart` with no data). `/research` bypasses **both** the `research_intent` semantic-upgrade threshold and `LOCALIST_RESEARCH_LOOP_ENABLED` (§18.2) — the research loop runs even when that flag is off, since the user asked for it directly. `/wikipedia` (2026-11-15) forces `wikipedia_search` regardless of `LOCALIST_WIKIPEDIA_ENABLED`, by the same rule (§14.21.2). |
 | **Notes** | *(2026-11-15: query derivation now strips it — `_derive_initial_query()` for research/web search and `_derive_wikipedia_query()` for `/wikipedia`, §18.11/§14.21.2; the instruction itself still reaches prompt slots unchanged.)* The leading slash token is deliberately **not** stripped from the instruction text passed downstream in this version — `task.instruction` is used as-is by dispatch-time argument/query derivation and prompt slots. Live-tested and found not to cause observable extraction/query-derivation problems for either command; revisit only if a future case shows otherwise. `tool_signal_source` joins the existing `"keyword"`/`"classifier_fallback"` provenance values (§15.1) — same field, one more value, not a parallel mechanism. Full research-loop-side detail and live verification (including a real `/research` request executing the loop with the flag off) at §18.2. |
@@ -44,6 +44,18 @@ All lower priorities are skipped.
 | **Condition** | Explicit file path present in context (`raw_path` key) OR ingest keyword detected in instruction (`"ingest"`, `"process this file"`, `"add to wiki"`, `"index this"`) |
 | **Action** | Route to `WikiAgent`. Set `fetch_rag = False`, `fetch_episodic = False`. |
 | **Rationale** | Ingest is never ambiguous. Fast-pathing prevents any possibility of incorrect agent scheduling. |
+
+---
+
+**PRIORITY 2-CALENDAR — SAVE A REMINDER OR READ THE CALENDAR** *(added 2026-12-23, §27.5)*
+
+| | |
+|---|---|
+| **Condition** | `LOCALIST_CALENDAR_ENABLED` is not off (default on), and `calendar_chat.detect()` (`Planner._priority2_calendar()`) matches. A **save** needs either a strong save phrase ("remind me to/about", "set a reminder", "add/put … on my calendar", "save the date", "don't let me forget"; not "remind me what/who/how…", not a how-to question), or a P2 memory phrase (`_MEMORY_KEYWORDS` / `_has_explicit_remember_signal()`) together with a date that is today or later and no past-tense wording. A **list** needs "my calendar/schedule/agenda/reminders" with a question or list verb, or "what/any (upcoming) reminders". |
+| **Action** | Return a plan with `priority = 2`, `fetch_rag = False`, `fetch_episodic = False`, `calendar_action` (`"save"` \| `"list"`) and `calendar_range`. `ControllerAgent._calendar_result()` saves or lists through `CalendarStore` and builds the reply in code. The model is called only when a save has no date the parser can read. Labels: **P2 · Calendar**, **P0 · /calendar**. |
+| **Order** | After P0, P0b, compound detection, P1, P1c and P1b, and just before P2. So "remember that my dentist appointment is Jan 5" saves to the calendar (and its expiring memory, §27.4), and "remember that we decided on Jan 5" stays a P2 memory. |
+| **Rationale** | A date to remember needs a day on a calendar, not just a memory. Wording decides the route and code writes the reply, so a save takes about 0.1 s and the reply's wording can't drift. |
+| **Notes** | Replaying 194 stored user turns changed no route. Of 67 memory phrasings (the 2026-07-23 report, the diagnostic, the tests), exactly the 4 dated ones move here. Three P2 tests whose sentences carry dates now set the flag off. Pinned by `tests/routing/test_calendar_routing.py`. |
 
 ---
 
@@ -360,6 +372,11 @@ class RoutingPlan:
     rag_doc_types:     tuple[str, ...] # limit retrieval to these doc types;
                                        # () = all. P0b sets ("app_docs",
                                        # "setup_guide") (§26.4, 2026-12-09)
+    calendar_action:   str | None     # "save" | "list": answered by
+                                       # ControllerAgent._calendar_result(),
+                                       # no agent (§27.5, 2026-12-23)
+    calendar_range:    str | None     # list range word: "today", "week",
+                                       # "month", … (calendar_chat._range_word)
 ```
 
 **Execution contract for `ControllerAgent.handle_task()`:**

@@ -1,6 +1,7 @@
 import { writable, get } from 'svelte/store';
 import type { MessageAttachment } from '$lib/utils/attachments';
 import { apiUrl } from '$lib/api';
+import { refreshCalendar, type CalendarChatMeta } from '$lib/stores/calendar';
 
 export type TaskStatus = 'idle' | 'planning' | 'streaming' | 'complete' | 'failed';
 
@@ -57,7 +58,8 @@ export interface Task {
     // (no model could answer, so the reply came from the setup guide),
     // "localist_docs" (a question about Localist, answered from the
     // built-in docs), "daily_brief" (2026-12-21: its section headings are
-    // shown in blue).
+    // shown in blue), "calendar_save" / "calendar_list" (v0.2.1: a reminder
+    // saved or listed from chat, no model involved).
     route?:            string;
     grounded?:         boolean;
     file_op_deferred?: boolean;
@@ -76,6 +78,9 @@ export interface Task {
     };
     // Images/PDFs sent with a user message (backend §11.10).
     attachments?:      MessageAttachment[];
+    // A reply routed to the calendar (PLAN_calendar.md §4): the saved entry
+    // (for the chat card's Undo) or the listed ones.
+    calendar?:         CalendarChatMeta;
     chart?: {
       png_path: string;
       chart_config: {
@@ -391,6 +396,8 @@ function handleSSEEvent(task_id: string, event: Record<string, unknown>): void {
           },
         };
       });
+      // A reminder saved from chat: darken its day in the sidebar now.
+      if ((event.metadata as Task['metadata'])?.calendar?.changed) void refreshCalendar();
       break;
     }
     // Follow-up buttons the model suggested (backend §7.42): they come after

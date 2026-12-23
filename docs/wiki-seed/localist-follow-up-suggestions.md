@@ -4,7 +4,7 @@ title: How follow-up suggestion buttons work
 description: The 2 or 3 buttons under each reply suggest what to ask next. Some come from the results Localist found, some from the model, and every one is checked so it does what it says. Settings → General → Suggested follow-ups chooses Smart, Simple or Off.
 tags: [localist, follow-ups, suggestions, buttons, chat, settings]
 created: 2026-12-21
-updated: 2026-12-21
+updated: 2026-12-23
 ---
 
 Under the latest reply, 2 or 3 buttons suggest what you're most likely to ask next. Click one to
@@ -22,7 +22,7 @@ to skip it.
 **The checks.** A suggestion becomes a button only if Localist can carry it out:
 
 - A search or page to read has to name what it's about.
-- Nothing that changes your memory or wiki, and nothing Localist can't do, like reminders or email.
+- Nothing that changes your memory, wiki or calendar, and nothing Localist can't do, like email.
 - No near-repeats, and one button per story.
 - A plain question is kept, to be answered from the conversation.
 
