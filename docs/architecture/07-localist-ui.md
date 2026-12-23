@@ -2126,3 +2126,24 @@ file, or opens the wiki folder when there is none. **Restore default** (`POST
 is already in use or the template is missing, and reports where the previous persona was moved
 ("…/backups/persona-backup-<date>-<time>.md"). Backend and seeding: §3.7g. `svelte-check` is clean;
 the endpoints were checked live on a scratch wiki.
+
+### 7.46 No Web-Search Buttons Without a Search Key (2026-12-23, v0.2.1)
+
+Found by `diagnostics/diag_fresh_install_smoke.py --chat` (PLAN_fresh_install_smoke.md F3), twice:
+on a fresh install with no search key, follow-ups still offered "Do a web search for Apple" (and "…for
+Ollama"), once right after a reply saying search isn't set up. Clicking one could only fail.
+
+- `mcp_tool_dispatcher.web_search_available()`: the active `SEARCH_PROVIDER`'s key is set, or
+  `OLLAMA_API_KEY` is (the Ollama Cloud fallback; with `WEB_SEARCH_PROVIDER=ollama`, the only
+  source). Read fresh on every call, so a key saved in Settings applies to the next reply.
+- `suggestions.drop_web_searches(buttons, preview)`: drops a button whose route
+  (`Planner.preview_route`) would call `web_search`. It goes by route, not wording, so "Search Hacker
+  News for…", "Search Wikipedia for…" and "Search GitHub for…" (no key needed) stay.
+- Applied in both places buttons come from when no search is available:
+  `ControllerAgent._suggestions` (§7.41's code buttons, e.g. `offered_searches`) and
+  `_model_followups` (§7.42's model lines, before `merge_suggestions`).
+- Tests: `tests/agents/test_suggestions.py` `TestNoSearchKey` (6); the smart-mode test now sets a
+  placeholder key. Full suite 4,144. Live: the fresh-install run's web-search WARNs are gone (42 PASS,
+  2 WARN); the buttons offered instead were Hacker News and Wikipedia searches.
+- Not changed: "Find news about…" buttons with no NewsAPI key (news also falls back to Brave and
+  Ollama Cloud, so it isn't the same case).

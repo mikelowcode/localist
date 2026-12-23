@@ -521,6 +521,7 @@ class TestControllerFollowups:
 
     def test_smart_mode_adds_the_models_buttons(self, monkeypatch):
         monkeypatch.setenv("LOCALIST_FOLLOWUPS", "smart")
+        monkeypatch.setenv("LANGSEARCH_API_KEY", "placeholder")   # web search available
         ctrl, rt = self.controller("What is the population of Paris?\nDo a web search for Paris museums")
         sent: list = []
         result = ctrl.handle_task_with_plan(
@@ -558,3 +559,73 @@ class TestControllerFollowups:
         ctrl, rt = self.controller("What is the population of Paris?")
         result = ctrl.handle_task({"instruction": "Daily news brief", "context": {}})
         assert "suggestions" not in result["metadata"]
+
+
+class TestNoSearchKey:
+    """No search key (a fresh install): web-search buttons could only fail,
+    so they're left out; buttons that need no key stay (2026-12-23, found by
+    diagnostics/diag_fresh_install_smoke.py)."""
+
+    def test_available_with_the_active_providers_key(self, monkeypatch):
+        from localist.mcp_tool_dispatcher import web_search_available
+        assert web_search_available() is False          # conftest clears every key
+        monkeypatch.setenv("LANGSEARCH_API_KEY", "placeholder")
+        assert web_search_available() is True
+
+    def test_another_providers_key_alone_is_not_enough(self, monkeypatch):
+        from localist.mcp_tool_dispatcher import web_search_available
+        monkeypatch.setenv("BRAVE_API_KEY", "placeholder")    # SEARCH_PROVIDER defaults to langsearch
+        assert web_search_available() is False
+
+    def test_ollama_key_is_the_fallback(self, monkeypatch):
+        from localist.mcp_tool_dispatcher import web_search_available
+        monkeypatch.setenv("OLLAMA_API_KEY", "placeholder")
+        assert web_search_available() is True
+        monkeypatch.setenv("WEB_SEARCH_PROVIDER", "ollama")
+        assert web_search_available() is True
+        monkeypatch.delenv("OLLAMA_API_KEY")
+        monkeypatch.setenv("LANGSEARCH_API_KEY", "placeholder")
+        assert web_search_available() is False           # ollama mode needs the Ollama key
+
+    def test_drop_web_searches_goes_by_route(self):
+        from types import SimpleNamespace
+        from localist.suggestions import drop_web_searches
+        routes = {
+            "Do a web search for Apple": ["web_search"],
+            "Search Hacker News for Apple": ["hacker_news"],
+            "What is the population of Paris?": [],
+        }
+        preview = lambda text: SimpleNamespace(tools_to_call=routes[text])
+        buttons = [{"label": t, "instruction": t} for t in routes]
+        kept = [b["instruction"] for b in drop_web_searches(buttons, preview)]
+        assert kept == ["Search Hacker News for Apple", "What is the population of Paris?"]
+
+    def test_controller_leaves_out_the_models_web_search_button(self, monkeypatch):
+        monkeypatch.setenv("LOCALIST_FOLLOWUPS", "smart")
+        ctrl, _ = TestControllerFollowups().controller(
+            "What is the population of Paris?\nDo a web search for Paris museums")
+        sent: list = []
+        result = ctrl.handle_task_with_plan(
+            {"instruction": "What is the capital of France?", "context": {}},
+            ctrl._planner.route("What is the capital of France?", {}),
+            on_answer_ready=lambda r: None, on_suggestions=sent.append,
+        )
+        got = [s["instruction"] for s in result["metadata"]["suggestions"]]
+        assert "Do a web search for Paris museums" not in got
+        assert "What is the population of Paris?" in got
+        assert not any("web search" in s["instruction"].lower() for s in sent[0])
+
+    def test_controller_leaves_out_the_codes_web_search_button(self, monkeypatch):
+        """The code offers "Do a web search for X" when a reply says "ask me to
+        search for \"X\"" (offered_searches)."""
+        ctrl, _ = TestControllerFollowups().controller("")
+        conv = make_conv_agent('I do not know. You can ask me to search for "Paris museums".')
+        ctrl = ControllerAgent(runtime=ctrl._runtime, agents=[conv])
+        result = ctrl.handle_task({"instruction": "What museums are in Paris?", "context": {}})
+        got = [s["instruction"] for s in (result["metadata"].get("suggestions") or [])]
+        assert not any(g.startswith("Do a web search") for g in got)
+
+        monkeypatch.setenv("LANGSEARCH_API_KEY", "placeholder")
+        result = ctrl.handle_task({"instruction": "What museums are in Paris?", "context": {}})
+        got = [s["instruction"] for s in (result["metadata"].get("suggestions") or [])]
+        assert "Do a web search for Paris museums" in got

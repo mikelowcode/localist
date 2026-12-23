@@ -1446,6 +1446,21 @@ def _search_key_available() -> bool:
     return bool(key_env and os.environ.get(key_env, "").strip())
 
 
+def web_search_available() -> bool:
+    """
+    True when a web search can actually run: the active SEARCH_PROVIDER's
+    key is set, or OLLAMA_API_KEY is (the Ollama Cloud fallback, and the
+    only source when WEB_SEARCH_PROVIDER=ollama). A fresh install has
+    neither. Read fresh on every call, like _search_key_available().
+    Used to leave web-search follow-up buttons out when they could only
+    fail (2026-12-23, found by diagnostics/diag_fresh_install_smoke.py).
+    """
+    ollama_key = bool(os.environ.get("OLLAMA_API_KEY", "").strip())
+    if os.environ.get("WEB_SEARCH_PROVIDER", "brave").lower() == "ollama":
+        return ollama_key
+    return _search_key_available() or ollama_key
+
+
 def _active_search_key_env() -> str | None:
     """The env var holding the active SEARCH_PROVIDER's key, or None for an
     unknown provider."""

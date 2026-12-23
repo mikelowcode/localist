@@ -25,6 +25,8 @@ to skip it.
 - Nothing that changes your memory, wiki or calendar, and nothing Localist can't do, like email.
 - No near-repeats, and one button per story.
 - A plain question is kept, to be answered from the conversation.
+- No web-search buttons while no search key is set (they could only fail). Hacker News and
+  Wikipedia buttons need no key, so they stay. To add a key: `/help setup-api-keys`.
 
 When the rules found a button, at least one of theirs keeps its place.
 

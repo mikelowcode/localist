@@ -461,6 +461,24 @@ def check_model_lines(
     return kept[:MAX_SUGGESTIONS]
 
 
+def drop_web_searches(
+    suggestions: list[dict[str, str]],
+    preview:     Callable[[str], Any],
+) -> list[dict[str, str]]:
+    """The buttons whose instruction wouldn't run a web search. Used when no
+    search key is set (mcp_tool_dispatcher.web_search_available()), so a
+    fresh install isn't offered "Do a web search for …" that can only fail.
+    Decided by the route each button would take, not its wording, so
+    "Search Hacker News for …" and "Search GitHub for …" (no key needed)
+    stay."""
+    kept = []
+    for s in suggestions:
+        plan = preview(s["instruction"])
+        if plan is None or "web_search" not in plan.tools_to_call:
+            kept.append(s)
+    return kept
+
+
 def merge_suggestions(
     model: list[dict[str, str]],
     code:  list[dict[str, str]],

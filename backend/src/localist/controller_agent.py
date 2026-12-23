@@ -65,7 +65,7 @@ from .paths import get_backend_root
 from .news_targets import is_daily_brief_request
 from .suggestions import (
     FOLLOWUP_MAX_TOKENS, FOLLOWUP_SYSTEM, build_suggestions, check_model_lines, followup_prompt,
-    followups_mode, merge_suggestions,
+    drop_web_searches, followups_mode, merge_suggestions,
 )
 from .result_refs import (
     answer_has_section, extract_refs, github_repo_from_url, hn_story_id, looks_like_reference,
@@ -93,6 +93,7 @@ from . import github_watch as _github_watch
 from .mcp_tool_dispatcher import (
     _GITHUB_OWN_REPO_MENTION_RE,
     MCPToolDispatcher,
+    web_search_available,
     _wikipedia_globally_enabled,
     find_conversation_github_repo,
     github_stats_points_back,
@@ -3223,7 +3224,7 @@ class ControllerAgent:
         try:
             refs = list(task.context.get("result_refs") or [])
             preview = self._followup_preview(task, answer)
-            return build_suggestions(
+            built = build_suggestions(
                 instruction  = task.instruction,
                 answer       = answer,
                 tools        = plan.tools_to_call,
@@ -3239,6 +3240,8 @@ class ControllerAgent:
                 github_repo  = task.context.get("github_confirmed_repo") or None,
                 steps        = workflow_steps,
             )
+            # No search key: a web-search button could only fail.
+            return built if web_search_available() else drop_web_searches(built, preview)
         except Exception as exc:
             logger.warning("_suggestions: skipped (%s).", exc)
             return []
@@ -3297,9 +3300,10 @@ class ControllerAgent:
                 label       = "followups",
                 timeout     = 20.0,
             )
-            model = check_model_lines(
-                text, instruction=task.instruction, preview=self._followup_preview(task, early.answer),
-            )
+            preview = self._followup_preview(task, early.answer)
+            model = check_model_lines(text, instruction=task.instruction, preview=preview)
+            if not web_search_available():
+                model = drop_web_searches(model, preview)
         except Exception as exc:
             logger.warning("_model_followups: call failed (%s) — keeping the code's buttons.", exc)
             return
