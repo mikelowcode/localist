@@ -56,6 +56,7 @@ export interface Task {
     // Routes that aren't told apart by priority alone (2026-12-09):
     // "setup_help" (/help), "docs" (/docs, 2026-12-10), "setup_help_no_model"
     // (no model could answer, so the reply came from the setup guide),
+    // "out_of_memory" (the backend stopped for lack of memory, v0.2.2),
     // "localist_docs" (a question about Localist, answered from the
     // built-in docs), "daily_brief" (2026-12-21: its section headings are
     // shown in blue), "calendar_save" / "calendar_list" (v0.2.1: a reminder

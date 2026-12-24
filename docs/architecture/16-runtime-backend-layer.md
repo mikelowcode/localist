@@ -2735,3 +2735,21 @@ reused. Now:
 - The 4,000-token history is now trimmed at fixed cut points (§3.7f), from the whole conversation.
 
 Replayed on the 12B, the same 15 recorded prompts took 37.9 s of prompt reading instead of 78.1 s.
+
+### §16.40 — `RuntimeOutOfMemoryError`: oMLX's memory guard, explained (2026-12-24)
+
+**Problem.** oMLX refuses a prompt, or stops a running one, when the Mac is short of memory. As an HTTP
+400 it showed as "Task failed." After the stream had opened it arrives as a `data: {"error": …}` event,
+which the client skipped: the turn looked like an empty reply, and the §3 answer guard retried it with a
+forced web search on the user's words.
+
+- `openai_compat.iter_content_deltas()` raises `StreamErrorEvent` on an error event (only the oMLX client
+  uses it; OpenRouter already checked its own).
+- `OMLXRuntimeClient.infer_stream()` and `infer_with_file()` raise `RuntimeOutOfMemoryError` when
+  `error.omlx_code`/`code` starts with `prefill_memory`, in either form. Other in-stream errors raise a
+  plain `RuntimeError`, so a reply cut off by a server error is now a failed turn, not a short answer.
+- `ConversationalAgent` and `WikiAgent` report `diagnostics["out_of_memory"]`. `_execute_plan` answers
+  with `setup_help.answer_out_of_memory()`, `metadata.route = "out_of_memory"` (label **Not enough
+  memory**), and skips the post-answer hooks. No retry, no web search. It also applies when a retry
+  after an ordinary bad reply is the one refused.
+- oMLX's own text, with the sizes, goes to `backend.log` as a WARNING.

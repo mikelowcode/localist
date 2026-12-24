@@ -72,7 +72,7 @@ from datetime import datetime
 from typing import Any
 
 from . import session_files as _session_files
-from .base_runtime_client import is_runtime_unavailable
+from .base_runtime_client import is_runtime_unavailable, out_of_memory_diagnostics
 from .builtin_docs import BUILTIN_DOC_TYPES, builtin_source_label
 
 from .episodic_extractor import _log_infer_throughput
@@ -355,9 +355,9 @@ def _unavailable_diagnostics(exc: BaseException) -> dict[str, Any]:
     """Diagnostics for a failed inference: {"runtime_unavailable": {...}} when
     no model could answer (base_runtime_client.is_runtime_unavailable), which
     the controller then answers from the setup guide (setup_help.py);
-    otherwise {}."""
+    {"out_of_memory": {...}} when the Mac is short of memory; otherwise {}."""
     if not is_runtime_unavailable(exc):
-        return {}
+        return out_of_memory_diagnostics(exc)
     return {"runtime_unavailable": {
         "reason":   getattr(exc, "reason", None) or getattr(exc, "kind", None),
         "backend":  getattr(exc, "backend", None) or "OpenRouter",

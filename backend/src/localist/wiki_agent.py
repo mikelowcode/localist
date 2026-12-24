@@ -118,6 +118,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from .base_runtime_client import out_of_memory_diagnostics
 from .build_graph import build_graph
 from .mcp_server.ocr import OCR_MIME_BY_EXTENSION, get_upload_root as _ocr_get_upload_root
 from .mcp_tool_dispatcher import MCPToolDispatcher
@@ -1379,7 +1380,9 @@ class WikiAgent:
                     temperature = temperature,
                 )
         except (RuntimeError, ValueError) as exc:
-            return self._fail(subtask, f"Inference error: {exc}")
+            failed = self._fail(subtask, f"Inference error: {exc}")
+            failed.diagnostics.update(out_of_memory_diagnostics(exc))
+            return failed
 
         # -- 6. Parse XML response -------------------------------------------
 
@@ -1478,7 +1481,9 @@ class WikiAgent:
                 temperature = temperature,
             )
         except (RuntimeError, ValueError) as exc:
-            return self._fail(subtask, f"Inference error: {exc}")
+            failed = self._fail(subtask, f"Inference error: {exc}")
+            failed.diagnostics.update(out_of_memory_diagnostics(exc))
+            return failed
 
         try:
             actions = parse_model_xml(raw_output)

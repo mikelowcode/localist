@@ -51,9 +51,11 @@ from typing import Any, Generator, Iterator
 
 import requests
 
-from .base_runtime_client import RuntimeUnavailableError
+from .base_runtime_client import RuntimeOutOfMemoryError, RuntimeUnavailableError
 from .completion_record import CompletionRecorder, record_from_openai_meta
-from .openai_compat import TURN_ROLE_TO_MESSAGE_ROLE, build_messages, iter_content_deltas
+from .openai_compat import (
+    TURN_ROLE_TO_MESSAGE_ROLE, StreamErrorEvent, build_messages, iter_content_deltas,
+)
 from .prompt_builder import Turn
 
 logger = logging.getLogger(__name__)
@@ -164,6 +166,34 @@ def _is_prompt_too_long_response(response: "requests.Response") -> bool:
     if _PROMPT_TOO_LONG_MARKER in detail:
         return True
     return _PROMPT_TOO_LONG_MARKER in response.text
+
+
+def _out_of_memory(error: Any) -> RuntimeOutOfMemoryError | None:
+    """
+    The memory error for an oMLX `error` object, or None for any other error.
+    oMLX's memory guard refuses a prompt ("prefill_memory_exceeded") or stops
+    a running one ("prefill_memory_aborted"): as an HTTP 400, or as an event
+    in a stream that has already opened.
+    """
+    if not isinstance(error, dict):
+        return None
+    code = str(error.get("omlx_code") or error.get("code") or "")
+    if not code.startswith("prefill_memory"):
+        return None
+    detail = str(error.get("message") or "")
+    logger.warning("oMLX is out of memory (%s): %s", code, detail[:400])
+    return RuntimeOutOfMemoryError(backend="oMLX", detail=detail)
+
+
+def _raise_if_out_of_memory(response: "requests.Response") -> None:
+    """Raise RuntimeOutOfMemoryError if a non-200 response is oMLX's memory guard."""
+    try:
+        body = response.json()
+    except Exception:
+        return
+    exc = _out_of_memory(body.get("error") if isinstance(body, dict) else None)
+    if exc is not None:
+        raise exc
 
 
 # ---------------------------------------------------------------------------
@@ -589,6 +619,7 @@ class OMLXRuntimeClient:
                         reason="model_missing", backend="oMLX", base_url=self._base_url,
                     )
                 if response.status_code != 200:
+                    _raise_if_out_of_memory(response)
                     raise RuntimeError(
                         f"oMLX returned HTTP {response.status_code} "
                         f"from {self._chat_endpoint}: {response.text[:400]}"
@@ -601,6 +632,10 @@ class OMLXRuntimeClient:
                 stream_meta: dict[str, Any] = {}
                 try:
                     yield from _iter_sse_chunks(response, meta=stream_meta)
+                except StreamErrorEvent as exc:
+                    raise (_out_of_memory(exc.error) or RuntimeError(
+                        f"oMLX reported an error mid-response: {exc}"
+                    )) from exc
                 except Exception as exc:
                     raise RuntimeError(
                         f"Error reading oMLX SSE stream: {exc}"
@@ -741,6 +776,7 @@ class OMLXRuntimeClient:
             )
 
         if response.status_code != 200:
+            _raise_if_out_of_memory(response)
             raise RuntimeError(
                 f"oMLX returned HTTP {response.status_code} "
                 f"from {self._chat_endpoint}: {response.text[:400]}"
@@ -748,6 +784,10 @@ class OMLXRuntimeClient:
 
         try:
             chunks = list(_iter_sse_chunks(response))
+        except StreamErrorEvent as exc:
+            raise (_out_of_memory(exc.error) or RuntimeError(
+                f"oMLX reported an error in infer_with_file(): {exc}"
+            )) from exc
         except Exception as exc:
             raise RuntimeError(
                 f"Error reading oMLX SSE stream in infer_with_file(): {exc}"

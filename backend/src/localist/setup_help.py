@@ -67,6 +67,7 @@ _DEFAULT_PAGE_BY_REASON: dict[str, str] = {
     "auth":          "setup-api-keys",
     "transport":     "troubleshoot-runtime-unreachable",
 }
+_MEMORY_PAGE: str = "troubleshoot-slow-or-memory"
 _FALLBACK_DEFAULT_PAGE: str = "setup-choose-backend"
 # Alternatives offered under the default page, in order (the shown page is skipped).
 _DEFAULT_ALTERNATIVES: tuple[str, ...] = (
@@ -438,6 +439,28 @@ def _status_line(info: dict[str, str | None]) -> str:
         f"straight from Localist's setup guide. Type `{HELP_COMMAND}` any time for "
         "setup help."
     )
+
+
+def answer_out_of_memory(
+    info: dict[str, str | None], pages: list[SetupPage] | None = None,
+) -> HelpAnswer:
+    """The reply when the backend refused or stopped a request for lack of
+    free memory (info: the out_of_memory diagnostics). Points at the memory
+    page instead of showing it: the steps that matter are here."""
+    pages = pages if pages is not None else load_setup_pages()
+    page  = next((p for p in pages if p.name == _MEMORY_PAGE), None)
+    answer = (
+        "**Your Mac is short of free memory, so this didn't finish.** "
+        f"{info.get('backend') or 'The model server'} stopped the model to keep your Mac stable. "
+        "Your message is fine; rewording it won't help.\n\n"
+        "- Wait a minute, then send it again.\n"
+        "- Close apps you aren't using, including any other app that has a model loaded.\n"
+        "- If it keeps happening, start a new conversation (long ones need more memory) or pick a "
+        "smaller model in **Settings → General → Chat Model**."
+    )
+    if page is not None:
+        answer += f"\n\nMore help: {_command(page)}"
+    return HelpAnswer(answer=answer, pages=[page] if page else [], matched=page is not None)
 
 
 def answer_without_model(

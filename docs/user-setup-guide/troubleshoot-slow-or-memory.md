@@ -7,6 +7,7 @@ asks:
   - "my Mac runs out of memory"
   - "replies take too long"
   - "make it faster"
+  - "your Mac is short of free memory"
 tags: [localist, troubleshooting, performance, memory, keep-alive, hybrid-inference, model-size]
 created: 2026-12-09
 updated: 2026-12-24
@@ -14,6 +15,13 @@ updated: 2026-12-24
 
 Almost all of Localist's time and memory goes to the AI model, which runs in Ollama or oMLX, not in
 Localist itself.
+
+## "Your Mac is short of free memory"
+
+oMLX checks free memory before it answers, and stops when there isn't enough, to keep your Mac
+stable. Localist then shows this message in place of a reply. Your message was fine. Wait a minute
+and send it again, close apps you aren't using (including Ollama, if it has a model loaded), or start
+a new conversation: a long one needs more memory. If it keeps happening, use a smaller model.
 
 ## Use a smaller model
 

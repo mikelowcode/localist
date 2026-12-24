@@ -9,6 +9,7 @@ updated: 2026-12-24
 
 - **v0.2.2:** with oMLX as the backend, your oMLX chat model describes the images you attach. Ollama
   is no longer started for them, which could leave too little memory for the chat model to answer.
+  If your Mac does run short of memory, Localist says so and what to do.
 - **v0.2.1:** a **calendar** in the sidebar. Save reminders and important dates there, or in chat
   ("remind me to call the dentist on Friday at 3pm"), with Undo. They can repeat weekly, monthly or
   yearly ("every Monday"), and `/calendar` lists what's coming.

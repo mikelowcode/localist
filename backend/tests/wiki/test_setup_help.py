@@ -18,13 +18,15 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-from localist.base_runtime_client import RuntimeUnavailableError, is_runtime_unavailable
+from localist.base_runtime_client import (
+    RuntimeOutOfMemoryError, RuntimeUnavailableError, is_runtime_unavailable,
+)
 from localist.builtin_docs import builtin_source_label
 from localist.controller_agent import (
     AgentResult,
     ControllerAgent,
     TaskStatus,
-    _runtime_unavailable_info,
+    _failure_info,
 )
 from localist.conversational_agent import _unavailable_diagnostics
 from localist.memory_manager import MemoryManager
@@ -40,6 +42,7 @@ from localist.setup_help import (
     answer_docs,
     answer_help,
     docs_query,
+    answer_out_of_memory,
     answer_without_model,
     help_query,
     is_doc_command,
@@ -165,10 +168,10 @@ class TestAgentDiagnostics:
                              diagnostics={"runtime_unavailable": dict(_UNREACHABLE)})
         ok = AgentResult("s2", "conversational_agent", TaskStatus.COMPLETE, {"answer": "x"})
         plain = AgentResult("s3", "conversational_agent", TaskStatus.FAILED, {}, "e")
-        assert _runtime_unavailable_info([failed]) == _UNREACHABLE
-        assert _runtime_unavailable_info([failed, ok]) is None
-        assert _runtime_unavailable_info([plain]) is None
-        assert _runtime_unavailable_info([]) is None
+        assert _failure_info([failed], "runtime_unavailable") == _UNREACHABLE
+        assert _failure_info([failed, ok], "runtime_unavailable") is None
+        assert _failure_info([plain], "runtime_unavailable") is None
+        assert _failure_info([], "runtime_unavailable") is None
 
 
 # ---------------------------------------------------------------------------
@@ -527,6 +530,54 @@ class TestControllerNoModel:
         result = ctrl.handle_task({"instruction": "hello there"})
         assert result["status"] == "failed"
         assert "All sub-agents failed" in result["error"]
+
+
+class TestControllerOutOfMemory:
+    """A memory refusal is explained in plain words, with no retry, no web
+    search and no further model calls (§16.40)."""
+
+    _INFO = {"out_of_memory": {"backend": "oMLX"}}
+
+    def _run(self, agent):
+        runtime = MagicMock()
+        ctrl = ControllerAgent(runtime=runtime, agents=[agent], memory_manager=None)
+        with patch("localist.setup_help.get_builtin_docs_root", return_value=_DOCS_ROOT), \
+             patch("localist.controller_agent.MCPToolDispatcher") as dispatcher:
+            result = ctrl.handle_task({"instruction": "Is there any smoke or fire in this image?"})
+        return result, runtime, dispatcher
+
+    def test_explained_without_retry_or_search(self):
+        agent = _failing_agent(self._INFO)
+        result, runtime, dispatcher = self._run(agent)
+        assert result["status"] == "complete"
+        assert result["answer"].startswith("**Your Mac is short of free memory")
+        assert "`/help troubleshoot-slow-or-memory`" in result["answer"]
+        assert result["metadata"]["route"] == "out_of_memory"
+        assert result["sources"][0]["path"] == "builtin:user-setup-guide/troubleshoot-slow-or-memory.md"
+        assert agent.run.call_count == 1
+        dispatcher.assert_not_called()
+        runtime.infer.assert_not_called()
+
+    def test_refused_on_the_retry_after_a_bad_reply(self):
+        """An empty first reply is still retried; a retry refused for memory
+        gives the memory notice, not "could you rephrase"."""
+        agent = _failing_agent(self._INFO)
+        fail = agent.run.side_effect
+        agent.run.side_effect = lambda st: fail(st) if agent.run.call_count > 1 else AgentResult(
+            st.subtask_id, "conversational_agent", TaskStatus.COMPLETE,
+            {"answer": "", "sources": [], "grounded": False},
+        )
+        result, _, _ = self._run(agent)
+        assert agent.run.call_count == 2
+        assert result["metadata"]["route"] == "out_of_memory"
+
+    def test_diagnostics(self):
+        assert _unavailable_diagnostics(RuntimeOutOfMemoryError(backend="oMLX")) == self._INFO
+        assert _unavailable_diagnostics(RuntimeError("x")) == {}
+
+    def test_without_the_guide_pages(self):
+        reply = answer_out_of_memory({"backend": "oMLX"}, pages=[])
+        assert "/help" not in reply.answer and reply.pages == []
 
 
 class TestControllerLocalistDocs:

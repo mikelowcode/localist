@@ -105,6 +105,15 @@ def iter_sse_events(response: Any) -> Iterator[dict[str, Any]]:
             yield event
 
 
+class StreamErrorEvent(RuntimeError):
+    """The server reported an error inside an open stream (HTTP 200, then a
+    `data: {"error": …}` event). ``error`` is that object."""
+
+    def __init__(self, error: Any) -> None:
+        self.error: dict[str, Any] = error if isinstance(error, dict) else {"message": str(error)}
+        super().__init__(str(self.error.get("message") or "the server reported an error mid-response"))
+
+
 def content_delta(event: Mapping[str, Any]) -> str:
     """The text content delta of one stream event ("" when there is none)."""
     choices = event.get("choices") or []
@@ -135,9 +144,12 @@ def update_stream_meta(meta: dict[str, Any], event: Mapping[str, Any]) -> None:
 def iter_content_deltas(response: Any, meta: dict[str, Any] | None = None) -> Iterator[str]:
     """
     Non-empty text content deltas from an OpenAI-style SSE stream. When
-    `meta` is given, it is filled in place via update_stream_meta().
+    `meta` is given, it is filled in place via update_stream_meta(). An error
+    event raises StreamErrorEvent: skipped, it looked like an empty reply.
     """
     for event in iter_sse_events(response):
+        if event.get("error"):
+            raise StreamErrorEvent(event["error"])
         if meta is not None:
             update_stream_meta(meta, event)
         text = content_delta(event)

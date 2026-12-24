@@ -526,6 +526,7 @@
     if (p.route === 'setup_help')          return { label: 'P0 · /help',             cls: 'prov-tool' };
     if (p.route === 'docs')                return { label: 'P0 · /docs',             cls: 'prov-tool' };
     if (p.route === 'setup_help_no_model') return { label: 'Setup guide · no model', cls: 'prov-tool' };
+    if (p.route === 'out_of_memory')       return { label: 'Not enough memory',      cls: 'prov-tool' };
     if (p.route === 'localist_docs')       return { label: 'P4 · Localist docs',     cls: 'prov-rag' };
     // Calendar replies (PLAN_calendar.md §4): "/calendar" is Priority 0,
     // everything else the calendar gate saved or listed sits before P2.

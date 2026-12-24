@@ -58,7 +58,9 @@ from pathlib import Path
 from .builtin_docs import (
     builtin_chip_label, builtin_page_title, builtin_source_label, is_builtin_path,
 )
-from .setup_help import HelpAnswer, answer_command, answer_without_model, docs_query
+from .setup_help import (
+    HelpAnswer, answer_command, answer_out_of_memory, answer_without_model, docs_query,
+)
 from . import calendar_chat
 from . import calendar_store
 from .paths import get_backend_root
@@ -179,13 +181,14 @@ def _rag_source(doc: Any) -> RagSource:
     )
 
 
-def _runtime_unavailable_info(results: list["AgentResult"]) -> dict[str, Any] | None:
-    """The runtime_unavailable diagnostics when every result failed and at
-    least one failed because no model could answer; otherwise None."""
+def _failure_info(results: list["AgentResult"], key: str) -> dict[str, Any] | None:
+    """The `key` diagnostics ("runtime_unavailable": no model could answer;
+    "out_of_memory") when every result failed and at least one carries them;
+    otherwise None."""
     if not results or any(r.status != TaskStatus.FAILED for r in results):
         return None
     for r in results:
-        info = r.diagnostics.get("runtime_unavailable")
+        info = r.diagnostics.get(key)
         if info:
             return dict(info)
     return None
@@ -1906,8 +1909,8 @@ class ControllerAgent:
         route:  str,
         runtime_unavailable: dict[str, Any] | None = None,
     ) -> ControllerResult:
-        """A reply built from the setup guide with no inference: "/help", or
-        the no-model fallback. Sources are the pages named in it."""
+        """A reply built from the setup guide with no inference: "/help", the
+        no-model fallback, or the out-of-memory notice. Sources are the pages named in it."""
         metadata: dict[str, Any] = {
             "agent":             "setup_help",
             "route":             route,
@@ -2892,7 +2895,7 @@ class ControllerAgent:
         # "All sub-agents failed: Inference error: …" — a first-time user
         # with no model running gets the page that fixes it. Skips the
         # memory hooks below: they need the model too.
-        unavailable = _runtime_unavailable_info(results)
+        unavailable = _failure_info(results, "runtime_unavailable")
         if unavailable is not None:
             logger.warning(
                 "_execute_plan: no model can answer (%s %s at %s) — replying from "
@@ -2902,6 +2905,19 @@ class ControllerAgent:
             return self._setup_help_result(
                 task, plan, answer_without_model(task.instruction, unavailable),
                 route="setup_help_no_model", runtime_unavailable=unavailable,
+            )
+
+        # -- Out of memory (§16.40) -------------------------------------------
+        # The backend is up but refused the prompt, or stopped the reply, for
+        # lack of free memory. Say so. The hooks below would be refused too.
+        out_of_memory = _failure_info(results, "out_of_memory")
+        if out_of_memory is not None:
+            logger.warning(
+                "_execute_plan: %s is out of memory — telling the user.",
+                out_of_memory.get("backend"),
+            )
+            return self._setup_help_result(
+                task, plan, answer_out_of_memory(out_of_memory), route="out_of_memory",
             )
 
         # -- Step 7b: Deferred file_op dispatch ------------------------------
@@ -3674,6 +3690,10 @@ class ControllerAgent:
                     else:
                         retry_result = _run(subtask)
                     final_completion = _completion()
+                    if retry_result.diagnostics.get("out_of_memory"):
+                        # Not a bad reply: _execute_plan explains it (§16.40).
+                        result, reason = retry_result, None
+                        break
                     # Retry prompts always carry grounding when tools ran
                     # (forced web_search, or the original tool results).
                     retry_reason = _verdict(
@@ -3701,7 +3721,7 @@ class ControllerAgent:
                         "continuing to fallback.", exc,
                     )
 
-            if not retried:
+            if not retried and reason is not None:
                 logger.warning(
                     "_execute_plan: non-answer retry exhausted for "
                     "subtask %s — substituting fallback.", subtask.subtask_id,
@@ -3712,11 +3732,12 @@ class ControllerAgent:
                 )
                 result.output["sources"]  = []
                 result.output["grounded"] = False
-            result.diagnostics.update({
-                "non_answer_reason":    reason,
-                "non_answer_retried":   True,
-                "non_answer_recovered": retried,
-            })
+            if reason is not None:
+                result.diagnostics.update({
+                    "non_answer_reason":    reason,
+                    "non_answer_retried":   True,
+                    "non_answer_recovered": retried,
+                })
             if first_completion is not None:
                 # The rejected first attempt — usually the interesting one.
                 result.diagnostics["completion_first"] = first_completion

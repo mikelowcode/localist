@@ -105,6 +105,8 @@ oMLX, which may not be running. `setup_help.py` answers with no inference at all
       `/help` commands (2026-12-09, Phase 9). A one-word topic (`/help ollama`, `/help backup`)
       can't reach 3.0 under BM25 but usually names the right few pages.
     - With no scoring page at all, it lists every page.
+- **Out of memory** (`metadata.route = "out_of_memory"`, label **Not enough memory**, 2026-12-24): a
+  short fixed reply plus a link to `troubleshoot-slow-or-memory` (§16.40).
 - **No model reachable** (`metadata.route = "setup_help_no_model"`, label **Setup guide · no
   model**):
   - **Detection:** after dispatch, `ControllerAgent` checks whether every agent result failed

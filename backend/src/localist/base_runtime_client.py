@@ -41,7 +41,7 @@ queue inside the concrete client — do not change this contract.
 
 from __future__ import annotations
 
-from typing import Generator, Protocol, runtime_checkable
+from typing import Any, Generator, Protocol, runtime_checkable
 
 
 class RuntimeUnavailableError(RuntimeError):
@@ -62,6 +62,29 @@ class RuntimeUnavailableError(RuntimeError):
         self.reason   = reason
         self.backend  = backend
         self.base_url = base_url
+
+
+class RuntimeOutOfMemoryError(RuntimeError):
+    """
+    The backend refused or stopped a request because the Mac is short of free
+    memory (oMLX's prefill memory guard). The backend is up and the prompt is
+    fine, so retrying at once or searching the web doesn't help: the
+    controller explains it to the user instead (§16.40). The message is one
+    plain sentence; ``detail`` keeps the backend's own text.
+    """
+
+    def __init__(self, *, backend: str, detail: str = "") -> None:
+        super().__init__(f"{backend} stopped because this Mac is short of free memory.")
+        self.backend = backend
+        self.detail  = detail
+
+
+def out_of_memory_diagnostics(exc: BaseException) -> dict[str, Any]:
+    """AgentResult diagnostics for a failed inference:
+    {"out_of_memory": {"backend": …}} for a RuntimeOutOfMemoryError, else {}."""
+    if isinstance(exc, RuntimeOutOfMemoryError):
+        return {"out_of_memory": {"backend": exc.backend}}
+    return {}
 
 
 # OpenRouterError kinds that mean no model can answer at all, as opposed to

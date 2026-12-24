@@ -26,6 +26,7 @@ from unittest.mock import patch
 import pytest
 
 from localist import omlx_runtime_client as _omlx_mod
+from localist.base_runtime_client import RuntimeOutOfMemoryError
 from localist.omlx_runtime_client import OMLXRuntimeClient
 from localist.prompt_builder import Turn
 
@@ -405,3 +406,71 @@ class TestHealthCheckReportsChatModel:
 
         assert result["reachable"] is False
         assert result["chat_model"] == "gemma-4-e4b-it-4bit"
+
+
+def _memory_error(code="prefill_memory_exceeded"):
+    """oMLX's _prefill_memory_openai_error_body() shape (0.8.9)."""
+    return {"type": "error", "error": {
+        "message": "oMLX prefill memory guard rejected this prompt: Prefill would require ~9.19 GB peak",
+        "type": "invalid_request_error", "param": None, "code": code, "omlx_code": code,
+    }}
+
+
+class _Reply:
+    """An HTTP response with a JSON body, or a 200 stream of SSE events."""
+
+    def __init__(self, status_code=200, body=None, events=()):
+        self.status_code, self._body, self._events = status_code, body, events
+        self.text = json.dumps(body)
+
+    def json(self):
+        return self._body
+
+    def iter_lines(self, decode_unicode: bool = True):
+        for event in self._events:
+            yield f"data: {json.dumps(event)}"
+        yield "data: [DONE]"
+
+
+class TestOutOfMemory:
+    """oMLX's memory guard (§16.40): as an HTTP 400 or inside an open stream,
+    it raises RuntimeOutOfMemoryError instead of looking like an empty reply."""
+
+    def setup_method(self):
+        _omlx_mod._inflight_count = 0
+
+    def _infer(self, reply):
+        with patch.object(_omlx_mod.requests, "post", return_value=reply) as mock_post:
+            try:
+                return OMLXRuntimeClient().infer(prompt="q", system="s")
+            finally:
+                assert mock_post.call_count == 1, "a memory refusal is not retried"
+                assert _omlx_mod._inflight_count == 0
+
+    @pytest.mark.parametrize("reply", [
+        _Reply(400, _memory_error()),
+        _Reply(events=[_memory_error()]),
+        _Reply(events=[{"choices": [{"delta": {"content": "The ima"}}]}, _memory_error("prefill_memory_aborted")]),
+    ], ids=["http-400", "in-stream", "aborted-mid-reply"])
+    def test_raises_the_memory_error(self, reply):
+        with pytest.raises(RuntimeOutOfMemoryError) as exc:
+            self._infer(reply)
+        assert str(exc.value) == "oMLX stopped because this Mac is short of free memory."
+        assert "9.19 GB" in exc.value.detail
+
+    @pytest.mark.parametrize("reply, text", [
+        (_Reply(events=[{"error": {"message": "boom", "type": "server_error"}}]), "mid-response: boom"),
+        (_Reply(400, {"error": {"message": "bad", "code": "other"}}), "HTTP 400"),
+        (_Reply(500, ["not a dict"]), "HTTP 500"),
+    ])
+    def test_other_errors_stay_generic(self, reply, text):
+        with pytest.raises(RuntimeError, match=text) as exc:
+            self._infer(reply)
+        assert not isinstance(exc.value, RuntimeOutOfMemoryError)
+
+    def test_infer_with_file(self, tmp_path):
+        f = tmp_path / "a.txt"; f.write_text("x")
+        for reply in (_Reply(400, _memory_error()), _Reply(events=[_memory_error()])):
+            with patch.object(_omlx_mod.requests, "post", return_value=reply), \
+                 pytest.raises(RuntimeOutOfMemoryError):
+                OMLXRuntimeClient().infer_with_file(f, "q")
