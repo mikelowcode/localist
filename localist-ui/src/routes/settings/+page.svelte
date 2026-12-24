@@ -339,6 +339,7 @@
   // Apple's on-device analysis only, or a model name. Saves at once; the
   // next upload uses it. The card stays hidden until the backend answers.
   type ImageModelSettings = {
+    engine: 'omlx' | 'ollama'; // oMLX active: its own chat model describes (§22.19)
     model: string;
     resolved: string;
     local_models: string[];
@@ -386,11 +387,14 @@
     }
   }
 
+  $: imageByOmlx = imageModel?.engine === 'omlx';
   $: imageModelIsCloud =
+    !imageByOmlx &&
     !!imageModel?.resolved &&
     (imageModel.cloud_models.includes(imageModel.resolved) || imageModel.resolved.endsWith('-cloud'));
   $: imageModelMissing =
     !!imageModel &&
+    !imageByOmlx &&
     imageModel.model !== '' &&
     imageModel.model !== 'off' &&
     !imageModel.local_models.includes(imageModel.model) &&
@@ -1532,14 +1536,18 @@
             <select
               id="image-model"
               class="settings-input"
-              value={imageModel.model}
+              value={imageByOmlx && imageModel.model !== 'off' ? '' : imageModel.model}
               disabled={imageModelSaving}
               on:change={(e) => saveImageModel(e.currentTarget.value)}
             >
               <option value="">
-                Automatic — a model on this Mac{imageModel.model === '' && imageModel.resolved
-                  ? ` (${imageModel.resolved})`
-                  : ''}
+                {#if imageByOmlx}
+                  Your oMLX chat model{imageModel.resolved ? ` (${imageModel.resolved})` : ''}
+                {:else}
+                  Automatic — a model on this Mac{imageModel.model === '' && imageModel.resolved
+                    ? ` (${imageModel.resolved})`
+                    : ''}
+                {/if}
               </option>
               <option value="off">Off — Apple's analysis only</option>
               {#if imageModelMissing}
@@ -1563,6 +1571,17 @@
 
             {#if imageModel.model === 'off'}
               <p class="field-hint">Images get Apple's on-device analysis only, with no description.</p>
+            {:else if imageByOmlx && imageModel.resolved}
+              <p class="field-hint">
+                Images stay on this Mac. While oMLX is your backend, the chat model it already has
+                loaded describes them, and Ollama isn't used, so two models never compete for memory.
+              </p>
+            {:else if imageByOmlx && !imageModel.models_error}
+              <p class="field-hint">
+                Your oMLX chat model can't read images, so attached images get Apple's analysis only.
+                Choose a model that can see images (such as Gemma 4) under Chat Model to add
+                descriptions.
+              </p>
             {:else if imageModelIsCloud}
               <p class="field-hint" style="color:var(--warning)">
                 Images you attach are sent to Ollama Cloud to be described. Choose a model on this Mac

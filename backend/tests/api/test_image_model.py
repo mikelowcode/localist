@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from localist import image_model, main
+from localist.omlx_runtime_client import OMLXRuntimeClient
 
 CAPS = {
     "gemma4:12b-mlx":     ["completion", "vision"],
@@ -110,7 +111,7 @@ class TestImageModelEndpoints:
     def test_get_automatic(self, client):
         body = client.get("/settings/image-model").json()
         assert body == {
-            "model": "", "resolved": "gemma4:e4b-mlx",
+            "engine": "ollama", "model": "", "resolved": "gemma4:e4b-mlx",
             "local_models": ["gemma4:12b-mlx", "gemma4:e4b-mlx"],
             "cloud_models": ["gemma4:31b-cloud"],
             "models_error": None, "apple_vision": True,
@@ -148,3 +149,40 @@ class TestImageModelEndpoints:
         ollama["reachable"] = False
         resp = client.put("/settings/image-model", json={"model": "gemma4:12b-mlx"})
         assert resp.status_code == 502
+
+
+class TestImageModelEndpointsWithOmlx:
+    """While oMLX is active the card shows oMLX's own chat model, and Ollama
+    isn't read (§22.19)."""
+
+    @pytest.fixture()
+    def omlx(self, client, app_state, monkeypatch):
+        app_state.set(runtime=OMLXRuntimeClient(chat_model="gemma-omlx", base_url="http://localhost:8000"))
+        monkeypatch.setattr(main, "list_vision_models", MagicMock(side_effect=AssertionError("Ollama read")))
+
+        def sees(value):
+            monkeypatch.setattr(OMLXRuntimeClient, "can_see_images", lambda self: value)
+        sees(True)
+        return sees
+
+    @pytest.mark.parametrize("saved", ["", "gemma4:31b-cloud"])
+    def test_shows_the_omlx_chat_model(self, client, omlx, monkeypatch, saved):
+        monkeypatch.setenv(image_model.IMAGE_MODEL_ENV, saved)
+        assert client.get("/settings/image-model").json() == {
+            "engine": "omlx", "model": saved, "resolved": "gemma-omlx",
+            "local_models": [], "cloud_models": [], "models_error": None, "apple_vision": True,
+        }
+
+    def test_text_only_model_and_unreachable_differ(self, client, omlx):
+        omlx(False)
+        body = client.get("/settings/image-model").json()
+        assert body["resolved"] == "" and body["models_error"] is None
+        omlx(None)
+        body = client.get("/settings/image-model").json()
+        assert body["resolved"] == "" and "oMLX isn't reachable" in body["models_error"]
+
+    def test_off_and_back_on(self, client, omlx):
+        body = client.put("/settings/image-model", json={"model": "off"}).json()
+        assert (body["engine"], body["model"], body["resolved"]) == ("omlx", "off", "")
+        body = client.put("/settings/image-model", json={"model": ""}).json()
+        assert (body["model"], body["resolved"]) == ("", "gemma-omlx")

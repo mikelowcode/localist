@@ -8,6 +8,10 @@ What changed in each version of Localist, newest first. Download the app from th
 > exact tag, even under that version's heading, or it is left out of the notes. See
 > [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
+## v0.2.2
+
+- **oMLX describes your images itself** (v0.2.2): with oMLX as the backend, attaching a photo used to load a second model in Ollama to describe it. On a Mac with limited memory, oMLX then refused your messages for about a minute, so questions about the photo failed or came back empty. Now the oMLX chat model you already have loaded writes the description, and Ollama is never used for images while oMLX is active. If that model can't see images, you get Apple's on-device analysis only. Settings → General → Image Understanding shows which model is in use.
+
 ## v0.2.1
 
 - **A calendar in the sidebar** (v0.2.1): a small month calendar now sits under Settings. Days with a reminder or important date show their number in bold blue, and today has a box. Click a day to add a reminder or an important date (with an optional time, and a weekly, monthly or yearly repeat), tick it off, or delete it. No AI is involved. Settings → General → Calendar hides it or starts the week on Monday.

@@ -729,3 +729,5 @@ reads "not enough free memory for <model> to read the image".
 
 **Measured** (`gemma-4-12B-it-MLX-4bit`, three photos, an Ollama model saved in Settings): 7–11 s per
 upload including Apple Vision, no model loaded in Ollama at any point, no memory refusals.
+
+**Settings.** The Image Understanding card shows oMLX's chat model or Off while oMLX is active (§7.35).

@@ -253,21 +253,31 @@ class OMLXRuntimeClient:
         """The oMLX server's address, without a trailing slash."""
         return self._base_url
 
-    def vision_chat_model(self) -> str:
+    @property
+    def chat_model(self) -> str:
+        """The configured chat model id."""
+        return self._chat_model
+
+    def can_see_images(self) -> bool | None:
         """
-        The chat model if it can see images (GET /v1/models reports
-        model_type "vlm"), else "" — also when oMLX can't be reached or
-        doesn't report a type. Blocking; loads nothing. Never raises.
+        Whether the chat model can see images: GET /v1/models reports
+        model_type "vlm" for it. None when oMLX can't be reached. Blocking;
+        loads nothing. Never raises.
         """
         try:
             resp = requests.get(self._base_url + "/v1/models", timeout=self._request_timeout)
             resp.raise_for_status()
             for entry in resp.json().get("data", []):
                 if entry.get("id") == self._chat_model:
-                    return self._chat_model if entry.get("model_type") == "vlm" else ""
+                    return entry.get("model_type") == "vlm"
         except Exception as exc:
-            logger.warning("OMLXRuntimeClient vision_chat_model() failed: %s", exc)
-        return ""
+            logger.warning("OMLXRuntimeClient can_see_images() failed: %s", exc)
+            return None
+        return False
+
+    def vision_chat_model(self) -> str:
+        """The chat model if it can see images, else ""."""
+        return self._chat_model if self.can_see_images() else ""
 
     @property
     def last_completion(self) -> dict[str, Any] | None:

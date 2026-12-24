@@ -1,12 +1,14 @@
 ---
 type: SYSTEM
 title: Localist release history (what's new in each version)
-description: What changed in each Localist release, newest first, from v0.2.1 back to v0.1.3. The built-in docs describe the latest version.
+description: What changed in each Localist release, newest first, from v0.2.2 back to v0.1.3. The built-in docs describe the latest version.
 tags: [localist, releases, changelog, whats-new, versions]
 created: 2026-12-09
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
+- **v0.2.2:** with oMLX as the backend, your oMLX chat model describes the images you attach. Ollama
+  is no longer started for them, which could leave too little memory for the chat model to answer.
 - **v0.2.1:** a **calendar** in the sidebar. Save reminders and important dates there, or in chat
   ("remind me to call the dentist on Friday at 3pm"), with Undo. They can repeat weekly, monthly or
   yearly ("every Monday"), and `/calendar` lists what's coming.

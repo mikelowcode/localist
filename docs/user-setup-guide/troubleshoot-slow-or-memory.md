@@ -9,7 +9,7 @@ asks:
   - "make it faster"
 tags: [localist, troubleshooting, performance, memory, keep-alive, hybrid-inference, model-size]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 Almost all of Localist's time and memory goes to the AI model, which runs in Ollama or oMLX, not in
@@ -38,8 +38,9 @@ needs an Ollama account (see [[troubleshoot-ollama-cloud]]).
 ## Other things that take time
 
 - The first reply after starting loads the model.
-- Image descriptions run a vision model as well; **Settings → General → Image Understanding → Off**
-  skips them.
+- Image descriptions take a few seconds. With oMLX, your chat model writes them. With Ollama or
+  OpenRouter, an Ollama vision model does, and it stays in memory for a minute afterwards.
+  **Settings → General → Image Understanding → Off** skips them.
 - Web searches, `/research` and ingesting files add time of their own.
 
 Related: [[setup-choose-backend]], [[troubleshoot-ocr-images]].

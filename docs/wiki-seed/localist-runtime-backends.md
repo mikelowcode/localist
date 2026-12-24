@@ -4,7 +4,7 @@ title: Which AI models Localist can use (Ollama, oMLX, OpenRouter)
 description: Localist runs its chat model on Ollama (local or Ollama Cloud models), oMLX, or OpenRouter. You choose in Settings → General → Runtime Backend and can switch at any time without restarting. Ollama also offers hybrid local-to-cloud inference.
 tags: [localist, runtime-backend, ollama, omlx, openrouter, hybrid-inference, models]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 ## The three backends
@@ -13,7 +13,8 @@ updated: 2026-12-09
   (names ending in `-cloud`, for example `gemma4:31b-cloud`) through the same Ollama app. It can
   also provide embeddings and image descriptions.
 - **oMLX** (`http://localhost:8000`): a local model server built for Apple Silicon. It can load an
-  embedding model alongside the chat model.
+  embedding model alongside the chat model, and a chat model that can see images also describes the
+  photos you attach.
 - **OpenRouter**: hosted chat models, including free ones (Nemotron 3 Ultra is chosen by default).
   It needs an API key in Settings → Advanced → API Keys. It is chat only: embeddings still run on
   your Mac through local Ollama, or fall back to keyword search while Ollama isn't running. Free

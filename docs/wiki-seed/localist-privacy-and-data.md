@@ -4,7 +4,7 @@ title: What stays on your Mac and what leaves it when you use Localist
 description: Localist's privacy model. Your data stays on your Mac. Only searches, fetched links and requests to online services go out, plus your conversation when you choose a cloud chat model.
 tags: [localist, privacy, data, local-first, cloud-models]
 created: 2026-12-09
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 ## Always on your Mac
@@ -35,8 +35,9 @@ Inference) or OpenRouter. Providers of free OpenRouter models may use prompts fo
 
 ## Images
 
-Images are analysed on your Mac by Apple Vision. Descriptions use a local model unless you pick a
-`-cloud` model under Image Understanding.
+Images are analysed on your Mac by Apple Vision. With oMLX as your backend, descriptions are always
+written on your Mac too. With Ollama or OpenRouter they use a local model unless you pick a `-cloud`
+model under Image Understanding.
 
 ## Deleting
 

@@ -1906,7 +1906,11 @@ class FollowupsSettings(BaseModel):
 
 
 class ImageModelResponse(BaseModel):
-    """Response body for GET/PUT /settings/image-model (§22.16, §7)."""
+    """Response body for GET/PUT /settings/image-model (§22.16, §22.19, §7)."""
+    # Which engine describes images now: "omlx" while oMLX is the active
+    # backend (its own chat model; the model lists are then empty), else
+    # "ollama".
+    engine:       Literal["omlx", "ollama"] = "ollama"
     # The saved choice: "" = automatic (a local vision model), "off", or a
     # model name.
     model:        str
@@ -4263,9 +4267,20 @@ def _apple_vision_available() -> bool:
     return _ocr._is_apple_silicon() and _ocr._vision_available()
 
 
-def _image_model_response(settings: Settings) -> ImageModelResponse:
-    """Blocking (reads Ollama) — run via asyncio.to_thread."""
+def _image_model_response(settings: Settings, runtime: Any) -> ImageModelResponse:
+    """Blocking (reads oMLX or Ollama) — run via asyncio.to_thread."""
     setting = image_model_setting()
+    if isinstance(runtime, OMLXRuntimeClient):
+        # §22.19: Ollama isn't read at all while oMLX is active.
+        sees = False if setting == IMAGE_MODEL_OFF else runtime.can_see_images()
+        return ImageModelResponse(
+            engine       = "omlx",
+            model        = setting,
+            resolved     = runtime.chat_model if sees else "",
+            models_error = f"oMLX isn't reachable at {runtime.base_url} — start it to describe images."
+                           if sees is None else None,
+            apple_vision = _apple_vision_available(),
+        )
     found = list_vision_models(settings.ollama_url)
     resolved = resolve_image_model(
         settings.ollama_url,
@@ -4289,7 +4304,7 @@ def _image_model_response(settings: Settings) -> ImageModelResponse:
     summary        = "Read which model describes uploaded images",
 )
 async def get_image_model() -> ImageModelResponse:
-    return await asyncio.to_thread(_image_model_response, _require_settings())
+    return await asyncio.to_thread(_image_model_response, _require_settings(), _state.runtime)
 
 
 @app.put(
@@ -4322,7 +4337,7 @@ async def put_image_model(request: ImageModelRequest) -> ImageModelResponse:
     _write_env_var(_PROJECT_ROOT, IMAGE_MODEL_ENV, model)
     os.environ[IMAGE_MODEL_ENV] = model
     logger.info("Settings: %s=%s (image understanding).", IMAGE_MODEL_ENV, model or "(automatic)")
-    return await asyncio.to_thread(_image_model_response, settings)
+    return await asyncio.to_thread(_image_model_response, settings, _state.runtime)
 
 
 # ---------------------------------------------------------------------------

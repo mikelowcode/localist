@@ -1724,6 +1724,13 @@ Wikipedia card.
   error.
 - No `id` is in `ADVANCED_ANCHORS`, so `#image-model` opens General.
 
+**With oMLX active** (2026-12-24, §22.19). `GET /settings/image-model` returns `engine: "omlx"` with
+empty model lists, without reading Ollama. The picker then has two choices: **Your oMLX chat model**
+(named in brackets) and **Off**. Hints: images stay on the Mac and Ollama isn't used; the chat model
+can't read images; oMLX isn't reachable. A saved Ollama model shows as the oMLX choice and is kept for
+switching back, unless the picker is changed: Off then on again saves automatic. The card reloads
+when the backend or chat model changes.
+
 **Chat pill.** The placeholder pill shown while an upload is read says **Reading image…** for images
 and keeps **Extracting text…** for PDFs (§22.5).
 

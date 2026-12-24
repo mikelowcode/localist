@@ -11,7 +11,7 @@ asks:
   - "set up oMLX"
 tags: [localist, setup, runtime-backend, ollama, omlx, openrouter, chat-model]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 Localist doesn't include an AI model. It uses one of three backends, chosen in **Settings →
@@ -28,7 +28,8 @@ embeddings and image descriptions. Localist expects it at `http://localhost:1143
 
 A local model server built for Apple Silicon. Install oMLX, start its server, and load a chat model.
 Choose **oMLX**, then pick the model under **Chat Model**. Localist expects it at
-`http://localhost:8000`. **A fresh install starts on oMLX**, so if you use something else, switch
+`http://localhost:8000`. A chat model that can see images (such as Gemma 4) also describes the photos
+you attach. **A fresh install starts on oMLX**, so if you use something else, switch
 first.
 
 ## OpenRouter

@@ -4,7 +4,7 @@ title: Attaching files, images and PDFs in a Localist chat
 description: What happens when you attach files in a Localist chat. Text files go straight into the prompt. PDFs and images are read on your Mac with Apple Vision, and photos also get a short description from a vision model.
 tags: [localist, attachments, images, pdf, ocr, image-understanding]
 created: 2026-12-09
-updated: 2026-12-09
+updated: 2026-12-24
 ---
 
 ## What you can attach
@@ -18,10 +18,14 @@ Text and code files (`.md`, `.txt`, `.py`, `.json`, `.csv` and more), images (`.
   total. Longer files are cut, and marked as cut.
 - **PDFs:** the text is extracted on your Mac with Apple Vision. This needs Apple Silicon.
 - **Images:** Apple's on-device analysis reads any text, QR codes and barcodes, recognises what's
-  in the picture and counts faces. A vision model also writes a short description. By default
-  that's a local Ollama vision model. Settings → General → **Image Understanding** chooses
-  automatic, off (Apple's analysis only), or a specific model. Choosing a `-cloud` model sends the
-  image to Ollama Cloud.
+  in the picture and counts faces. A vision model also writes a short description, once, when you
+  attach the image. The chat model answers from that summary; it doesn't see the picture itself.
+  - **With oMLX as your backend**, your oMLX chat model writes it, if it can see images. Ollama
+    isn't used, so two models never compete for memory.
+  - **With Ollama or OpenRouter**, a local Ollama vision model writes it by default. Settings →
+    General → **Image Understanding** can pick another; a `-cloud` model sends the image to Ollama
+    Cloud.
+  - **Off** in Image Understanding means Apple's analysis only, with any backend.
 
 ## Afterwards
 
