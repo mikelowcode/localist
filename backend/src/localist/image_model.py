@@ -4,7 +4,9 @@ images (read_image's describe_model, §22.16). Settings → General → Image
 Understanding.
 
 One setting, LOCALIST_IMAGE_DESCRIPTION_MODEL, read fresh from os.environ
-like the Wikipedia flags:
+like the Wikipedia flags. It applies when Ollama or OpenRouter is the active
+backend; with oMLX active only "off" counts, and otherwise oMLX's own chat
+model describes images (main._image_describer_context, §22.19):
 
   unset / ""  Automatic: a local model that can see images, so photos stay
               on the Mac. The hybrid local model is tried first, then the

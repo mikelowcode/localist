@@ -192,6 +192,7 @@ from .ollama_runtime_client import _is_cloud_model
 from .image_model import (
     IMAGE_MODEL_ENV, IMAGE_MODEL_OFF, image_model_setting, list_vision_models, resolve_image_model,
 )
+from .omlx_runtime_client import OMLXRuntimeClient
 from .ollama_runtime_client import (
     DEFAULT_KEEP_ALIVE, KEEP_ALIVE_CHOICES, OllamaRuntimeClient, normalize_keep_alive,
 )
@@ -3723,7 +3724,7 @@ async def _extract_text_via_ocr(filename: str, raw: bytes, mime_type: str) -> st
     MCPToolDispatcher, cleaning the temp file up afterward regardless of
     outcome. PDFs go to ocr_extract (text only). Images go to read_image
     (§22.16): Apple Vision's labels, codes, faces and text, plus a short
-    description by the image model the settings pick (_image_describe_model).
+    description by the active backend's describer (_image_describer_context).
     Raises HTTPException(422) on any failure — unsupported platform,
     unreadable file, or nothing found — same status code the
     UTF-8-decode-failure branch below already uses for binary files.
@@ -3737,10 +3738,9 @@ async def _extract_text_via_ocr(filename: str, raw: bytes, mime_type: str) -> st
     tool = "ocr_extract"
     if mime_type.startswith("image/"):
         tool = "read_image"
-        settings = _state.settings
-        if settings is not None:
-            context["image_describe_model"] = await asyncio.to_thread(_image_describe_model, settings)
-            context["ollama_url"] = settings.ollama_url
+        context.update(await asyncio.to_thread(
+            _image_describer_context, _state.settings, _state.runtime,
+        ))
 
     try:
         dispatcher = MCPToolDispatcher(runtime=_require_runtime())
@@ -3775,9 +3775,33 @@ def _image_description_info(summary: str) -> dict:
     return {"described_by": None, "description_error": None}
 
 
+def _image_describer_context(settings: Settings | None, runtime: Any) -> dict[str, str]:
+    """
+    Who describes an uploaded image, as read_image's dispatch context
+    (§22.19). One engine in memory at a time: when the active runtime is
+    oMLX, its own chat model does it, or nobody does if that model can't see
+    images or descriptions are off. Never Ollama then, whatever Ollama model
+    is saved. With any other backend, an Ollama model as before. `runtime` is
+    the live one, so a backend switch counts from the next upload. Blocking —
+    run via asyncio.to_thread.
+    """
+    if isinstance(runtime, OMLXRuntimeClient):
+        off = image_model_setting() == IMAGE_MODEL_OFF
+        return {
+            "omlx_url":             runtime.base_url,
+            "image_describe_model": "" if off else runtime.vision_chat_model(),
+        }
+    if settings is None:
+        return {}
+    return {
+        "ollama_url":           settings.ollama_url,
+        "image_describe_model": _image_describe_model(settings),
+    }
+
+
 def _image_describe_model(settings: Settings) -> str:
     """
-    The vision model that describes an uploaded image, or "" for Apple
+    The Ollama vision model that describes an uploaded image, or "" for Apple
     Vision only (image_model.resolve_image_model). The automatic setting
     prefers the hybrid local model, then the pinned Ollama chat model.
     Blocking — run via asyncio.to_thread.

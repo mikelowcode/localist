@@ -42,7 +42,7 @@ import pytest
 
 from mcp.shared.memory import create_connected_server_and_client_session
 
-from localist.mcp_server import chart, file_ops, github, hacker_news, msn_resolve, news_search, ocr, ocr_ollama, search_format, url_fetch, web_search
+from localist.mcp_server import chart, file_ops, github, hacker_news, msn_resolve, news_search, ocr, ocr_ollama, ocr_omlx, search_format, url_fetch, web_search
 from localist.mcp_server.main import mcp as mcp_app
 from localist.mcp_server.ocr_provider import OCRProvider
 from tests.support import BACKEND_ROOT
@@ -2371,6 +2371,40 @@ class TestReadImageDescription:
             }))
         assert is_error is False
         assert "A sunset." in text
+
+    def test_omlx_url_describes_with_omlx_and_never_ollama(self, tmp_path: Path):
+        with patch.object(ocr_omlx, "describe_image", return_value="A hillside.") as mock_omlx:
+            (text, is_error), mock_ollama = self._call(
+                tmp_path, vision=_fake_vision(labels=[("hill", 0.9)]),
+                args={"describe_model": "gemma-4-12B", "omlx_url": "http://localhost:8000"},
+            )
+        assert is_error is False
+        assert text.startswith("Description (by gemma-4-12B):\nA hillside.\n\n")
+        assert "hill (90%)" in text
+        mock_omlx.assert_called_once_with("photo.png", "gemma-4-12B", "http://localhost:8000")
+        mock_ollama.assert_not_called()
+
+    def test_omlx_failure_is_a_note_not_a_fallback_to_ollama(self, tmp_path: Path):
+        with patch.object(ocr_omlx, "describe_image", side_effect=ValueError("cannot reach oMLX at u")):
+            (text, is_error), mock_ollama = self._call(
+                tmp_path, vision=_fake_vision(labels=[("hill", 0.9)]),
+                args={"omlx_url": "http://localhost:8000"},
+            )
+        assert is_error is False
+        assert text.startswith("Description: not available (cannot reach oMLX at u)\n\n")
+        mock_ollama.assert_not_called()
+
+    @pytest.mark.parametrize("model", ["gemma-4-12B", ""])
+    def test_omlx_url_skips_the_ollama_transcriber(self, tmp_path: Path, monkeypatch, model):
+        monkeypatch.setenv("LOCALIST_OLLAMA_VISION_MODEL", "llava")
+        with patch.object(ocr_omlx, "describe_image", return_value="A hillside."), \
+             patch.object(ocr_ollama.OllamaVisionOCRProvider, "extract_text") as mock_transcribe:
+            (text, is_error), _ = self._call(
+                tmp_path, vision_available=False,
+                args={"describe_model": model, "omlx_url": "http://localhost:8000"},
+            )
+        mock_transcribe.assert_not_called()
+        assert is_error is (model == "")
 
     def test_missing_file_is_an_error_even_with_a_model(self, tmp_path: Path):
         ocr.set_upload_root(tmp_path)

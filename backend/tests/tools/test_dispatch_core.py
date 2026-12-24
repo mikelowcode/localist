@@ -167,6 +167,26 @@ class TestReadImageRouting:
         })
         assert seen["arguments"] == {"path": "img.png", "mime_type": "image/png"}
 
+    def test_omlx_url_replaces_the_ollama_url(self, dispatcher: MCPToolDispatcher):
+        _, seen = self._dispatch(dispatcher, {
+            "ocr_file_path": "img.png", "ocr_mime_type": "image/png",
+            "image_describe_model": "gemma-4-12B", "omlx_url": "http://localhost:8000",
+            "ollama_url": "http://localhost:12345",
+        })
+        assert seen["arguments"] == {
+            "path": "img.png", "mime_type": "image/png",
+            "describe_model": "gemma-4-12B", "omlx_url": "http://localhost:8000",
+        }
+
+    def test_omlx_url_is_sent_without_a_describe_model(self, dispatcher: MCPToolDispatcher):
+        _, seen = self._dispatch(dispatcher, {
+            "ocr_file_path": "img.png", "ocr_mime_type": "image/png",
+            "image_describe_model": "", "omlx_url": "http://localhost:8000",
+        })
+        assert seen["arguments"] == {
+            "path": "img.png", "mime_type": "image/png", "omlx_url": "http://localhost:8000",
+        }
+
     def test_tool_error_keeps_the_tool_name(self, dispatcher: MCPToolDispatcher):
         results, _ = self._dispatch(
             dispatcher, {"ocr_file_path": "img.png", "ocr_mime_type": "image/png"},

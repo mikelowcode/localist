@@ -249,6 +249,27 @@ class OMLXRuntimeClient:
     # -----------------------------------------------------------------------
 
     @property
+    def base_url(self) -> str:
+        """The oMLX server's address, without a trailing slash."""
+        return self._base_url
+
+    def vision_chat_model(self) -> str:
+        """
+        The chat model if it can see images (GET /v1/models reports
+        model_type "vlm"), else "" — also when oMLX can't be reached or
+        doesn't report a type. Blocking; loads nothing. Never raises.
+        """
+        try:
+            resp = requests.get(self._base_url + "/v1/models", timeout=self._request_timeout)
+            resp.raise_for_status()
+            for entry in resp.json().get("data", []):
+                if entry.get("id") == self._chat_model:
+                    return self._chat_model if entry.get("model_type") == "vlm" else ""
+        except Exception as exc:
+            logger.warning("OMLXRuntimeClient vision_chat_model() failed: %s", exc)
+        return ""
+
+    @property
     def last_completion(self) -> dict[str, Any] | None:
         """How this thread's last completion ended (completion_record.py)."""
         return self._completions.get()

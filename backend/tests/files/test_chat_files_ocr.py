@@ -25,8 +25,11 @@ from fastapi.testclient import TestClient
 
 from localist import main
 from localist import session_files
-from localist.mcp_server import ocr
+from localist.image_model import IMAGE_MODEL_ENV
+from localist.mcp_server import main as mcp_main
+from localist.mcp_server import ocr, ocr_omlx
 from localist.mcp_tool_dispatcher import MCPToolDispatcher
+from localist.omlx_runtime_client import OMLXRuntimeClient
 from localist.prompt_builder import ToolResult
 
 
@@ -224,6 +227,75 @@ class TestImageDescribeModel:
         mock_resolve.assert_called_once_with(
             "http://x", preferred=["gemma4:12b-mlx", "other:7b"],
         )
+
+
+class TestOmlxDescribesImages:
+    """With oMLX active, its own chat model describes uploads and Ollama is
+    never contacted, whatever is saved in Settings (§22.19)."""
+
+    @pytest.fixture()
+    def omlx(self, monkeypatch, tmp_path):
+        """oMLX active; the read_image tool runs for real, with every HTTP
+        request recorded and Apple Vision finding only a label."""
+        import requests
+        state = {"model_type": "vlm", "urls": [], "posted": None}
+
+        def reply(body):
+            return MagicMock(status_code=200, json=lambda: body, raise_for_status=lambda: None)
+
+        def fake_get(url, **kw):
+            state["urls"].append(url)
+            return reply({"data": [{"id": "gemma-omlx", "model_type": state["model_type"]}]})
+
+        def fake_post(url, **kw):
+            state["urls"].append(url)
+            state["posted"] = kw["json"]
+            return reply({"choices": [{"message": {"content": "A hillside with smoke."}}]})
+
+        def dispatch(self, tools_to_call, instruction, context=None):
+            text = mcp_main._read_image(
+                context["ocr_file_path"], context["ocr_mime_type"],
+                context.get("image_describe_model", ""), context.get("ollama_url", ""),
+                context.get("omlx_url", ""),
+            )
+            return [ToolResult(tool_name=tools_to_call[0], parameters="", result=text, success=True)]
+
+        monkeypatch.setattr(requests, "get", fake_get)
+        monkeypatch.setattr(requests, "post", fake_post)
+        monkeypatch.setattr(MCPToolDispatcher, "dispatch", dispatch)
+        monkeypatch.setattr(ocr, "_vision_available", lambda: True)
+        monkeypatch.setattr(ocr, "analyze_image", lambda p, m: ocr.ImageAnalysis(labels=[("hill", 0.9)]))
+        monkeypatch.setattr(ocr_omlx, "_prepare_image", lambda p: b"\xff\xd8\xffjpeg")
+        monkeypatch.setattr(main._state, "settings", MagicMock(ollama_url="http://localhost:11434"))
+        return state
+
+    def _upload(self, app_state):
+        app_state.set(runtime=OMLXRuntimeClient(chat_model="gemma-omlx", base_url="http://localhost:8000"))
+        resp = TestClient(main.app).post("/chat/files", files={"file": ("a.jpg", b"x", "image/jpeg")})
+        assert resp.status_code == 200
+        return resp.json(), session_files.get_files()[0].content
+
+    @pytest.mark.parametrize("saved", ["", "gemma4:12b-mlx", "gemma4:31b-cloud"])
+    def test_omlx_describes_whatever_is_saved(self, client, app_state, omlx, monkeypatch, saved):
+        monkeypatch.setenv(IMAGE_MODEL_ENV, saved)
+        body, content = self._upload(app_state)
+        assert body["described_by"] == "gemma-omlx"
+        assert "A hillside with smoke." in content and "hill (90%)" in content
+        assert omlx["urls"] == ["http://localhost:8000/v1/models", "http://localhost:8000/v1/chat/completions"]
+
+    def test_off_asks_nobody(self, client, app_state, omlx, monkeypatch):
+        monkeypatch.setenv(IMAGE_MODEL_ENV, "off")
+        body, content = self._upload(app_state)
+        assert body["described_by"] is None and "hill (90%)" in content
+        assert omlx["urls"] == []
+
+    @pytest.mark.parametrize("model_type", ["llm", None])
+    def test_text_only_model_gets_apple_analysis_only(self, client, app_state, omlx, monkeypatch, model_type):
+        monkeypatch.setenv(IMAGE_MODEL_ENV, "gemma4:12b-mlx")
+        omlx["model_type"] = model_type
+        body, content = self._upload(app_state)
+        assert body["described_by"] is None and "hill (90%)" in content
+        assert omlx["urls"] == ["http://localhost:8000/v1/models"]
 
 
 class TestImageDescriptionInfo:

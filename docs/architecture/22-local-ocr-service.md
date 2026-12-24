@@ -706,3 +706,26 @@ JPEG copy made at upload; `read_image`'s behaviour is unchanged.
 `backend/templates/persona.md` rides along in the existing `('../templates', 'templates')` entry of
 `localist-sidecar.spec`; nothing new is bundled. On startup it is copied into a wiki that has no
 persona, once (§3.7g).
+
+### 22.19 With oMLX active, oMLX describes images (2026-12-24)
+
+**Problem.** §22.16's description always came from Ollama. With oMLX as the chat backend that loaded a
+second 12B model: Ollama held about 7.5 GB for a minute after each upload on a 24 GB Mac, and oMLX's
+memory guard refused the chat prompts sent in that minute (HTTP 400, "prefill memory guard").
+
+**Rule.** One engine in memory at a time. `main._image_describer_context()` picks the describer per
+upload from the live `_state.runtime`:
+
+- **oMLX:** its active chat model, if `/v1/models` gives it `model_type: "vlm"`
+  (`OMLXRuntimeClient.vision_chat_model()`); otherwise Apple Vision only. Ollama is never called, local
+  or cloud, whatever `LOCALIST_IMAGE_DESCRIPTION_MODEL` names; only `off` still counts.
+- **Ollama, OpenRouter:** unchanged (§22.16).
+
+`read_image` takes `omlx_url`. When set, `mcp_server/ocr_omlx.describe_image()` sends the image as an
+`image_url` block to `/v1/chat/completions`, with `ocr_ollama`'s prompt and image preparation, and the
+§22.12 Ollama transcription fallback is skipped too. `infer_with_file()` isn't used: its `file` block
+goes through MarkItDown, which returns text. Failures become §22.16's one-line note; a memory refusal
+reads "not enough free memory for <model> to read the image".
+
+**Measured** (`gemma-4-12B-it-MLX-4bit`, three photos, an Ollama model saved in Settings): 7–11 s per
+upload including Apple Vision, no model loaded in Ollama at any point, no memory refusals.

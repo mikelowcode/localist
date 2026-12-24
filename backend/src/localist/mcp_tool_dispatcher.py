@@ -1584,7 +1584,8 @@ class MCPToolDispatcher:
     to parse. See mcp_server/ocr.py and
     docs/architecture/22-local-ocr-service.md. "read_image" works the same
     way for image uploads (§22.16), with an optional
-    context["image_describe_model"] and context["ollama_url"].
+    context["image_describe_model"] and context["ollama_url"] or
+    context["omlx_url"] (which engine serves that model).
 
     Parameters
     ----------
@@ -1862,8 +1863,11 @@ class MCPToolDispatcher:
     ) -> ToolResult:
         """
         ocr_extract, or read_image (§22.16) — the same call shape plus
-        read_image's optional describe_model and ollama_url, taken from
-        context["image_describe_model"] / context["ollama_url"].
+        read_image's optional describe_model and engine URL, taken from
+        context["image_describe_model"] and context["ollama_url"] or
+        context["omlx_url"]. omlx_url means oMLX is the active backend: it is
+        sent even with no describe_model, because it also keeps read_image
+        from using Ollama for anything (§22.19).
         """
         file_path = context.get("ocr_file_path", "")
         mime_type = context.get("ocr_mime_type", "")
@@ -1871,9 +1875,13 @@ class MCPToolDispatcher:
         arguments: dict[str, Any] = {"path": file_path, "mime_type": mime_type}
         if tool == "read_image":
             describe_model = context.get("image_describe_model", "")
+            omlx_url = context.get("omlx_url", "")
+            if omlx_url:
+                arguments["omlx_url"] = omlx_url
             if describe_model:
                 arguments["describe_model"] = describe_model
-                arguments["ollama_url"] = context.get("ollama_url", "")
+                if not omlx_url:
+                    arguments["ollama_url"] = context.get("ollama_url", "")
                 params_str += f" describe_model={describe_model!r}"
 
         if not file_path or not mime_type:

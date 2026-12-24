@@ -174,6 +174,7 @@ from . import (
     news_search as _news_search,
     ocr as _ocr,
     ocr_ollama as _ocr_ollama,
+    ocr_omlx as _ocr_omlx,
     ollama_web_fetch as _ollama_web_fetch,
     ollama_web_search as _ollama_web_search,
     url_fetch as _url_fetch,
@@ -334,15 +335,17 @@ def ocr_extract(path: str, mime_type: str, max_pdf_pages: int | None = None) -> 
 
 
 @mcp.tool()
-async def read_image(path: str, mime_type: str, describe_model: str = "", ollama_url: str = "") -> str:
-    """Read an uploaded image (incl. HEIC) and return a plain-text summary for a chat model: a short description by an Ollama vision model (when describe_model is given), what it shows (Apple Vision labels), QR/barcode contents, a face count, and its text. If the description fails, the Apple Vision results are still returned with a note. Images with no text are fine; an image where nothing at all is found is an error. path is resolved relative to upload_root and sandboxed."""
+async def read_image(
+    path: str, mime_type: str, describe_model: str = "", ollama_url: str = "", omlx_url: str = "",
+) -> str:
+    """Read an uploaded image (incl. HEIC) and return a plain-text summary for a chat model: a short description by a vision model (when describe_model is given: served by oMLX when omlx_url is set, and then Ollama is never called, else by Ollama), what it shows (Apple Vision labels), QR/barcode contents, a face count, and its text. If the description fails, the Apple Vision results are still returned with a note. Images with no text are fine; an image where nothing at all is found is an error. path is resolved relative to upload_root and sandboxed."""
     # Async + worker thread: a local model can take a minute or two to
     # describe an image, and FastMCP runs plain (sync) tools on its event
     # loop, which would stall every other tool call meanwhile.
-    return await asyncio.to_thread(_read_image, path, mime_type, describe_model, ollama_url)
+    return await asyncio.to_thread(_read_image, path, mime_type, describe_model, ollama_url, omlx_url)
 
 
-def _read_image(path: str, mime_type: str, describe_model: str, ollama_url: str) -> str:
+def _read_image(path: str, mime_type: str, describe_model: str, ollama_url: str, omlx_url: str) -> str:
     if not mime_type.startswith("image/"):
         raise ValueError(f"ERROR: unsupported mime_type '{mime_type}' for read_image — use ocr_extract for PDFs")
     resolved = _ocr._sandbox_resolve(path)
@@ -352,7 +355,7 @@ def _read_image(path: str, mime_type: str, describe_model: str, ollama_url: str)
     analysis: _ocr.ImageAnalysis | None = None
     analysis_error = ""
     try:
-        analysis = _analyze_for_read_image(path, mime_type, bool(describe_model))
+        analysis = _analyze_for_read_image(path, mime_type, bool(describe_model), allow_ollama=not omlx_url)
     except ValueError as exc:
         if not describe_model:
             raise
@@ -362,7 +365,10 @@ def _read_image(path: str, mime_type: str, describe_model: str, ollama_url: str)
     description_error = ""
     if describe_model:
         try:
-            description = _ocr_ollama.describe_image(path, describe_model, ollama_url)
+            if omlx_url:
+                description = _ocr_omlx.describe_image(path, describe_model, omlx_url)
+            else:
+                description = _ocr_ollama.describe_image(path, describe_model, ollama_url)
         except ValueError as exc:
             description_error = str(exc).removeprefix("ERROR: ")
             logger.warning("read_image: description by %s failed: %s", describe_model, description_error)
@@ -386,15 +392,22 @@ def _read_image(path: str, mime_type: str, describe_model: str, ollama_url: str)
     )
 
 
-def _analyze_for_read_image(path: str, mime_type: str, describing: bool) -> _ocr.ImageAnalysis:
+def _analyze_for_read_image(
+    path: str, mime_type: str, describing: bool, *, allow_ollama: bool = True,
+) -> _ocr.ImageAnalysis:
     """
     The on-device half of read_image. Apple Silicon with Vision: the full
     analysis. Otherwise text only, via the Ollama transcription route when
     LOCALIST_OLLAMA_VISION_MODEL is set — a textless image is then just an
     empty result, not an error. With neither, an empty result if a model
     description is coming anyway, else the same actionable error
-    ocr_extract gives.
+    ocr_extract gives. allow_ollama=False (oMLX is the active backend) skips
+    the Ollama route, so its model is never loaded next to oMLX's.
     """
+    if not allow_ollama:
+        if _ocr._vision_available() or not describing:
+            return _ocr.analyze_image(path, mime_type)
+        return _ocr.ImageAnalysis()
     if not _use_ollama_for_image_ocr() and (_ocr._vision_available() or not describing):
         return _ocr.analyze_image(path, mime_type)
     if os.environ.get("LOCALIST_OLLAMA_VISION_MODEL") or not describing:
