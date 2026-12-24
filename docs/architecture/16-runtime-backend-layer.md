@@ -2753,3 +2753,28 @@ forced web search on the user's words.
   memory**), and skips the post-answer hooks. No retry, no web search. It also applies when a retry
   after an ordinary bad reply is the one refused.
 - oMLX's own text, with the sizes, goes to `backend.log` as a WARNING.
+
+### §16.41 — Unloading the previous engine after a switch (2026-12-24)
+
+**Problem.** After a live switch the old backend kept its model until its own idle timer ran out: 15
+minutes on the dev Mac's oMLX, "Keep model loaded" on Ollama. The new backend then loaded a second one.
+One engine in memory at a time is the rule since §22.19.
+
+When the backend really changes and the old one runs models on this Mac (oMLX, Ollama, the hybrid),
+`switch_runtime_backend()` unloads it **before** building the new controller, whose cache warm-up (§3.7c)
+loads the new model. If the old backend is mid-reply, the warm-up is skipped and
+`_unload_previous_engine()` does both in the background: wait, unload, then warm up. That task always
+runs once, in case a message sent during the switch loaded the old model again.
+
+- **What:** only models Localist uses there (`_models_to_unload()`): the chat model (the hybrid's local
+  one), the embedding model unless embeddings still come from that backend (§16.25, §16.32), and on
+  Ollama the image describer. Cloud models and models other apps loaded are left alone.
+- **When:** at once if the old backend is idle. Otherwise it waits, because oMLX aborts a model's running
+  requests when unloading it: until the old controller's `active_turns` is 0 and oMLX's `/api/status`
+  shows no requests (from any app), for 3 s, since one turn makes several calls. After 15 minutes it
+  gives up. Switching back cancels it. The unload itself holds `_runtime_switch_lock`.
+- **How:** oMLX `POST /v1/models/{id}/unload`; Ollama a prompt-less `/api/generate` with
+  `keep_alive: 0`, then waits (up to 10 s) for `/api/ps` to drop it. Both check
+  what's loaded first. A failure is a WARNING; the idle timer still applies.
+- **Not covered:** while the old backend finishes a reply, both models can be loaded if you send a
+  message on the new one. Changing `.env` by hand and restarting unloads nothing. An embedding model kept on the old backend stays (it is small).

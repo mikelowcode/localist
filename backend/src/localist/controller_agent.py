@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import functools
 import logging
 import os
 import threading
@@ -179,6 +180,20 @@ def _rag_source(doc: Any) -> RagSource:
         content = parsed.body[:2000],
         label   = builtin_source_label(path, str(title) if title else None),
     )
+
+
+def _counts_as_active(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Count a ControllerAgent method's running calls in `active_turns`."""
+    @functools.wraps(method)
+    def wrapper(self: "ControllerAgent", *args: Any, **kwargs: Any) -> Any:
+        with self._active_turns_lock:
+            self.active_turns += 1
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            with self._active_turns_lock:
+                self.active_turns -= 1
+    return wrapper
 
 
 def _failure_info(results: list["AgentResult"], key: str) -> dict[str, Any] | None:
@@ -1190,6 +1205,11 @@ class ControllerAgent:
         episodic_write_approval:  bool = False,
         wiki_dir:                 Path | str | None = None,
     ) -> None:
+        # Turns being answered now, incl. their post-answer hooks
+        # (_counts_as_active). main.py waits for 0 before it unloads a
+        # replaced backend's models (§16.41).
+        self.active_turns       = 0
+        self._active_turns_lock = threading.Lock()
         self._runtime        = runtime
         self._agents         = {a.name: a for a in agents}
         # The configured wiki folder (LOCALIST_WIKI_DIR, resolved by main.py)
@@ -1719,6 +1739,7 @@ class ControllerAgent:
             context     = context,
         ), turns
 
+    @_counts_as_active
     def handle_task(self, task_dict: dict[str, Any]) -> dict[str, Any]:
         """
         Entry point called by FastAPI.
@@ -1829,6 +1850,7 @@ class ControllerAgent:
         with hybrid.use_tier(hybrid.tracker.tier_of(key)):
             return self._route(instruction, context, self._memory_manager)
 
+    @_counts_as_active
     def handle_task_with_plan(
         self,
         task_dict:      dict[str, Any],

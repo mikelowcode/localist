@@ -12,6 +12,7 @@ What changed in each version of Localist, newest first. Download the app from th
 
 - **oMLX describes your images itself** (v0.2.2): with oMLX as the backend, attaching a photo used to load a second model in Ollama to describe it. On a Mac with limited memory, oMLX then refused your messages for about a minute, so questions about the photo failed or came back empty. Now the oMLX chat model you already have loaded writes the description, and Ollama is never used for images while oMLX is active. If that model can't see images, you get Apple's on-device analysis only. Settings → General → Image Understanding shows which model is in use.
 - **A clear message when memory runs out** (v0.2.2): when oMLX stops because your Mac is short of memory, Localist now says so and what to do, instead of "Task failed" or "could you rephrase". It also no longer runs an unrelated web search when that happens.
+- **Switching backend frees memory** (v0.2.2): after you switch between Ollama and oMLX, Localist unloads the models it was using in the old one, so two chat models don't sit in memory together. A reply still being written finishes first, and models other apps loaded are left alone.
 
 ## v0.2.1
 

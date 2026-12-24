@@ -894,7 +894,8 @@
     const proceed = await confirmDialog(
       `Switch the active runtime backend to ${RUNTIME_BACKEND_LABELS[backend]}?${hostedNote} ` +
       `In-flight requests will keep running on the current backend unaffected, ` +
-      `but this switch itself can take several seconds.`
+      `but this switch itself can take several seconds. Models Localist had loaded in the current ` +
+      `backend are then unloaded to free memory.`
     );
     if (!proceed) return;
 

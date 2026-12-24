@@ -140,6 +140,7 @@ import platform
 import re
 import sys
 import tempfile
+import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -545,6 +546,7 @@ def _build_controller(
     project_root:          Path,
     templates_dir:         Path,
     embedding_model_name:  str | None = None,
+    *, warm_up: bool = True,
 ) -> tuple[WikiAgent, ConversationalAgent, ControllerAgent]:
     """
     Construct WikiAgent, ConversationalAgent, and ControllerAgent for a given
@@ -581,10 +583,18 @@ def _build_controller(
     # engine can cache (§3.7e); kept on the controller so it follows the
     # controller's lifecycle and GET /settings/prefix-cache reads the
     # status for the backend actually serving requests.
+    # warm_up=False leaves it to the caller: it loads the model, which a
+    # backend switch puts off until the old one is unloaded (§16.41).
     controller.prefix_cache_status = None
+    if warm_up:
+        _warm_up_controller(controller, runtime, templates_dir)
+    return wiki_agent, conversational_agent, controller
+
+
+def _warm_up_controller(controller: Any, runtime: Any, templates_dir: Path) -> None:
+    """Load the model and prime its prompt cache. Blocking."""
     if getattr(runtime, "wants_cache_warmup", True):
         controller.prefix_cache_status = _run_cache_warmup(controller, runtime, templates_dir)
-    return wiki_agent, conversational_agent, controller
 
 
 # ---------------------------------------------------------------------------
@@ -2585,6 +2595,92 @@ def _create_and_check_embedding_candidate(
     return candidate_runtime, candidate_runtime.health_check()
 
 
+# One engine in memory at a time (§16.41): after a switch, the previous
+# backend's models are unloaded once it has finished what it was doing.
+_UNLOAD_POLL_SECONDS:  float = 0.5
+_UNLOAD_QUIET_SECONDS: float = 3.0    # quiet this long after being busy: a turn makes several calls
+_UNLOAD_GIVE_UP_AFTER: float = 900.0  # then the engine's own idle timer has to do it
+
+_unload_tasks: set[asyncio.Task[None]] = set()   # asyncio keeps only weak references
+
+
+def _runs_local_models(runtime: Any) -> bool:
+    """Whether a runtime client's backend loads models on this Mac."""
+    return isinstance(runtime, (OMLXRuntimeClient, OllamaRuntimeClient, HybridOllamaRuntimeClient))
+
+
+def _is_busy(runtime: Any, controller: Any) -> bool:
+    """Whether a backend is still answering: a turn in progress, or a request
+    oMLX is working on. Blocking."""
+    return bool(getattr(controller, "active_turns", 0)) or getattr(runtime, "is_busy", lambda: False)()
+
+
+def _unload_if_idle(settings: Settings, backend: str, runtime: Any, controller: Any) -> bool:
+    """Unload a backend's models unless it is busy; False if it is. Blocking."""
+    if _is_busy(runtime, controller):
+        return False
+    unloaded = runtime.unload_models(_models_to_unload(settings, backend, runtime))
+    logger.info("Backend switch: %s unloaded %s.", backend, unloaded or "nothing (none loaded)")
+    return True
+
+
+def _schedule_unload(backend: str, runtime: Any, controller: Any, *, warm_up_after: bool) -> None:
+    """Start _unload_previous_engine() in the background."""
+    task = asyncio.create_task(
+        _unload_previous_engine(backend, runtime, controller, warm_up_after=warm_up_after))
+    _unload_tasks.add(task)
+    task.add_done_callback(_unload_tasks.discard)
+
+
+def _models_to_unload(settings: Settings, backend: str, runtime: Any) -> list[str]:
+    """The models Localist itself uses on `backend`, which is no longer the
+    active one: chat, embedding (unless embeddings still come from it,
+    §16.25/§16.32) and, on Ollama, the image describer. Blocking."""
+    models = list(runtime.local_chat_models)
+    if _state.active_embedding_backend != backend:
+        models.append(_resolve_embedding_model(settings, backend))
+    if backend == "ollama":
+        models.append(_image_describe_model(settings))
+    return [m for m in dict.fromkeys(models) if m and not (backend == "ollama" and _is_cloud_model(m))]
+
+
+async def _unload_previous_engine(
+    backend: str, runtime: Any, controller: Any, *, warm_up_after: bool = False,
+) -> None:
+    """
+    Unload the previous backend's models after a switch. Waits while it is
+    still answering (oMLX would cut the reply off), and does nothing if the
+    user has switched back. warm_up_after: the switch skipped the new
+    controller's warm-up because of that wait, so run it now. Never raises.
+    """
+    settings = _require_settings()
+    start    = time.monotonic()
+    quiet_from: float | None = start - _UNLOAD_QUIET_SECONDS   # idle at the switch: no wait
+    try:
+        while settings.runtime_backend != backend:
+            now = time.monotonic()
+            if await asyncio.to_thread(_is_busy, runtime, controller):
+                quiet_from = None
+            elif quiet_from is None:
+                quiet_from = now
+            if quiet_from is not None and now - quiet_from >= _UNLOAD_QUIET_SECONDS:
+                async with _runtime_switch_lock:   # no switch back while unloading
+                    if settings.runtime_backend == backend:
+                        return
+                    if await asyncio.to_thread(_unload_if_idle, settings, backend, runtime, controller):
+                        if warm_up_after:
+                            await asyncio.to_thread(
+                                _warm_up_controller, _state.controller, _state.runtime, _state.templates_dir)
+                        return
+                quiet_from = None   # busy again: keep waiting
+            if now - start > _UNLOAD_GIVE_UP_AFTER:
+                logger.warning("Unload after switch: %s is still busy — leaving its models loaded.", backend)
+                return
+            await asyncio.sleep(_UNLOAD_POLL_SECONDS)
+    except Exception:
+        logger.warning("Unload after switch failed for %s.", backend, exc_info=True)
+
+
 @app.post(
     "/settings/runtime-backend",
     response_model = RuntimeBackendSwitchResponse,
@@ -2660,10 +2756,19 @@ async def switch_runtime_backend(request: RuntimeBackendSwitchRequest) -> Runtim
         embed_fn = memory_manager.embed_fn
         embedding_model_name = _state.active_embedding_model_name
 
+        # The controller's warm-up loads the new model, so the old one goes
+        # first. If the old backend is mid-reply, both wait (§16.41).
+        previous  = (settings.runtime_backend, _state.runtime, _state.controller)
+        switching = previous[0] != backend and _runs_local_models(previous[1])
+        warm_now  = not switching or await asyncio.to_thread(
+            _unload_if_idle, settings, *previous,
+        )
+
         wiki_agent, _conversational_agent, controller = await asyncio.to_thread(
             _build_controller,
             settings, candidate_runtime, memory_manager, embed_fn,
             _PROJECT_ROOT, _state.templates_dir, embedding_model_name,
+            warm_up = warm_now,
         )
 
         _state.runtime    = candidate_runtime
@@ -2671,6 +2776,10 @@ async def switch_runtime_backend(request: RuntimeBackendSwitchRequest) -> Runtim
         _state.controller = controller
         _state.embedder_runtime = embedder_runtime
         settings.runtime_backend = backend
+        if switching:
+            # Also after an unload above: a message sent during the switch
+            # may have loaded the old model again.
+            _schedule_unload(*previous, warm_up_after=not warm_now)
 
         persisted: bool = True
         warning:   str | None = None

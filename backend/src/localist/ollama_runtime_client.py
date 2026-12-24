@@ -51,6 +51,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from typing import Generator, Iterator
 
 import requests
@@ -75,6 +76,7 @@ _SHOW_PATH  = "/api/show"
 _EMBED_PATH = "/api/embed"
 _PS_PATH       = "/api/ps"
 _GENERATE_PATH = "/api/generate"
+_UNLOAD_WAIT_SECONDS = 10.0
 
 # No default chat model — Ollama serves many models of wildly different size
 # (multi-GB local pulls vs. lightweight cloud models), so silently falling
@@ -709,6 +711,44 @@ class OllamaRuntimeClient:
     # -----------------------------------------------------------------------
     # Diagnostics
     # -----------------------------------------------------------------------
+
+    @property
+    def local_chat_models(self) -> list[str]:
+        """Chat models this client may have loaded on this Mac (none for a
+        cloud model)."""
+        return [self._chat_model] if self.is_local and self._chat_model else []
+
+    def unload_models(self, models: list[str]) -> list[str]:
+        """
+        Free the memory of those `models` that are loaded (GET /api/ps), and
+        return them. A prompt-less request with keep_alive 0 unloads a model;
+        Ollama lets a running reply finish first. Blocking. Never raises.
+        """
+        unloaded: list[str] = []
+        try:
+            resp = requests.get(self._base_url + _PS_PATH, timeout=self._request_timeout)
+            resp.raise_for_status()
+            loaded = {n for m in resp.json().get("models", []) for n in (m.get("name"), m.get("model"))}
+            for model in models:
+                if model in loaded or f"{model}:latest" in loaded:
+                    requests.post(
+                        self._base_url + _GENERATE_PATH,
+                        json    = {"model": model, "keep_alive": 0},
+                        timeout = self._request_timeout,
+                    ).raise_for_status()
+                    unloaded.append(model)
+            # Ollama answers before the model is gone: wait for it (a running
+            # reply finishes first), so its memory is free when this returns.
+            give_up = time.monotonic() + _UNLOAD_WAIT_SECONDS
+            while unloaded and time.monotonic() < give_up:
+                resp = requests.get(self._base_url + _PS_PATH, timeout=self._request_timeout)
+                still = {m.get("name") for m in resp.json().get("models", [])}
+                if not still & {n for m in unloaded for n in (m, f"{m}:latest")}:
+                    break
+                time.sleep(0.2)
+        except Exception as exc:
+            logger.warning("Ollama unload failed (%s) — it unloads the model on its own idle timer.", exc)
+        return unloaded
 
     def reset_keep_alive_to_default(self) -> bool:
         """

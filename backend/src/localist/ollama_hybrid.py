@@ -265,6 +265,13 @@ class HybridOllamaRuntimeClient:
         return self._local._chat_model
 
     @property
+    def local_chat_models(self) -> list[str]:
+        return self._local.local_chat_models
+
+    def unload_models(self, models: list[str]) -> list[str]:
+        return self._local.unload_models(models)
+
+    @property
     def cloud_model(self) -> str:
         return self._cloud._chat_model
 

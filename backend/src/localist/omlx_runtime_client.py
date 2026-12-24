@@ -288,6 +288,49 @@ class OMLXRuntimeClient:
         """The configured chat model id."""
         return self._chat_model
 
+    @property
+    def local_chat_models(self) -> list[str]:
+        """Chat models this client may have loaded on this Mac."""
+        return [self._chat_model] if self._chat_model else []
+
+    def is_busy(self) -> bool:
+        """
+        Whether oMLX is working on a request, ours or another app's (GET
+        /api/status). Checked before unload_models(), which would cut a
+        running reply off. False when oMLX can't say.
+        """
+        if _inflight_count > 0:
+            return True
+        try:
+            resp = requests.get(self._base_url + "/api/status", timeout=self._request_timeout)
+            resp.raise_for_status()
+            status = resp.json()
+            return bool(status.get("active_requests") or status.get("waiting_requests"))
+        except Exception as exc:
+            logger.debug("OMLXRuntimeClient is_busy() failed: %s", exc)
+            return False
+
+    def unload_models(self, models: list[str]) -> list[str]:
+        """
+        Free the memory of those `models` that are loaded, and return them.
+        oMLX aborts a model's running requests when unloading it: check
+        is_busy() first. Blocking. Never raises.
+        """
+        unloaded: list[str] = []
+        try:
+            resp = requests.get(self._base_url + "/v1/models/status", timeout=self._request_timeout)
+            resp.raise_for_status()
+            loaded = {m.get("id") for m in resp.json().get("models", []) if m.get("loaded")}
+            for model in models:
+                if model in loaded:
+                    requests.post(
+                        f"{self._base_url}/v1/models/{model}/unload", timeout=self._request_timeout,
+                    ).raise_for_status()
+                    unloaded.append(model)
+        except Exception as exc:
+            logger.warning("oMLX unload failed (%s) — it unloads the model on its own idle timer.", exc)
+        return unloaded
+
     def can_see_images(self) -> bool | None:
         """
         Whether the chat model can see images: GET /v1/models reports

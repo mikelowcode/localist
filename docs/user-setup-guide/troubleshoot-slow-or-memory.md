@@ -36,6 +36,9 @@ your Mac.
 memory after your last message: 1 minute to Always. A short time frees memory sooner, but the next
 reply is slower while the model loads again. **Off** leaves Ollama's own default of 5 minutes.
 
+Switching backend also frees memory: once the old one has finished any reply in progress, Localist
+unloads the models it had been using there. Models other apps loaded aren't touched.
+
 ## Let long chats move to the cloud (Ollama)
 
 Long conversations get slower on a local model. **Settings → General → Hybrid Inference — Ollama**
